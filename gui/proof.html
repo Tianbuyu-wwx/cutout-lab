@@ -178,6 +178,7 @@
 <link rel="stylesheet" href="/static/studio.css">
 <link rel="stylesheet" href="/static/library.css">
 <link rel="stylesheet" href="/static/field.css">
+<link rel="stylesheet" href="/static/mask.css">
 <link rel="icon" href="/static/cutout.ico">
 <script defer src="/static/studio.js"></script>
 <script defer src="/static/library.js"></script>
@@ -247,6 +248,7 @@
       <div class="imageFoot">
         <select id="pages" aria-label="切换来源页"></select><span id="imageMeta"></span>
         <div class="spacer"></div><button id="enlarge" data-ico="open">放大</button>
+        <button id="maskEdit" title="直接修改透明度及局部替换">蒙版笔</button>
         <button id="refine" data-ico="edit">精修</button>
       </div>
     </section>
@@ -1176,6 +1178,7 @@ $('theme').onclick=()=>{
 
 </script>
 <script defer src="/static/field.js"></script>
+<script defer src="/static/mask.js"></script>
 <script defer src="/static/review.js"></script>
 </body>
 </html>

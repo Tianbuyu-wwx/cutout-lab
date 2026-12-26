@@ -586,6 +586,7 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
     if size not in OUTPUT_SIZES or not 0 <= feather <= 10:
         raise ValueError("输出尺寸或羽化参数超出范围")
     crop_box = model_box(img, layout, box)
+    initial_box = list(map(int, crop_box))
     keys = MODES[mode]
     runs = {}
     first_hits = (0, 0, 0, 0)
@@ -672,7 +673,11 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
             edge_metrics["contrast_coverage"] = coverage
     hits = edge_hits(alpha)
     icon, geometry = fit_square(to_rgba(rgb, alpha), size, 0.07, return_geometry=True)
+    trace = {"source_size":list(img.size), "initial_box":initial_box, "final_box":list(map(int,crop_box)),
+             "initial_hits":first_hits, "model_hits":{k:edge_hits(v.alpha) for k,v in runs.items()},
+             "final_hits":hits,"placement":geometry,"output_size":size}
     return icon, alpha, {"crop_box": list(map(int, crop_box)), "geometry": geometry,
+                         "trace":trace,
                          "edge_hits": hits, "initial_edge_hits": first_hits,
                          "method": method, "size": size, "disc_hex": disc, "restored_pixels": restored,
                          "model_ms": {k: round(v.infer_ms) for k, v in runs.items()},

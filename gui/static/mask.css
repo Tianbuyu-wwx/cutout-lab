@@ -1,0 +1,27 @@
+.maskEditor{width:min(1000px,95vw);padding:0;max-height:95vh;border:none;border-radius:16px;background:var(--panel);color:var(--fg);overflow:auto}
+.maskEditor::backdrop{background:#0c222ccc}
+.maskEditor header,.maskEditor footer,.maskBar{display:flex;align-items:center;gap:8px}
+.maskEditor header,.maskEditor footer{padding:12px 18px}
+.maskEditor header{border-bottom:1px solid var(--bd)}
+.maskEditor header strong{font-size:18px}
+.maskEditor header span{color:var(--mut);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.maskEditor header button,.maskEditor footer button{margin-left:auto;flex:none}
+.maskEditor section{display:grid;grid-template-columns:minmax(0,1fr) 310px;min-height:0}
+.maskEditor footer{border-top:1px solid var(--bd)}
+.maskEditor aside{min-width:0;padding:15px;max-height:min(71vh,670px);overflow:auto;display:block}
+.maskEditor aside>*+*{margin-top:12px}
+.maskEditor button,.maskEditor select{padding:7px 9px;font-size:13px}
+.maskEditor button[aria-pressed=true]{color:var(--ac);border-color:var(--ac);background:var(--tint)}
+.maskEditor[aria-busy=true] section,.maskEditor[aria-busy=true] footer{pointer-events:none;opacity:.8}
+.maskStage{background:repeating-conic-gradient(#c9cfd4 0 25%,#f7f7f7 0 50%) 0 0/32px 32px;display:grid;place-items:center;min-width:0;position:relative}
+.maskStage[data-base="1"]{background:#141a20}.maskStage[data-base="2"]{background:white}
+.maskEditor canvas{width:min(100%,71vh,670px);height:auto;max-height:71vh;cursor:crosshair;touch-action:none;display:block}
+.maskModes{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
+.maskBar{flex-wrap:wrap}.maskBar button{flex:auto}
+.maskOptions label{display:grid;grid-template-columns:36px minmax(0,1fr) 50px;align-items:center;gap:8px;margin:10px 0;font-size:13px}
+.maskOptions input{width:100%;min-width:0;accent-color:var(--ac)}
+.maskEditor summary{cursor:pointer;font-weight:600;font-size:13px}
+.maskEditor p,.maskEditor footer span{white-space:pre-line;font-size:13px;color:var(--mut);line-height:1.6}
+.maskCompare img{width:100%;max-height:140px;object-fit:contain;margin-top:8px}
+@media(max-width:1080px){.imageFoot #imageMeta{display:none}}
+@media(max-width:820px){.maskEditor section{grid-template-columns:1fr 245px}}

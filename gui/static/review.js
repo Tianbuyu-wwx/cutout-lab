@@ -235,6 +235,7 @@
       $('gridRaw').disabled=!r.pages.length;
     }else $('entryPreview').replaceChildren();
     button(other,'重跑此图',()=>afterSave(()=>openPick(r.id)));
+    if(layout==='grid')button(other,'蒙版笔',()=>afterSave(()=>editMask(current)));
     if(r.pages.length>1&&r.museum)button(other,'拆开错配页',async()=>{
       if(!confirm('按原始截图拆分，已修改的内容保留在主条目。继续吗？'))return;
       await save();await call('/api/review/split',identity(current));await refresh();
@@ -555,6 +556,8 @@
     if(!r)throw Error('内容已经修改，请重新确认。');
     await ensureCurrent(r);panel(r);
   }));
+  const editMask=r=>openMaskEditor({...identity(r),name:title(r)},call,refresh,message);
+  click('maskEdit',()=>current&&afterSave(()=>editMask(current)));
   click('refine',()=>{
     const target=current;
     if(target)return afterSave(()=>openFix(target.id,title(items.find(r=>r.id===target.id)||target)));

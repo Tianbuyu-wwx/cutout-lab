@@ -46,7 +46,7 @@ def safe_name(s: str) -> str:
     return re.sub(r'[\\/:*?"<>|]', "_", (s or "").strip()) or "未命名"
 
 app = Flask(__name__)
-from gui import review_api, library_api
+from gui import review_api, library_api, mask_api
 TPL_KEYS = {"v0": "A", "v1": "C", "v2": "B", "v3": "D", "single": "S"}
 LAYOUT_TPL = {LABELS[key]: tpl for tpl, key in TPL_KEYS.items()}
 MODELS = {"ben2": "BEN2", "lite": "BiRefNet-lite", "u2": "U²-NetP"}
@@ -640,6 +640,7 @@ def exclusive_inference(view):
 
 
 library_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
+mask_api.register(app, compute, tpl_key_of, exclusive_inference, lambda: _proof_cache.update(rows=None))
 
 
 @app.post("/api/runall")

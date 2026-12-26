@@ -18,6 +18,7 @@ gui/app.py gui/desktop.py gui/one.py gui/processes.py gui/review_api.py
 gui/index.html gui/proof.html gui/static/gpu-budget.css gui/static/gpu-budget.js
 gui/library_api.py gui/static/library.css gui/static/library.js
 gui/field_api.py src/field_evidence.py gui/static/field.js gui/static/field.css
+gui/mask_api.py src/mask_edit.py gui/static/mask.js gui/static/mask.css
 src/library.py src/library_import.py src/image_features.py src/library_match.py src/delivery.py
 src/title_evidence.py src/library_verify.py
 gui/static/review.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico
