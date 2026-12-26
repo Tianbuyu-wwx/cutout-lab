@@ -1,0 +1,24 @@
+.projectMain{display:flex;flex-direction:column;padding:18px;gap:12px}
+.projectBox .libHead{padding:14px 18px;gap:9px}
+.projectBox .libHead>button:not(:last-child){margin-left:0}
+.projectBox .libHead>b{max-width:22ch;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.projectBox :is(select,input[type=text]){max-width:250px}
+.projectBox button,.projectBox select{padding:7px 10px;font-size:13px}
+.projectCard,.projectDetail,.projectList{background:var(--panel);border:1px solid var(--bd);padding:14px;border-radius:12px}
+.projectSplit{display:grid;grid-template-columns:minmax(215px,30%) minmax(0,1fr);gap:12px;min-height:0;flex:1}
+.projectList,.projectDetail{overflow:auto;overscroll-behavior:contain}
+.projectList{padding:8px}
+.projectBox button.projectRecord{display:flex;width:100%;text-align:left;align-items:center;justify-content:flex-start;gap:10px;white-space:normal;overflow-wrap:anywhere;border:1px solid transparent;background:none;margin:3px 0;padding:9px}
+.projectBox button.projectRecord[aria-pressed=true]{color:var(--ac);background:var(--tint);border-color:var(--ac)}
+.projectDetail>*+*,.projectDetail details>*+*,.projectHistory>*+*{margin-top:11px}
+.projectDetail details{padding:10px;background:var(--ghost);border-radius:8px}
+.projectDetail summary{cursor:pointer;font-weight:600}
+.projectThumb{width:140px;height:104px;object-fit:contain;background:var(--ghost);border-radius:7px}
+.projectRecord img{width:52px;height:52px}
+.projectField{display:grid;grid-template-columns:80px minmax(0,1fr) auto;gap:10px;align-items:start;padding-top:8px;border-top:1px solid var(--bd)}
+.projectField span,.projectDiff{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+.projectField textarea{width:100%;font:inherit}
+.projectDiff{display:flex;align-items:center;gap:8px;margin:8px 0}
+.projectBox .projectDiff input{flex:none}
+.projectDetail,.projectHistory{font-size:14px;overflow-wrap:anywhere}
+.projectCompare>.libRow{margin:10px 0}

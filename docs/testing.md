@@ -13,6 +13,10 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.5.0 本机项目库与跨批对照
+
+运行 `python -m unittest discover -s tests -p test_projects.py`。检查并发归档、跨项目同名隔离、版本与变体、明确留空、可见像素相同但编码不同、拆分撤销和损坏恢复。项目验收在临时目录进行，核对归档前后的工作包与工作区索引字节一致。
+
 ## v1.4.0 局部蒙版与透明度画笔
 
 运行 `python -m unittest discover -s tests -p test_mask_edit.py`。核对绘制、硬度与强度、颜色修正不改透明度、原图坐标、矩形外像素不变、重做和确认失效。模拟索引写入失败及过期版本时，原索引和图标必须可用。七种模式乘三种尺寸应分开比较模型原始输出、后处理和成品，像素回归不能替代免返修率。
