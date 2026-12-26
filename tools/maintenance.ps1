@@ -288,7 +288,7 @@ try {
         'gui/static/review.js', 'gui/static/cutout.ico', 'gui/review_api.py', 'src/hotkey.py', 'src/notify.py',
         'src/review.py', 'src/journal.py', 'src/capture_watch.py',
         'gui/library_api.py', 'gui/static/library.js', 'gui/static/library.css',
-        'gui/field_api.py', 'src/field_evidence.py', 'gui/static/field.js', 'gui/static/field.css',
+        'gui/field_api.py', 'src/field_evidence.py', 'gui/static/field.js', 'gui/static/field.css', 'gui/static/review-timing.js',
         'gui/mask_api.py', 'src/mask_edit.py', 'gui/static/mask.js', 'gui/static/mask.css',
         'gui/project_api.py', 'src/project_store.py', 'gui/static/projects.js', 'gui/static/projects.css',
         'src/capture_scope.py',

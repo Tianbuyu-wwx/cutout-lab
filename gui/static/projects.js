@@ -14,6 +14,10 @@
     return img;
   };
   const api=async(action,options={})=>{
+    const finish=window.beginReviewWait?.();
+    try{return await timedRequest(action,options)}finally{finish?.()}
+  };
+  const timedRequest=async(action,options={})=>{
     const resp=await fetch('/api/projects',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({action,project:active,rev:current?.rev,...options})});
     const result=await resp.json();

@@ -183,6 +183,27 @@ def _with_device_memory(adapters, usage, nvml_free):
     return updated
 
 
+def process_peak_mib():
+    """Peak working set in the current process only. Optional on older systems."""
+    if os.name != "nt":
+        return None
+
+    class Counters(c.Structure):
+        _fields_ = [("cb", c.c_uint32), ("faults", c.c_uint32),
+                    ("peak_working_set", c.c_size_t), ("remaining", c.c_size_t * 7)]
+
+    try:
+        row = Counters(c.sizeof(Counters))
+        query = c.WinDLL("psapi").GetProcessMemoryInfo
+        query.argtypes = (c.c_void_p, c.POINTER(Counters), c.c_uint32)
+        query.restype = c.c_int
+        if query(c.c_void_p(-1), c.byref(row), row.cb):
+            return round(row.peak_working_set / MIB, 1)
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
 def available_ram_mib():
     if os.name != "nt":
         return None

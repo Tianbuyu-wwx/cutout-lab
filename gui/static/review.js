@@ -34,7 +34,14 @@
     if(!advanced && $('status').textContent && !$('status').textContent.startsWith('加载'))
       message($('status').textContent,$('status').classList.contains('bad'));
   }).observe($('status'),{childList:true});
+  const clock=reviewClock();
+  window.beginReviewWait=clock.pending;
+  observeReview(clock);
   async function call(path,body){
+    const finish=clock.pending();
+    try{return await request(path,body)}finally{finish()}
+  }
+  async function request(path,body){
     const resp=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
     let data;
     try{data=await resp.json()}catch{throw Error('本地服务未返回有效结果，请检查磁盘空间或重试。')}
@@ -53,7 +60,7 @@
   const iconURL=r=>'/api/proof/icon/'+encodeURIComponent(r.id)+'?v='+r.rev;
   const rawURL=(r,i)=>'/api/review/'+encodeURIComponent(r.id)+'/page/'+i;
   const identity=r=>({id:r.id,rev:r.rev,batch:r.batch});
-  const tools=ReviewTools({call,identity,message,current:()=>current,changes:()=>draft,
+  const tools=ReviewTools({clock,call,identity,message,current:()=>current,changes:()=>draft,
     items:()=>items,refresh,apply:(k,v)=>{
       const input=fields.querySelector('[data-field="'+CSS.escape(k)+'"]');
       if(!input)throw Error('当前页没有此字段');
@@ -176,6 +183,7 @@
     const done=current?.status===ACCEPTED&&!dirty();
     $('accept').lastChild.textContent=done?'撤回本条确认':'核对并到下一条';
     $('accept').classList.toggle('primary',!done);
+    $('accept').toggleAttribute('data-revoke',done);
   }
   function editField(key,value){
     const label=node('div','','fieldLine');
@@ -434,7 +442,7 @@
       left.querySelector('img')?.replaceWith(img);
     }));
     left.append(actions);
-    button(left,'撤回本条确认',()=>revoke(r),'danger');
+    button(left,'撤回本条确认',()=>revoke(r),'danger').setAttribute('data-revoke','');
     if(r.museum)right.append(node('p',r.kind+' · 选项类字段可复制参考值，录入时请按表单核对。'));
     if(!board.open)board.showModal();
     board.scrollTop=0;

@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**v1.8.0** 在「项目 → 版本对照」按批次冻结游戏版本，对比名称、字段和图标。支持导出全量或增量版本包，导入前可预览，旧版可随时切回。校对工具继续支持名单配对、多规格输出和连续复制。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。下方链接指向已公开发行的版本，请以发行页版本号为准。
+**v1.8.1** 在「校对工具」查看本批处理用时，或自愿记录一次操作。计时区分前台非等待、请求等待和离开窗口。继续支持游戏版本对照、全量与增量版本包、名单配对和多规格交付。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。下方链接指向已公开发行的版本，请以发行页版本号为准。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

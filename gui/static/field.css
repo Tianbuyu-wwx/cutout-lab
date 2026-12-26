@@ -1,3 +1,8 @@
+.reviewTimings{width:100%;font-size:13px;text-align:right;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.reviewTimings :is(th,td){padding:6px 4px;border-bottom:1px solid var(--bd)}
+.reviewTimings :is(th,td):first-child{text-align:left}
+.fieldDialog details>summary{cursor:pointer}
+.timingResult{font-variant-numeric:tabular-nums;line-height:1.6}
 .reviewTools,.fieldHeading,.fieldBtns{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .reviewTools{padding:9px 10px;border-bottom:1px solid var(--bd)}
 .reviewTools select{flex:1 1 104px;min-width:92px}

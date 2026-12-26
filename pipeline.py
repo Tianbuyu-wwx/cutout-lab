@@ -622,7 +622,9 @@ def main():
     print(f"已写入（备份上一份：{meta.get('backup_of_previous') or '无'}）")
     print(f"主体处理 {counts['subjects']}，复用 {counts['reused']}，补算 {counts['retries']}，成品记录 {len(details)}")
     try:
-        profile = dict(**counts, wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
+        from hardware import process_peak_mib
+        profile = dict(**counts, batch=meta.get("import_id"), peak_mib=process_peak_mib(),
+                       wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
                        model=args.model, size=args.size, prefetch=prefetch, cpu=args.cpu or assisted,
                        planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
                        failed=sum(bool(d.get("处理错误")) for d in details))

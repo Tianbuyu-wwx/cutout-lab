@@ -34,6 +34,10 @@
     host.append(b);return b;
   }
   const api=async(path,body)=>{
+    const finish=window.beginReviewWait?.();
+    try{return await timedRequest(path,body)}finally{finish?.()}
+  };
+  const timedRequest=async(path,body)=>{
     const resp=await fetch(path.startsWith('/api/')?path:'/api/library'+path,{
       cache:'no-store',...(body!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})
     });

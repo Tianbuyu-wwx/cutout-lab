@@ -1,5 +1,7 @@
 """本地校对批次和已确认版本。"""
 import threading
+import json
+import math
 from uuid import uuid4
 from flask import jsonify, request
 import dataset
@@ -33,9 +35,44 @@ def card_for(row, saved):
     return item
 
 
+def current_timing():
+    """Never expose raw logs, paths, record text, unknown phases or another batch."""
+    from cutout import MODES, OUTPUT_SIZES
+    names={"decode_layout":"解码与版式", "ocr":"文字识别", "cutout":"抠图", "rotate":"轮换推理",
+           "retry":"补算", "write":"写图", "merge":"合并", "commit":"保存清单"}
+
+    def number(n,optional=False):
+        if (optional and n is None) or (type(n) in (int,float) and 0<=n<=10**12 and math.isfinite(n)):
+            return n
+        raise ValueError("计时数据有误")
+
+    try:
+        with (dataset.DATA/"_timing.json").open("rb") as file:
+            data=json.loads(file.read(65537))
+        batch=proofdata.current_meta().get("import_id")
+        if (not isinstance(batch,str) or not batch or data["batch"]!=batch
+                or data["model"] not in MODES or data["size"] not in OUTPUT_SIZES
+                or not isinstance(data["phases"],dict) or type(data["fallback"])!=bool):
+            return None
+        phases={}
+        for key,label in names.items():
+            if key in data["phases"]:
+                phases[label]={k:number(data["phases"][key][k]) for k in ("n","sum_ms","p95_ms","span_ms")}
+        result={key:number(data[key]) for key in ("wall_ms","pages","failed","prefetch","size")}
+        return dict(available=True,phases=phases,model=data["model"],fallback=data["fallback"],
+                    first_ms=number(data.get("first_ms"),True),peak_mib=number(data.get("peak_mib"),True),**result)
+    except (KeyError,ValueError,AttributeError,TypeError,OSError,OverflowError,RecursionError):
+        return None
+
+
 def register(app, send_original, invalidate):
     from gui import field_api
     field_api.register(app)
+
+    @app.get("/api/review/timing")
+    def review_timing():
+        with LOCK:
+            return jsonify(current_timing() or {"available": False})
 
     @app.get("/api/review")
     def review_items():

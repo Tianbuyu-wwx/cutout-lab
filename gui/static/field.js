@@ -1,6 +1,6 @@
 // Local-only source comparison. Only the editor can save or confirm a proposed value.
 'use strict';
-function ReviewTools({call,identity,message,current,changes,items,refresh,apply}){
+function ReviewTools({clock,call,identity,message,current,changes,items,refresh,apply}){
   const owner=crypto.randomUUID();
   const risk=document.getElementById('riskFilter'), undoButton=document.getElementById('undoBulk');
   const categories=['身份冲突','待补拍','待精修','待补资料','待确认'];
@@ -237,13 +237,6 @@ function ReviewTools({call,identity,message,current,changes,items,refresh,apply}
     }
     show().catch(e=>{if(modal.open)notice.textContent=e.message});
   }
-  let session;
-  const count=e=>{
-    if(!session||session.stop||e.target.closest('.fieldDialog'))return;
-    session[e.type==='keydown'?'keys':'clicks']++;
-  };
-  document.addEventListener('click',count,true);
-  document.addEventListener('keydown',count,true);
   function menu(){
     const host=open('校对工具'),r=current(),rows=items();
     host.append(el('b','本批进度'));
@@ -259,12 +252,29 @@ function ReviewTools({call,identity,message,current,changes,items,refresh,apply}
       if(Object.keys(changes()).length)throw Error('请先保存当前修改，再归档批次。');
       dialog.close();window.openProjectArchive();
     });
-    host.append(el('h3','操作计时'),el('p','仅在当前页面统计按钮点击、按键和总时长，不记录输入内容。刷新后清除。'));
+    batchReceipt(host);
+    host.append(el('h3','操作计时'));
+    const session=clock.report();
     if(session){
-      host.append(el('p','耗时 '+(((session.stop||performance.now())-session.start)/1000).toFixed(1)+' 秒 · 点击 '+session.clicks+' 次 · 按键 '+session.keys+' 次'));
-      if(!session.stop)action(host,'结束计时',()=>{session.stop=performance.now();menu()});
-      action(host,'删除计时',()=>{session=null;menu()});
-    }else action(host,'开始计时',()=>{session={start:performance.now(),clicks:0,keys:0};dialog.close()});
+      const seconds=t=>(t/1000).toFixed(2)+' 秒';
+      const state=el('div','','timingResult');
+      state.append(el('b',session.task+' · '+(session.stopped?'已结束':'计时中')+' · 共 '+seconds(session.wall)),
+        el('p','前台非等待 '+seconds(session.front)+' · 请求等待 '+seconds(session.waiting)+' · 离开窗口 '+seconds(session.outside)),
+        el('p','鼠标点击 '+session.clicks+' · 按键 '+session.keys+' · 请求 '+session.calls+' · 离开 '+session.exits+' 次'),
+        el('p',Object.entries(session.steps).map(([k,n])=>k+' '+n).join(' · ')||'尚无操作'));
+      host.append(state);
+      if(!session.stopped)action(host,'结束计时',()=>{clock.stop();menu()}).id='clockStop';
+      action(host,'删除计时',()=>{clock.clear();menu()}).id='clockDelete';
+      host.append(el('p','数字截至打开面板时。离开窗口优先计入离开时长。校对、素材库和项目的数据请求重叠只计一次。前台非等待含阅读和停顿。'));
+    }else{
+      host.append(el('p','仅在本页统计操作类别、次数和用时，不记录输入内容。刷新即清除。'));
+      const options=el('select');options.setAttribute('aria-label','计时任务');
+      for(const task of clock.tasks)options.add(new Option(task,task));
+      host.append(options);
+      action(host,'开始计时',()=>{
+        clock.start(options.value,document.hidden||!document.hasFocus());dialog.close();
+      }).id='clockStart';
+    }
   }
   async function dictionary(r){
     const res=await terms(r,'list');
