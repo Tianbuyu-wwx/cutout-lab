@@ -18,6 +18,7 @@ from datetime import datetime
 from itertools import islice
 from pathlib import Path
 from hashlib import sha256
+from uuid import uuid4
 
 import cv2
 import numpy as np
@@ -389,6 +390,8 @@ def main():
                 icon, metrics = make_icon(img, cls_key, md.get("名称"), p, prepared_icon)
                 details.append({
                     "id": rid, "名称": md.get("名称", ""), "版式": MUSEUM,
+                    "原始标题": md.get("原始标题", ""),
+                    "原图摘要": sha256(p.read_bytes()).hexdigest(),
                     "编号": md.get("编号", ""), "尺寸": md.get("尺寸", ""),
                     "积分": md.get("积分", ""), "日期": md.get("日期", ""),
                     "标签页": md.get("标签页", ""),
@@ -417,6 +420,8 @@ def main():
             icon, metrics = make_icon(img, cls_key, desc.get("name"), p, prepared_icon)
             dcol = metrics.get("disc_hex")
             rec = {"id": rid, "名称": desc.get("name", ""), "副标题": desc.get("subtitle", ""),
+                   "名称来源": "文件名" if cls_key=="S" else "OCR",
+                   "原始标题": "" if cls_key=="S" else desc.get("name", ""),
                    "描述": desc.get("desc", ""), "效果": desc.get("effect", ""),
                    "获得途径": desc.get("sources", []), "圆盘色": dcol or "",
                    "图标": icon.name if icon else "", "源文件": p.name, "源文件路径": str(p.resolve()),
@@ -494,7 +499,9 @@ def main():
         print(f"\n万象馆合并：{n_before} → {len(museum)} 条", flush=True)
     if not captures and all("处理错误" in row for row in details):
         raise SystemExit("所有图片处理失败，已保留上一次成果。请查看上方错误。")
-    meta = dataset_mod.save(details, captures, source=source,
+    # Every newly committed job has its own correction namespace, including
+    # jobs using previously checkpointed images or reusing the same paths.
+    meta = dataset_mod.save(details, captures, source=source, import_id=uuid4().hex,
                             backup_first=False, backup_name=backup_name)
     for f, key in keys_by_path.items():
         try:

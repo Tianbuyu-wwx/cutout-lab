@@ -9,6 +9,8 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
+**v1.2.0** 的本地素材库支持复读万象馆原图、逐字核对和多页比对，可选用另一张截图补充标题样本。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。下方链接指向已公开发行的版本，请以发行页版本号为准。
+
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 
 [便携版启动](#便携版启动) · [源码运行](#从源码运行) · [模型来源](docs/models.md) · [使用手册](docs/使用手册.md) · [回归测试](docs/testing.md) · [反馈问题](https://github.com/Tianbuyu-wwx/cutout-lab/issues/new/choose)
@@ -25,7 +27,8 @@
 | 处理 | 默认使用 BEN2，输出 **512 × 512 透明 PNG**。可选 256 或 1024，也可只分类与识别文字。 |
 | 校对 | 三栏查看原图、成品、蒙版与字段，或切换到整批缩略图，集中查看疑点和缺页。 |
 | 精修 | 滚轮在指针处放大到 8 倍，标记保留和剔除区域。透明预览单独显示，支持深浅底色与 1:1 检查。 |
-| 交付 | 点「核对并到下一条」立即确认当前条目。复制面板随时可用。成果包包含整批未移除条目，包含尚未确认的记录。 |
+| 素材库 | 导入透明图或旧工作包，按图核准。可手动查相似图、排除候选或对勾选的图片统一命名。查询不会自动改字、绑定或入库。 |
+| 交付 | 「工作包」保留整批进度和未确认项。「导出交付」只输出手选并已核的图标或 Wiki 资料，支持 Excel 和 JSON。 |
 
 万象馆截图中，背景平稳时会利用原图颜色校正轮廓附近的透明度。建议优先使用未经二次压缩的原图，尤其是鱼鳍、触须和翅膀等细节较多的图鉴。放大预览不会改变输出尺寸。
 
@@ -87,6 +90,7 @@ py -3.12 tools\fetch_models.py
 | `gui/` | Windows 桌面入口、本地服务、校对界面与后台任务 |
 | `src/` | 分割模型、边缘处理、设备检测与显存调度 |
 | `pipeline.py`、`src/ocr_*.py`、`templates/` | 批处理、OCR 解析与截图模板 |
+| `src/library*.py`、`src/image_features.py`、`src/delivery.py` | 本地图库、证据检查和交付文件 |
 | `src/dataset.py`、`src/proofdata.py`、`src/review.py` | 成果包、原图回查、字段修订与确认记录 |
 | `tools/` | 模型获取与校验、EXE 调用的安装和维护逻辑 |
 | `tests/`、`packaging/` | 自动测试、边缘验证脚本与 Windows 启动器构建 |

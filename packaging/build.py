@@ -16,6 +16,9 @@ CutoutLab.exe docs/先看我.txt docs/使用手册.md docs/更新说明.md LICEN
 docs/licenses/SOURCES.md docs/licenses/BEN2.txt docs/licenses/BiRefNet.txt docs/licenses/U2Net.txt docs/licenses/rembg.txt
 gui/app.py gui/desktop.py gui/one.py gui/processes.py gui/review_api.py
 gui/index.html gui/proof.html gui/static/gpu-budget.css gui/static/gpu-budget.js
+gui/library_api.py gui/static/library.css gui/static/library.js
+src/library.py src/library_import.py src/image_features.py src/library_match.py src/delivery.py
+src/title_evidence.py src/library_verify.py
 gui/static/review.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico
 src/classify.py src/dataset.py src/capture_watch.py src/hotkey.py src/notify.py src/journal.py
 src/ocr_desc.py src/ocr_museum.py pipeline.py src/proofdata.py src/review.py

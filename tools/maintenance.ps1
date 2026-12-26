@@ -168,7 +168,7 @@ function Test-Environment($Prefix, $Ready, $AppFiles) {
     $probe = @'
 import importlib, json, sys
 from pathlib import Path
-modules = ('numpy', 'PIL', 'cv2', 'onnxruntime', 'flask', 'waitress', 'webview', 'rapidocr_onnxruntime')
+modules = ('numpy', 'PIL', 'cv2', 'onnxruntime', 'flask', 'waitress', 'webview', 'rapidocr_onnxruntime', 'sqlite3', 'openpyxl')
 issues = []
 for name in modules:
     try:
@@ -287,6 +287,9 @@ try {
         'gui/static/gpu-budget.css', 'gui/static/gpu-budget.js', 'gui/static/studio.css', 'gui/static/studio.js',
         'gui/static/review.js', 'gui/static/cutout.ico', 'gui/review_api.py', 'src/hotkey.py', 'src/notify.py',
         'src/review.py', 'src/journal.py', 'src/capture_watch.py',
+        'gui/library_api.py', 'gui/static/library.js', 'gui/static/library.css',
+        'src/library.py', 'src/library_import.py', 'src/image_features.py', 'src/library_match.py', 'src/delivery.py',
+        'src/title_evidence.py', 'src/library_verify.py',
         'pipeline.py', 'src/classify.py', 'src/dataset.py', 'src/ocr_desc.py', 'src/ocr_museum.py', 'src/proofdata.py', 'src/cutout.py',
         'src/hardware.py', 'src/matting.py', 'templates/ui00.json', 'templates/ui01.json', 'templates/ui02.json',
         'templates/ui03.json')

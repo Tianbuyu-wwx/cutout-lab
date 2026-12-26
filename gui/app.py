@@ -46,7 +46,7 @@ def safe_name(s: str) -> str:
     return re.sub(r'[\\/:*?"<>|]', "_", (s or "").strip()) or "未命名"
 
 app = Flask(__name__)
-from gui import review_api
+from gui import review_api, library_api
 TPL_KEYS = {"v0": "A", "v1": "C", "v2": "B", "v3": "D", "single": "S"}
 LAYOUT_TPL = {LABELS[key]: tpl for tpl, key in TPL_KEYS.items()}
 MODELS = {"ben2": "BEN2", "lite": "BiRefNet-lite", "u2": "U²-NetP"}
@@ -318,7 +318,7 @@ def save_proof_field():
     import proofdata, dataset
     d = request.json or {}
     rid, field, value = d.get("id"), d.get("field"), d.get("value")
-    if not isinstance(rid,str) or not isinstance(value,str) or rid == "__review" or not rid:
+    if not isinstance(rid,str) or not isinstance(value,str) or rid.startswith("__") or not rid:
         return jsonify(error="请检查条目与字段"), 400
     if field == "类别" and value not in ("",*review_api.review.ORDERS):
         return jsonify(error="请使用鱼、昆虫或海岸生物"),400
@@ -637,6 +637,9 @@ def exclusive_inference(view):
         finally:
             ON_DEMAND.release()
     return run
+
+
+library_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 
 
 @app.post("/api/runall")
@@ -1230,9 +1233,22 @@ def api_bundle_export():
     try:
         import review, proofdata
         with review_api.LOCK:
-            raw = review.effective(dataset.load(), proofdata.load_corr(), proofdata.FIELDS)
+            edits = proofdata.load_corr()
+            raw = review.effective(dataset.load(), edits, proofdata.FIELDS)
             raw["details"] = [r for r in raw["details"] if not r.get("deleted")]
             raw["meta"]["details"] = len(raw["details"])
+            raw["meta"]["work_format"] = "1.1"
+            for r in raw["details"]:
+                # Informational provenance only. Imports always start a new local review.
+                rid = proofdata.record_id(r)
+                verified = edits.get("__review", {}).get(rid) == review.revision(r, DATA)
+                r.pop("来源已核", None)
+                if verified:
+                    r["来源已核"] = True
+                if "名称" in edits.get(rid, {}):
+                    r["名称来源"] = "人工修订"
+                if any(k in edits.get(rid, {}) for k in ("类别","学名","尺寸","编号","名称")):
+                    r["身份字段已修订"] = True
         for row in raw["details"]:
             for source in row.get("证据页",[]):
                 source.pop("源文件路径",None)

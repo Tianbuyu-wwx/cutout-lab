@@ -26,6 +26,8 @@ def card_for(row, saved):
     item["assisted"] = (row.get("cutout") or {}).get("method") == "assist_cpu"
     item["size"] = (row.get("cutout") or {}).get("size")
     item["error"] = str(row.get("处理错误") or "")
+    item.update(number=row.get("编号", ""), range=row.get("尺寸", ""), latin=row.get("学名", ""),
+                source_reviewed=row.get("来源已核") is True)
     return item
 
 
@@ -35,15 +37,18 @@ def register(app, send_original, invalidate):
         if not (dataset.DATA/"_raw.json").is_file():
             return jsonify(error="请先处理一批截图"),404
         with LOCK:
-            saved = proofdata.load_corr().get("__review", {})
-            return jsonify([card_for(row, saved) for row in current_rows()])
+            from gui.library_api import add_bindings
+            edits = proofdata.load_corr()
+            cards = [card_for(row, edits.get("__review", {})) for row in current_rows()]
+            add_bindings(cards, edits)
+            return jsonify(cards)
 
     @app.post("/api/review/item")
     def review_item():
         """Read one checked version, or update its editable fields as a unit."""
         data = request.json or {}
         rid, version, fields = data.get("id"), data.get("rev"), data.get("fields", {})
-        if not isinstance(rid, str) or not rid or rid == "__review" or not isinstance(fields, dict):
+        if not isinstance(rid, str) or not rid or rid.startswith("__") or not isinstance(fields, dict):
             return jsonify(error="请检查条目"), 400
         if any(k not in proofdata.FIELDS or not isinstance(v, str) for k, v in fields.items()):
             return jsonify(error="请检查修改的字段"), 400
@@ -62,7 +67,10 @@ def register(app, send_original, invalidate):
                 proofdata.save_corr(edits)
                 invalidate()
                 row = next(r for r in current_rows() if proofdata.record_id(r) == rid)
-            return jsonify(card_for(row, edits.get("__review", {})))
+            from gui.library_api import add_bindings
+            card = card_for(row, edits.get("__review", {}))
+            add_bindings([card], edits)
+            return jsonify(card)
 
     @app.post("/api/review/confirm")
     def review_confirm():
@@ -132,7 +140,7 @@ def register(app, send_original, invalidate):
             # 拆分只恢复真实原页。旧包中没有独立图标的页面只能重新处理。
             pages = record["证据页"]
             ids=[proofdata.record_id(r) for r in pages]
-            if not all(isinstance(k,str) and k and k!="__review" for k in ids):
+            if not all(isinstance(k,str) and k and not k.startswith("__") for k in ids):
                 return jsonify(error="缺少有效来源标识"),409
             if len(set(ids))!=len(ids) or (set(ids)&{proofdata.record_id(r) for r in raw["details"] if r is not record}):
                 return jsonify(error="来源有冲突，请先核对"),409

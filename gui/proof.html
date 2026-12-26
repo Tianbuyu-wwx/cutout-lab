@@ -176,8 +176,10 @@
 <link rel="stylesheet" href="/static/gpu-budget.css">
 <script src="/static/gpu-budget.js" defer></script>
 <link rel="stylesheet" href="/static/studio.css">
+<link rel="stylesheet" href="/static/library.css">
 <link rel="icon" href="/static/cutout.ico">
 <script defer src="/static/studio.js"></script>
+<script defer src="/static/library.js"></script>
 </head>
 <body class="proof">
 <header class="appbar">
@@ -186,8 +188,10 @@
   <div class="reviewMeter"><progress id="reviewMeter" value="0" max="1" aria-label="整批确认进度"></progress><span id="reviewProgress" aria-live="polite"></span></div>
   <div class="tools">
     <button id="back" data-ico="back">返回导入</button>
+    <button id="libraryBtn" data-ico="grid">素材库</button>
     <button id="reviewBtn" data-ico="copy" disabled>复制面板 <span id="readyCount">0</span></button>
-    <button id="exportBtn" data-ico="download" class="primary">导出成果包</button>
+    <button id="exportBtn" data-ico="box" title="保存整批校对进度，包含未确认条目">工作包</button>
+    <button id="deliveryBtn" data-ico="download" class="primary">导出交付</button>
     <button id="theme" data-ico="theme" aria-label="切换深浅主题" title="切换深浅主题"></button>
     <button id="setBtn" data-ico="gear">设置</button>
   </div>
@@ -1141,7 +1145,7 @@ $('pLog').onclick=async()=>{
   $('pLogTip').textContent = r.ok ? ('已导出：'+r.path) : (r.error||'导出失败');
 };
 $('exportBtn').onclick=async()=>{
-  const old=$('exportBtn').textContent;
+  const old=Array.from($('exportBtn').childNodes);
   $('exportBtn').textContent='打包中…'; $('exportBtn').disabled=true;
   $('status').className='status ok'; $('status').textContent='正在打包，请稍候…';
   try{
@@ -1156,7 +1160,7 @@ $('exportBtn').onclick=async()=>{
   }catch(e){
     $('status').className='status bad'; $('status').textContent='导出失败：'+e.message;
   }finally{
-    $('exportBtn').textContent=old; $('exportBtn').disabled=false;
+    $('exportBtn').replaceChildren(...old); $('exportBtn').disabled=false;
   }
 };
 $('theme').onclick=()=>{

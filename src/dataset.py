@@ -134,7 +134,14 @@ def import_bundle(stream):
             except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
                 raise ValueError(f"图标无法读取：{name}") from exc
             icons[name.casefold()] = name
+        used_ids = set()
         for row in raw["details"]:
+            # Legacy bundles sometimes keyed rows by name. Two identical names
+            # must never share an edit, a confirmation or a library association.
+            rid = row.get("id")
+            if not isinstance(rid, str) or not rid.strip() or rid.startswith("__") or rid in used_ids:
+                row["id"] = uuid4().hex
+            used_ids.add(row["id"])
             pages=row.get("证据页",[])
             if not isinstance(pages,list) or not all(isinstance(page,dict) for page in pages):
                 raise ValueError("来源页无效")

@@ -1,0 +1,535 @@
+"""Local library and delivery routes. Retrieval never mutates review data."""
+from __future__ import annotations
+
+from functools import wraps
+from pathlib import Path
+import hashlib
+import csv
+import io
+import sqlite3
+import subprocess
+import time
+import zipfile
+from uuid import uuid4
+
+from flask import jsonify, request, send_file
+
+import dataset
+import delivery
+import image_features
+import library
+import library_import
+import library_match
+import library_verify
+import title_evidence
+import proofdata
+import review
+from gui import review_api
+
+LOCK = review_api.LOCK
+# A preview is a snapshot. Don't reread a possibly changed file on approval.
+_PENDING = {}
+_FIELDS = ("name", "category", "number", "size", "latin", "version")
+
+
+def db():
+    return library.Library(dataset.DATA.parent / "library" / "library.sqlite3")
+
+
+def downloads():
+    out = Path.home() / "Downloads"
+    if not out.is_dir():
+        out = dataset.DATA.parent
+        out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def picker(kind):
+    if kind in ("folder","titles"):
+        prompt = "选择万象馆原始截图文件夹" if kind == "titles" else "选择透明 PNG 素材文件夹"
+        dialog = ("$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
+                  f"$d.Description='{prompt}';$d.ShowNewFolderButton=$false;")
+        field = "SelectedPath"
+    elif kind in ("file", "restore", "title"):
+        filters = "素材库备份|*.zip" if kind == "restore" else "透明图片、工作包或素材库备份|*.png;*.zip"
+        if kind == "title":
+            filters = "万象馆截图|*.png;*.jpg;*.jpeg;*.webp;*.bmp"
+        dialog = ("$d=New-Object System.Windows.Forms.OpenFileDialog;"
+                  "$d.CheckFileExists=$true;$d.Filter='" + filters + "';")
+        field = "FileName"
+    else:
+        raise ValueError("请指定导入来源")
+    script = ("[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+              "Add-Type -AssemblyName System.Windows.Forms;" + dialog +
+              "if($d.ShowDialog() -eq 'OK'){[Console]::WriteLine($d." + field + ")}")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-Command", script],
+                            capture_output=True, encoding="utf-8", check=True, timeout=300,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    answer = result.stdout.rstrip("\r\n")
+    return Path(answer) if answer else None
+
+
+def request_body():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ValueError("请检查请求参数")
+    return data
+
+
+def guarded(view):
+    @wraps(view)
+    def run(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except library.StaleRevision as e:
+            return jsonify(error=str(e) or "内容已更新，请刷新后再操作"), 409
+        except (OSError, sqlite3.Error, subprocess.SubprocessError, zipfile.BadZipFile,
+                ValueError, RuntimeError, KeyError, TypeError, OverflowError) as e:
+            return jsonify(error=str(e) or "素材不可用，请检查后重试"), 400
+    return run
+
+
+def batch_id():
+    raw = dataset.load()
+    token = raw.get("meta", {}).get("import_id")
+    if token:
+        return token
+    # Legacy projects have no immutable batch ID.
+    index = dataset.DATA / "_raw.json"
+    return hashlib.sha256(index.read_bytes()).hexdigest() if index.exists() else ""
+
+
+def check_revision(snap, data):
+    if snap["revision"] != data.get("revision"):
+        raise library.StaleRevision("素材库已更新，请重新查看建议")
+
+
+def selected(spec, *, confirmed=False):
+    if not isinstance(spec, list) or not spec:
+        raise ValueError("请先勾选条目")
+    if not all(isinstance(r, dict) and isinstance(r.get("id"), str)
+               and r["id"] and not r["id"].startswith("__") for r in spec):
+        raise ValueError("条目标识无效")
+    wanted = {r["id"]:r.get("rev") for r in spec}
+    if len(wanted) != len(spec):
+        raise ValueError("请勿重复选择同一条目")
+    saved = proofdata.load_corr().get("__review", {})
+    rows = {}
+    for r in review_api.current_rows():
+        rid = proofdata.record_id(r)
+        if rid not in wanted:
+            continue
+        rev = review.revision(r, dataset.DATA)
+        if rid in rows or rev != wanted[rid]:
+            raise library.StaleRevision("条目已变化，请重新核对")
+        if confirmed and saved.get(rid) != rev:
+            raise library.StaleRevision("只能使用已在本机确认且未变化的成品")
+        rows[rid] = r
+    if len(rows) != len(wanted):
+        raise library.StaleRevision("批次已更新，请刷新")
+    return [rows[key] for key in wanted]
+
+
+def add_bindings(cards, edits):
+    links = edits.get("__links", {})
+    if not links:
+        return
+    try:
+        current = {item["id"]:item for item in db().snapshot()["items"]}
+    except (OSError, ValueError, sqlite3.Error, RuntimeError):
+        current = {}
+    for card in cards:
+        link = links.get(card["id"])
+        if link:
+            item = current.get(link["item_id"])
+            stale = (card["rev"] != link["rev"] or not item or item["name"] != link["name"]
+                     or not any(s["active"] and s["id"] in link.get("samples", [])
+                                for s in item["samples"]))
+            card["binding"] = {**link, "stale": bool(stale)}
+
+
+def icon(row):
+    name = row.get("图标")
+    if not dataset.is_icon_name(name):
+        raise ValueError("缺少有效 PNG")
+    return (dataset.DATA / name).read_bytes()
+
+
+def search(data):
+    requested = data.get("ids")
+    if not isinstance(requested, list) or not requested or not all(isinstance(s, str) for s in requested):
+        raise ValueError("请先选择要查找的图片")
+    ids = set(requested)
+    cat = data.get("category")
+    store = db()
+    snap = store.snapshot()
+    refs = store.references()
+    index = library_match.prepare_references(refs)
+    edits = proofdata.load_corr()
+    original = dataset.load()
+    verifier = library_verify.Verifier(original["details"], index, icon)
+    before = {proofdata.record_id(r):r for r in original["details"]}
+    results, unassigned = [], []
+    for row in review_api.current_rows():
+        rid = proofdata.record_id(row)
+        if rid not in ids:
+            continue
+        rev = review.revision(row, dataset.DATA)
+        try:
+            feature = image_features.extract(icon(row))
+        except (OSError, SyntaxError, ValueError):
+            results.append(dict(id=rid, rev=rev, status="poor", reason="图标缺失或损坏，请重抠",
+                                candidates=[], ratio=None, issues=["图标不可用"]))
+            continue
+        source = before[rid]
+        evidence = {k:source.get(k) for k in ("版式","名称来源","编号","尺寸","类别","学名","疑点",
+                                                "name_suspect","处理错误","version")}
+        if (source.get("名称来源") == "OCR" and source.get("版式") != "独立素材"
+                and "名称" not in edits.get(rid, {}) and not str(source.get("名称","")).startswith("未命名")):
+            evidence["名称"] = source.get("名称")
+        result = library_match.match(feature, index, evidence)
+        # An edit may rule a match out, but can never serve as its original evidence.
+        edited = (source.get("身份字段已修订") or "名称" in edits.get(rid,{}) or any(
+                  row.get(k) != source.get(k) for k in library_verify.IDENTITY))
+        result = verifier.verify(source, feature, result, edited=edited)
+        if result["status"] == "candidate" and edited:
+            result.update(status="insufficient", reason="身份字段已修订，请对照原图和修订内容")
+        # Filtering must never remove a competitor from the veto checks.
+        if cat:
+            choices = result["candidates"]
+            matches = [c for c in choices if verifier.by_item[c["item_id"]].get("category")==cat]
+            if choices and choices[:1]!=matches[:1]:
+                result.update(status="insufficient", reason="首选不在筛选类别中，请核对")
+            result["candidates"] = matches
+        result["original_title"] = source.get("原始标题", source.get("名称") if evidence.get("名称") else "")
+        result["title_source"] = source.get("名称来源", "")
+        result.update(id=rid, rev=rev)
+        denied = edits.get("__rejected", {}).get(rid, {})
+        if denied.get("rev")==rev:
+            choices = result["candidates"]
+            if any(c["item_id"] in denied["items"] for c in choices):
+                result["candidates"] = [c for c in choices if c["item_id"] not in denied["items"]]
+                result.update(status="insufficient", reason="已排除手动拒绝的候选，请重新核对")
+        if result["status"] != "candidate" and rid not in edits.get("__links", {}):
+            unassigned.append(dict(id=rid, feature=feature))
+        results.append(result)
+    if len(results)!=len(ids):
+        raise library.StaleRevision("待查条目已变化，请重新打开工作台")
+    add_bindings(results, edits)
+    return dict(revision=snap["revision"], batch_id=batch_id(), results=results,
+                groups=library_match.group_queries(unassigned))
+
+
+def title_rows(path, snap, item_id=None):
+    """Never follow CSV paths. The file name selects a proposed target, not evidence."""
+    items = {}
+    for item in snap["items"]:
+        items.setdefault(library_match._text(item["name"]), []).append(item)
+    names = {}
+    if item_id:
+        target = next((i for i in snap["items"] if i["id"]==item_id), None)
+        if not target or not path.is_file():
+            raise ValueError("请选择已有物品和一张原图")
+        files = [path]
+    else:
+        files = sorted(p for p in path.iterdir() if p.is_file() and p.suffix.lower() in title_evidence.SUFFIXES)
+        manifest = path / "names.csv"
+        if manifest.exists():
+            if manifest.is_symlink() or manifest.stat().st_size > library_import.MAX_META:
+                raise ValueError("请检查名称清单")
+            with manifest.open("r",encoding="utf-8-sig",newline="") as reader:
+                for line in csv.DictReader(reader):
+                    filename = line["文件名"].strip()
+                    if filename in names:
+                        raise ValueError("名称清单中有重复文件名")
+                    names[filename] = line["名称"].strip()
+    if not files or len(files)>library_import.MAX_IMAGES:
+        raise ValueError("请选择含 1 到 4096 张万象馆截图的文件夹")
+    rows = []
+    for file in files:
+        name = target["name"] if item_id else names.get(file.name,file.stem)
+        row = dict(title_mode=True, file=file.name, name=name, invalid=True)
+        rows.append(row)
+        choices = [target] if item_id else items.get(library_match._text(name),[])
+        if len(choices)!=1:
+            row["error"] = "无唯一同名物品，请到物品详情单独添加"
+            continue
+        item = choices[0]
+        try:
+            reading = title_evidence.read(file)
+            sample = title_evidence.as_template(reading,item["name"])
+            fields = dict(类别=sample["category"], 编号=sample["number"], 尺寸=sample["size"])
+            conflicts = library_match._conflicts(fields,item)
+            if conflicts:
+                raise ValueError("、".join(conflicts))
+            row.update(invalid=False, item_id=item["id"], name=item["name"], title_sample=sample,
+                       png=title_evidence.preview(sample), raw=reading["title"],
+                       metadata=" · ".join(fields.values()), width=sample["width"],
+                       replace=bool(item.get("title_sample")))
+        except ValueError as e:
+            row["error"] = str(e)
+        except Exception:
+            row["error"] = "无法读取原图标题"
+    return rows
+
+
+def approved_operations(entries, chosen, snap):
+    if not isinstance(chosen, list) or not chosen:
+        raise ValueError("请选择已经核对过的参考图")
+    selected_rows, used = [], set()
+    title_ops, targets = [], set()
+    for spec in chosen:
+        pos = spec.get("index") if isinstance(spec, dict) else None
+        if type(pos) is not int or pos in used or not 0<=pos<len(entries):
+            raise ValueError("请核对导入行号")
+        used.add(pos)
+        row = entries[pos]
+        if row.get("title_mode"):
+            if (row["invalid"] or spec.get("op")!="title" or spec.get("reviewed") is not True
+                    or row["item_id"] in targets):
+                raise ValueError("每个物品只能勾选一个已核对的标题样本")
+            targets.add(row["item_id"])
+            title_ops.append(("title",dict(item_id=row["item_id"],title_sample=row["title_sample"])))
+            continue
+        if row.get("invalid") or spec.get("op") not in ("new", "sample", "alias"):
+            raise ValueError("无效图片或操作")
+        out = {**row, "issues":list(row["issues"])}
+        for k in _FIELDS:
+            if k in spec:
+                if not isinstance(spec[k], str):
+                    raise ValueError("请检查字段格式")
+                out[k] = spec[k].strip()
+        selected_rows.append(out)
+    if title_ops:
+        return title_ops
+    library_import.flag_conflicts(selected_rows, snap["items"])
+    ops = []
+    for row, spec in zip(selected_rows, chosen):
+        if row.get("issues") and spec.get("reviewed") is not True:
+            raise ValueError("存在疑点，请逐项核准后再提交")
+        op = spec["op"]
+        params = {k:row.get(k,"") for k in _FIELDS}
+        params.update(item_id=spec.get("item_id"), source=row["source"], png=row["png"])
+        if op == "alias":
+            params = dict(item_id=spec.get("item_id"), alias=spec.get("alias") or row["name"])
+        if op == "new" and delivery.PLACEHOLDER.match(row["name"]):
+            raise ValueError("请把临时名称改为物品名称后再入库")
+        ops.append((op, params))
+    return ops
+
+def decision(data, invalidate):
+    store = db()
+    snap = store.snapshot()
+    check_revision(snap, data)
+    batch = batch_id()
+    if not batch or data.get("batch_id") != batch:
+        raise library.StaleRevision("已切换批次，请重新查看")
+    op = data.get("op")
+    edits = proofdata.load_corr()
+    if op == "undo_name":
+        undo = edits.get("__undo_name", [])
+        if not undo:
+            raise ValueError("暂无可撤销的素材库命名")
+        selected(undo)
+        for change in undo:
+            rid = change["id"]
+            if change["before"] is not None:
+                edits[rid]["名称"] = change["before"]
+            else:
+                edits[rid].pop("名称", None)
+        edits.pop("__undo_name")
+        proofdata.save_corr(edits)
+        invalidate()
+        return {"ok":True}
+    rows = selected(data.get("rows"), confirmed=op in ("new","sample"))
+    if len(rows) != 1 and op != "name":
+        raise ValueError("请一次只操作一个物品")
+    row = rows[0]
+    rid = proofdata.record_id(row)
+    rev = review.revision(row, dataset.DATA)
+    item = next((i for i in snap["items"] if i["id"]==data.get("item_id")), None)
+    if op in ("bind","sample","reject") and not item:
+        raise ValueError("请先选择已有物品")
+    if op in ("new","sample"):
+        params = {k:data.get(k,"") for k in _FIELDS}
+        if op == "new" and (not isinstance(params["name"],str) or delivery.PLACEHOLDER.match(params["name"].strip())):
+            raise ValueError("请先为新物品填写正式名称")
+        original = next(r for r in dataset.load()["details"] if proofdata.record_id(r)==rid)
+        params.update(item_id=data.get("item_id"), png=icon(row),
+                      source={"batch": batch, "record": rid, "rev": rev, "page":rid,
+                              "title":str(original.get("原始标题",""))[:150],
+                              "origin":str(original.get("名称来源",""))[:50]})
+        return dict(ok=True, **store.apply(op, params, snap["revision"]))
+    if op=="name":
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name)>150:
+            raise ValueError("请填写有效名称")
+        if item and name.strip()!=item["name"]:
+            raise library.StaleRevision("候选名已变化，请重选")
+        history = []
+        for entry in rows:
+            key = proofdata.record_id(entry)
+            before = edits.setdefault(key,{}).get("名称")
+            edits[key]["名称"] = name.strip()
+            history.append(dict(id=key, before=before, rev=review.revision(
+                dict(entry, 名称=name.strip()),dataset.DATA)))
+        edits["__undo_name"] = history
+    elif op=="reject":
+        denials = edits.setdefault("__rejected", {})
+        if denials.get(rid,{}).get("rev")!=rev:
+            denials[rid] = {"rev": rev, "items":[]}
+        if item["id"] not in denials[rid]["items"]:
+            denials[rid]["items"].append(item["id"])
+    elif op=="unbind":
+        edits.get("__links", {}).pop(rid,None)
+    elif op=="bind":
+        samples = [s["id"] for s in item["samples"] if s["active"]]
+        if not samples:
+            raise ValueError("该物品没有启用的样图")
+        edits.setdefault("__links", {})[rid] = dict(item_id=item["id"], name=item["name"],
+                                                  rev=rev, samples=samples)
+    else:
+        raise ValueError("未知操作")
+    event = {"op":op,"at":int(time.time()), "library":snap["revision"],
+             "item":data.get("item_id"), "rows":data["rows"]}
+    edits["__decisions"] = (edits.get("__decisions",[])+[event])[-150:]
+    proofdata.save_corr(edits)
+    invalidate()
+    return {"ok":True}
+
+
+def preview_rows(token):
+    stamp, entries, rev = _PENDING.get(token, (0,[],None))
+    if not stamp or time.monotonic()-stamp>3600:
+        _PENDING.pop(token, None)
+        raise library.StaleRevision("导入预览已过期，请重新选择文件")
+    return entries, rev
+
+
+def register(app, exclusive, invalidate):
+    @app.get("/api/library")
+    @guarded
+    def library_list():
+        return jsonify(db().snapshot())
+
+    @app.get("/api/library/png/<sid>")
+    @guarded
+    def library_png(sid):
+        return send_file(io.BytesIO(db().png(sid)), mimetype="image/png")
+
+    @app.get("/api/library/title/<iid>")
+    @guarded
+    def library_title(iid):
+        sample = next((i.get("title_sample") for i in db().snapshot()["items"] if i["id"]==iid),None)
+        if not sample:
+            return "",404
+        return send_file(io.BytesIO(title_evidence.preview(sample)), mimetype="image/png")
+
+    @app.post("/api/library/action")
+    @guarded
+    def library_action():
+        data = request_body()
+        if data.get("op") not in ("alias","edit","toggle","undo","clear_title"):
+            raise ValueError("未知操作")
+        with LOCK:
+            return jsonify(ok=True, **db().apply(data["op"], data, data.get("revision")))
+
+    @app.post("/api/library/preview")
+    @exclusive
+    @guarded
+    def library_preview():
+        data = request_body()
+        kind = data.get("picker")
+        titles = kind in ("title","titles")
+        if kind=="title" and not data.get("item_id"):
+            raise ValueError("请指定物品")
+        path = picker(kind)
+        if path is None:
+            return jsonify(cancelled=True)
+        snap = db().snapshot()
+        rows = (title_rows(path,snap,data.get("item_id") if kind=="title" else None)
+                if titles else library_import.preview(path))
+        if not rows:
+            raise ValueError("未找到可导入的 PNG")
+        with LOCK:
+            check_revision(db().snapshot(),snap)
+            if not titles:
+                library_import.flag_conflicts(rows, snap["items"])
+            token = uuid4().hex
+            _PENDING.clear()
+            _PENDING[token] = time.monotonic(), rows, snap["revision"]
+        return jsonify(token=token,revision=snap["revision"],rows=[
+            {**{k:v for k,v in row.items() if k not in ("png","source","title_sample")}, "index":i}
+            for i,row in enumerate(rows)])
+
+    @app.get("/api/library/preview/<token>/<int:index>")
+    @guarded
+    def preview_image(token,index):
+        rows, _ = preview_rows(token)
+        if index>=len(rows) or rows[index].get("invalid"):
+            return "",404
+        return send_file(io.BytesIO(rows[index]["png"]), mimetype="image/png")
+
+    @app.post("/api/library/import")
+    @guarded
+    def library_import_selected():
+        data = request_body()
+        with LOCK:
+            entries, revision = preview_rows(data.get("token"))
+            store = db()
+            snap = store.snapshot()
+            check_revision(snap, data)
+            if revision!=snap["revision"]:
+                raise library.StaleRevision("预览内容已过期，请重新核准")
+            ops = approved_operations(entries,data.get("rows"),snap)
+            result = store.apply_many(ops,revision)
+            _PENDING.pop(data["token"],None)
+            return jsonify(ok=True,**result)
+
+    @app.post("/api/library/backup")
+    @guarded
+    def library_backup():
+        request_body()
+        dest = downloads() / (time.strftime("素材库备份_%Y%m%d_%H%M%S_")+uuid4().hex[:8]+".zip")
+        return jsonify(ok=True, **db().backup(dest))
+
+    @app.post("/api/library/restore")
+    @guarded
+    def library_restore():
+        rev = request_body().get("revision")
+        path = picker("restore")
+        if path is None:
+            return jsonify(cancelled=True)
+        with LOCK:
+            result = db().restore(path,rev)
+            _PENDING.clear()
+            return jsonify(ok=True,**result)
+
+    @app.post("/api/library/search")
+    @exclusive
+    @guarded
+    def library_search():
+        with LOCK:
+            return jsonify(search(request_body()))
+
+    @app.post("/api/library/decision")
+    @exclusive
+    @guarded
+    def library_decision():
+        with LOCK:
+            return jsonify(decision(request_body(), invalidate))
+
+    @app.post("/api/delivery")
+    @exclusive
+    @guarded
+    def deliver():
+        data = request_body()
+        with LOCK:
+            rows = selected(data.get("rows"), confirmed=True)
+            if data.get("kind") == "wiki":
+                cards = [dict(id=r["id"], rev=r["rev"]) for r in data["rows"]]
+                add_bindings(cards, proofdata.load_corr())
+                if any(r.get("binding", {}).get("stale") for r in cards):
+                    raise library.StaleRevision("有关联已失效，请重新核对或解除关联")
+            path = delivery.create(rows, data.get("kind"), data.get("naming","name"), downloads())
+        return jsonify(path=str(path), count=len(rows))

@@ -18,7 +18,8 @@ PICKS = {"颜色","万象馆分区",*BASIC}
 def effective(raw, corrections, fields):
     for row in raw["details"]:
         rid = row.get("id") or row.get("名称") or row.get("源文件路径") or row.get("源文件")
-        edit = corrections.get(rid, corrections.get(row.get("名称"), {}))
+        legacy = {} if raw.get("meta", {}).get("import_id") else corrections.get(row.get("名称"), {})
+        edit = corrections.get(rid, legacy)
         if not isinstance(edit,dict):
             continue
         for field in fields:

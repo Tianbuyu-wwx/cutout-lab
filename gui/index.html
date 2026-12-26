@@ -118,8 +118,10 @@
 <link rel="stylesheet" href="/static/gpu-budget.css">
 <script src="/static/gpu-budget.js" defer></script>
 <link rel="stylesheet" href="/static/studio.css">
+<link rel="stylesheet" href="/static/library.css">
 <link rel="icon" href="/static/cutout.ico">
 <script defer src="/static/studio.js"></script>
+<script defer src="/static/library.js"></script>
 </head>
 <body class="home">
 <header class="appbar">
@@ -127,6 +129,7 @@
   <nav aria-label="工作流程"><b id="stepInput">导入</b><b id="stepRun">处理</b><b>校对</b><b>导出</b></nav>
   <div class="tools">
     <button id="toproof" class="hidden" data-ico="edit">继续校对</button>
+    <button id="libraryBtn" data-ico="grid">素材库</button>
     <button id="devlogBtn" data-ico="log">日志</button>
     <button id="theme" data-ico="theme" aria-label="切换深浅主题" title="切换深浅主题"></button>
     <button id="settingsBtn" data-ico="gear">设置</button>
@@ -457,6 +460,7 @@ async function readDirectory(entry, files){
   window.addEventListener(t, e=>{
     if(!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
     e.preventDefault();
+    if(document.querySelector('#libraryDialog[open]')){e.dataTransfer.dropEffect='none';return}
     e.dataTransfer.dropEffect = 'copy';
     document.body.classList.add('file-drag');
   });
@@ -470,6 +474,7 @@ window.addEventListener('drop', async e=>{
   if(!files.length && !dragged.length) return;
   e.preventDefault();
   document.body.classList.remove('file-drag');
+  if(document.querySelector('#libraryDialog[open]'))return;
   if(timer || launching) return;
   const entries = dragged.map(item=>item.webkitGetAsEntry?.());
   if(files.length === 1 && !entries[0]?.isDirectory && /\.zip$/i.test(files[0].name)){

@@ -152,6 +152,7 @@ def parse_title(img: Image.Image):
             if len(candidates)>=3 and len(set(candidates))==1:
                 number=candidates[0]
     range_text = f"{size.group(1)}-{size.group(2)}" if size else ""
+    original_title = name
     reference = RARE_HEADINGS.get((number, range_text))
     source = "OCR"
     if not name or (reference and name in reference[1]):
@@ -159,7 +160,7 @@ def parse_title(img: Image.Image):
         if extra:
             lines.append(extra)
             lines.sort(key=lambda line: (line["top"], line["left"]))
-    d = {"名称": name, "编号": number, "名称来源": source, "尺寸": range_text,
+    d = {"名称": name, "原始标题": original_title, "编号": number, "名称来源": source, "尺寸": range_text,
          "积分": pts.group(1) if pts else "",
          "日期": _format_date(txt),
          "稀有度": txt.count("◆") + txt.count("◇")}

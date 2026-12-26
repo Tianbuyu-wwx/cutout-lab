@@ -54,7 +54,7 @@
   const rawURL=(r,i)=>'/api/review/'+encodeURIComponent(r.id)+'/page/'+i;
   const identity=r=>({id:r.id,rev:r.rev});
   const dirty=()=>Object.keys(draft).length>0;
-  const issues=r=>r.flags.length>0||r.missing.length>0||r.status==='需重核';
+  const issues=r=>r.flags.length>0||r.missing.length>0||r.status==='需重核'||!!r.binding?.stale;
   const chosen=r=>pick.get(r.id)===r.rev;
   const completed=()=>items.filter(x=>x.status===ACCEPTED);
   const textFields=r=>r.fields.filter(x=>x[0]!=='图片');
@@ -188,12 +188,26 @@
     const r=current;
     if(!r)return;
     $('entryName').textContent=title(r);$('entryName').title=title(r);
-    const hints=[...r.flags,...r.missing,r.error].filter(Boolean).join(' · ');
+    const hints=[...r.flags,...r.missing,r.error,r.source_reviewed&&r.status!==ACCEPTED?'来源已核，请在本机复核':''].filter(Boolean).join(' · ');
     $('issueText').hidden=!hints;
     $('issueText').textContent=hints;$('issueText').title=hints;
     const data=textFields(r);
     editField(...data[0]);
-    if(r.museum)editField('类别',r.kind);
+    const lookup=node('div','','libraryActions');
+    const match=button(lookup,'查相似图',()=>openLibrary('match'));
+    match.id='libraryMatch';
+    match.disabled=!hasIcon(r)&&!r.binding;
+    const add=button(lookup,'加入素材库',()=>openLibrary('add'));
+    add.id='libraryAdd';
+    add.disabled=r.status!==ACCEPTED||!hasIcon(r);
+    add.title=add.disabled?'请先核对并确认当前条目':'选择当前成品作为参考图';
+    if(r.binding)lookup.append(node('small',(r.binding.stale?'关联需复核 · ':'已关联 · ')+(r.binding.name||'物品已更改'),r.binding.stale?'attention':'good'));
+    fields.append(lookup);
+    if(r.museum){
+      editField('类别',r.kind);
+      editField('编号',r.number);
+      editField('尺寸',r.range);
+    }
     for(const pair of data.slice(1))editField(...pair);
     const other=node('div','','entryActions');
     if(layout==='grid'){
@@ -269,7 +283,7 @@
     $('bench').classList.toggle('unavailable',!current);
     $('deskView').setAttribute('aria-pressed',String(layout==='desk'));
     $('gridView').setAttribute('aria-pressed',String(layout==='grid'));
-    for(const key of ['detail','maxBtn','exportBtn'])$(key).disabled=!items.length;
+    for(const key of ['detail','maxBtn','exportBtn','deliveryBtn'])$(key).disabled=!items.length;
     const i=visible.indexOf(current);
     $('counter').textContent=(i+1)+' / '+visible.length;
     $('previous').disabled=i<=0;$('next').disabled=i<0||i>=visible.length-1;
@@ -440,6 +454,15 @@
     }
   }
   function click(id,fn){$(id).onclick=()=>perform(fn)}
+  function openLibrary(mode){
+    const id=current?.id;
+    return afterSave(()=>{
+      if((mode==='add'||mode==='match')&&id!==current?.id)throw Error('当前条目已变化，请重新选择。');
+      return window.cutoutLibrary.open(mode,{items:()=>items,current:()=>current,refresh,iconURL,title,hasIcon});
+    });
+  }
+  click('libraryBtn',()=>openLibrary('catalog'));
+  click('deliveryBtn',()=>openLibrary('delivery'));
   function preview(){
     if(!current)return;
     if(hasIcon(current))openProofImg(current.id,false);
@@ -533,7 +556,7 @@
   $('pages').onchange=()=>{page=Number($('pages').value);kind='raw';switchImage()};
   $('enlarge').onclick=()=>$('canvasArea').querySelector('.picture')?.click();
   document.addEventListener('keydown',e=>{
-    if(e.isComposing||board.open)return;
+    if(e.isComposing||document.querySelector('dialog[open]'))return;
     if(e.key==='Escape'){
       if($('modal').classList.contains('on'))$('modal').classList.remove('on');
       else if($('setModal').style.display==='flex')$('pSetClose').click();

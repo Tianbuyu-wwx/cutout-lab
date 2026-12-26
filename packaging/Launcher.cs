@@ -102,7 +102,9 @@ internal static class Launcher {
             bool portable = Packaged || Directory.Exists(Path.Combine(Root, "runtime"));
             string python = Path.Combine(Root, portable ? @"runtime\venv" : ".venv", @"Scripts\pythonw.exe");
             foreach (var file in new[] { @"gui\desktop.py", @"gui\app.py", @"gui\static\review.js",
-                    @"gui\static\studio.css", @"gui\static\studio.js", @"gui\proof.html", @"gui\index.html" })
+                    @"gui\static\studio.css", @"gui\static\studio.js", @"gui\proof.html", @"gui\index.html",
+                    @"gui\library_api.py", @"gui\static\library.js", @"gui\static\library.css",
+                    @"src\title_evidence.py", @"src\library_verify.py" })
                 if (!File.Exists(Path.Combine(Root, file))) throw new FileNotFoundException("缺少文件 " + file);
             msg.Text = "正在打开 Cutout Lab…";
             clock.Restart();

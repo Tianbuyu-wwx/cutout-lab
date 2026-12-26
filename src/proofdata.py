@@ -26,7 +26,7 @@ TPL = {
 }
 LOW_CONF = 0.64
 TARGET_FONT = 15      # 原图条高度与识别文字共用的基准字号
-FIELDS = ("名称", "副标题", "描述", "效果", "获得途径", "首次获得文案",
+FIELDS = ("名称", "编号", "尺寸", "副标题", "描述", "效果", "获得途径", "首次获得文案",
           "类别", "颜色", "万象馆分区", "科普", "简介", "学名", "地区", "出没地", "活跃季节", "出没时间", "活跃天气")
 
 
@@ -175,7 +175,7 @@ def flags_of(r) -> list:
         if (r.get("学名") and " " not in r["学名"] and not any("\u4e00" <= ch <= "\u9fff" for ch in r["学名"])):
             f.append("学名分词待核")
 
-    if r.get("名称来源","OCR") != "OCR":
+    if r.get("名称来源","OCR") not in ("OCR", "人工修订", "文件名"):
         f.append("标题经过补字")
     if not r.get("名称"):
         f.append("无名称")
@@ -396,7 +396,7 @@ def build_rows(fuzzy: bool = True) -> list:
         if caps:
             r["首次获得文案"] = "\n".join(caps)
         cap_items = [c for c in captures if c.get("match") == n]
-        c = corr.get(rid, corr.get(n, {}))
+        c = corr.get(rid, {} if raw.get("meta", {}).get("import_id") else corr.get(n, {}))
         for f, v in c.items():
             if f in FIELDS:
                 r[f] = v
