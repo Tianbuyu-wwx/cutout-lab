@@ -1,0 +1,31 @@
+name: 故障反馈
+description: 记录安装、抠图、OCR、校对或导出问题
+title: "[故障] "
+body:
+  - type: markdown
+    attributes:
+      value: 请勿提交原始截图、未脱敏日志、用户名和本地文件路径。安全问题请使用私密报告。
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      placeholder: Windows 版本、提交号或便携版名称、显示缩放
+    validations:
+      required: true
+  - type: input
+    id: job
+    attributes:
+      label: 图片与处理选项
+      placeholder: 万象馆 / 1920 × 1080 / BEN2 / 512 / CPU
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最短复现步骤
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果
+    validations:
+      required: true

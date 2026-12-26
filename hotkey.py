@@ -1,0 +1,126 @@
+"""全局快捷键截图：Ctrl+Alt+S 截全屏 → 存 wiki截图/inbox/ → 立刻弹悬浮提示。
+
+提示窗是独立进程（notify.py），所以 GUI 没开也能看到。
+"""
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import json
+import socket
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parent
+INBOX = ROOT / "wiki截图" / "inbox"
+CFG = ROOT / "out" / "notify_config.json"
+NOTIFY_PORT = 7861
+
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN = 0x0001, 0x0002, 0x0004, 0x0008
+MODS = {"ctrl": MOD_CONTROL, "alt": MOD_ALT, "shift": MOD_SHIFT, "win": MOD_WIN}
+WM_HOTKEY = 0x0312
+
+GROUP_WINDOW = 3.0      # 3 秒内连拍算一组
+
+
+def load_cfg() -> dict:
+    try:
+        return json.loads(CFG.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def parse_hotkey(s: str):
+    parts = [p.strip().lower() for p in (s or "ctrl+alt+s").split("+") if p.strip()]
+    mods, key = 0, None
+    for p in parts:
+        if p in MODS:
+            mods |= MODS[p]
+        else:
+            key = p
+    key = key or "s"
+    vk = ord(key.upper()) if len(key) == 1 else 0x70
+    return mods, vk
+
+
+def notify(n: int = 1, tip="") -> None:
+    from urllib.parse import quote
+    try:
+        urlopen(f"http://127.0.0.1:{NOTIFY_PORT}/shot?n={n}&tip={quote(tip)}", timeout=0.8).read()
+    except Exception:
+        pass
+
+
+def ensure_notify() -> None:
+    """提示窗进程没起来就拉一个（独立进程，关 GUI 不影响）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", NOTIFY_PORT), 0.4):
+            return
+    except OSError:
+        pass
+    try:
+        subprocess.Popen([sys.executable, str(ROOT / "notify.py")],
+                         cwd=str(ROOT), creationflags=0x08000000)  # CREATE_NO_WINDOW
+    except Exception:
+        pass
+
+
+def grab_and_save(tag: str = "") -> Path | None:
+    from PIL import ImageGrab
+    INBOX.mkdir(parents=True, exist_ok=True)
+    im = ImageGrab.grab(all_screens=True)
+    name = datetime.now().strftime("%Y_%m_%d %H_%M_%S_%f") + (f"_{tag}" if tag else "") + ".png"
+    dst = INBOX / name
+    temp = dst.with_suffix(".partial")
+    im.save(temp, format="PNG")
+    temp.replace(dst)
+    return dst
+
+
+def start() -> bool:
+    cfg = load_cfg()
+    mods, vk = parse_hotkey(cfg.get("hotkey", "ctrl+alt+s"))
+    ensure_notify()
+    from capture_watch import start as start_watch, watch
+    start_watch(INBOX, load_cfg, lambda message: notify(1, message))
+    state = {"last": 0.0, "count": 0}
+
+    def run():
+        user32 = ctypes.windll.user32
+        if not user32.RegisterHotKey(None, 1, mods, vk):
+            return
+        msg = wt.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == WM_HOTKEY:
+                try:
+                    now = time.time()
+                    if now - state["last"] <= GROUP_WINDOW:
+                        state["count"] += 1
+                    else:
+                        state["count"] = 1
+                    state["last"] = now
+                    p = grab_and_save()
+                    if p:
+                        watch.wake.set()
+                except Exception:
+                    pass
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    time.sleep(0.25)
+    return t.is_alive()
+
+
+if __name__ == "__main__":
+    ok = start()
+    print("热键监听中，Ctrl+C 退出" if ok else "热键注册失败（可能被其他程序占用）")
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass

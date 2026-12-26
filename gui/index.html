@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>导入与处理 · Cutout Lab</title>
+<script>
+  // 尽早执行，避免先闪一下白再变深色
+  (function(){
+    var s = localStorage.getItem('theme');
+    var dark = s ? s === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (dark) document.documentElement.classList.add('dark');
+  })();
+</script>
+<style>
+  :root{
+    --bg:#f4f5f6; --panel:#ffffff; --fg:#202124; --mut:#8a8f98; --bd:#e3e3e3;
+    --ac:#2f6fed; --ac-fg:#ffffff; --soft:#f0f2f5; --warn:#c07000; --warnbg:#fff4e0;
+    --shadow:0 1px 2px rgba(0,0,0,.04);
+  }
+  html.dark{
+    --bg:#14161a; --panel:#1c1f24; --fg:#e6e8eb; --mut:#8b939e; --bd:#2b3038;
+    --ac:#5b8cff; --ac-fg:#0d1015; --soft:#22262c; --warn:#e0a34a; --warnbg:#2c2418;
+    --shadow:0 1px 2px rgba(0,0,0,.4);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif;
+       background:var(--bg);color:var(--fg);transition:background .2s,color .2s}
+  header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);
+         border-bottom:1px solid var(--bd)}
+  header h1{font-size:15px;margin:0;font-weight:600}
+  .grow{flex:1}
+  button{padding:7px 12px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);
+         color:var(--fg);cursor:pointer;font:inherit;transition:background .15s,border-color .15s}
+  button:hover{border-color:var(--ac)}
+  button.primary{background:var(--ac);color:var(--ac-fg);border-color:var(--ac);font-weight:600}
+  button.ghost{background:transparent}
+  button:disabled{opacity:.45;cursor:default}
+  .icon-btn{padding:6px 9px}
+  main{padding:16px;max-width:1200px;margin:0 auto}
+  .drop{border:2px dashed var(--bd);border-radius:14px;padding:64px 20px;text-align:center;
+        background:var(--panel);transition:.18s;cursor:pointer}
+  .drop:hover,.drop.on{border-color:var(--ac);background:var(--soft)}
+  .drop .big{font-size:17px;font-weight:600;margin-bottom:6px}
+  .drop .sub{color:var(--mut);font-size:13px}
+  .drop-actions{display:flex;justify-content:center;gap:8px;margin-top:14px}
+  .file-drag main{outline:2px dashed var(--ac);outline-offset:-5px}
+  .input-warnings{margin:0 0 12px;white-space:pre-line;color:var(--warn)}
+  #grid .cell{position:relative}
+  #grid .remove-input{position:absolute;top:4px;right:4px;padding:0;width:24px;height:24px;line-height:1;border-radius:6px}
+  .card{background:var(--panel);border:1px solid var(--bd);border-radius:12px;padding:16px;
+        box-shadow:var(--shadow);margin-bottom:14px}
+  .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .row + .row{margin-top:10px}
+  label.k{color:var(--mut);font-size:12px;min-width:64px}
+  select,input[type=text],input[type=number]{padding:6px 8px;border:1px solid var(--bd);
+        border-radius:7px;background:var(--panel);color:var(--fg);font:inherit}
+  .path{color:var(--mut);font-size:12px;word-break:break-all}
+  .bar{height:8px;background:var(--soft);border-radius:6px;overflow:hidden;margin-top:10px}
+  .bar>i{display:block;height:100%;width:0;background:var(--ac);transition:width .3s}
+  .log{font:12px/1.5 Consolas,monospace;color:var(--mut);white-space:pre-wrap;
+       background:var(--soft);border-radius:8px;padding:8px;margin-top:8px;max-height:120px;overflow:auto}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px;margin-top:10px}
+  .cell{background:var(--soft);border-radius:8px;padding:6px;text-align:center;font-size:11px;
+        color:var(--mut);overflow:hidden}
+  .cell img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:#3a3f47}
+  .hint{color:var(--mut);font-size:12px}
+  .hidden{display:none!important}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;
+         justify-content:center;z-index:60}
+  .modal.on{display:flex}
+  .runner{background:#161a20;color:#d7dce3;border-radius:12px;width:min(1080px,94vw);
+          max-height:88vh;display:flex;flex-direction:column;overflow:hidden;
+          box-shadow:0 20px 60px rgba(0,0,0,.6);border:1px solid #2b3038}
+  .rh{display:flex;align-items:center;gap:10px;padding:12px 16px;background:#1d222a;
+      border-bottom:1px solid #2b3038}
+  .rh b{font-size:14px}
+  .rp-count{margin-left:auto;color:#9aa4b2;font-size:12px}
+  .rline{padding:8px 16px;font-size:12px;color:#9aa4b2;border-bottom:1px solid #232830}
+  .rp-bar{height:3px;background:#2b3038}
+  .rp-bar>i{display:block;height:100%;width:0;background:#5b8cff;transition:width .3s}
+  .rlog{flex:1;overflow:auto;padding:12px 16px;font:12px/1.75 Consolas,monospace;
+        white-space:pre-wrap;word-break:break-all;min-height:300px;max-height:56vh}
+  .rf{padding:10px 16px;border-top:1px solid #2b3038;display:flex;justify-content:flex-end}
+  .rf button{background:#242a33;color:#aab3c0;border-color:#2b3038}
+  .rtabs{margin-left:auto;display:flex;gap:4px}
+  .rtabs button{background:#242a33;color:#aab3c0;border-color:#2b3038;font-size:12px;padding:3px 10px}
+  .rtabs button.on{background:#5b8cff;color:#0d1015;border-color:#5b8cff;font-weight:600}
+  .spin{width:13px;height:13px;border:2px solid #3b4451;border-top-color:#5b8cff;border-radius:50%;
+        animation:sp .8s linear infinite;flex:0 0 auto}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .calib{background:#fff;border-radius:12px;width:min(1100px,95vw);display:flex;flex-direction:column;overflow:hidden}
+  .calEmpty{display:flex;flex-direction:column;align-items:center;justify-content:center;
+            padding:60px 20px;color:#888;border:2px dashed #ddd;border-radius:10px}
+  .upload{display:inline-block;padding:8px 18px;border-radius:8px;background:#2f6fed;color:#fff;
+          cursor:pointer;font-size:13px}
+  .upload:hover{opacity:.9}
+  .ch{padding:12px 16px;border-bottom:1px solid #eee;display:flex;align-items:center;gap:10px}
+  .cb{padding:12px 16px;overflow:auto}
+  .cb canvas{border-radius:8px;cursor:crosshair;display:block;max-width:100%}
+  .cf{padding:10px 16px;border-top:1px solid #eee;display:flex;align-items:center;gap:8px}
+  .modes{display:inline-flex;border:1px solid #d8dbe0;border-radius:7px;overflow:hidden}
+  .modes button{border:none;border-radius:0;padding:3px 12px;font-size:12px}
+  .modes button+button{border-left:1px solid #d8dbe0}
+  .modes button.on{background:#2f6fed;color:#fff;font-weight:600}
+  .setting{background:#fff;border-radius:12px;width:min(560px,92vw);display:flex;flex-direction:column;overflow:hidden}
+  .sh{padding:12px 16px;border-bottom:1px solid #eee;display:flex;align-items:center;gap:10px}
+  .sb{padding:14px 16px}
+  .srow{display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:13px}
+  .srow label{width:88px;color:#666;flex:0 0 88px}
+  .sf{padding:10px 16px;border-top:1px solid #eee;display:flex;justify-content:flex-end}
+  .toast{position:fixed;right:18px;top:64px;z-index:70;background:#1f2329;color:#e8eaed;border-radius:10px;
+         padding:12px 16px;box-shadow:0 10px 30px rgba(0,0,0,.4);display:none;align-items:center;gap:12px;
+         font-size:13px;animation:tin .25s ease}
+  .toast.on{display:flex}
+  .toast button{background:#5b8cff;border-color:#5b8cff;color:#0d1015;padding:4px 10px}
+  @keyframes tin{from{transform:translateY(-8px);opacity:0}to{transform:none;opacity:1}}
+</style>
+<link rel="stylesheet" href="/static/gpu-budget.css">
+<script src="/static/gpu-budget.js" defer></script>
+<link rel="stylesheet" href="/static/studio.css">
+<link rel="icon" href="/static/cutout.ico">
+<script defer src="/static/studio.js"></script>
+</head>
+<body class="home">
+<header class="appbar">
+  <div class="brand"><img src="/static/cutout.ico" alt="">Cutout Lab</div>
+  <nav aria-label="工作流程"><b id="stepInput">导入</b><b id="stepRun">处理</b><b>校对</b><b>导出</b></nav>
+  <div class="tools">
+    <button id="toproof" class="hidden" data-ico="edit">继续校对</button>
+    <button id="devlogBtn" data-ico="log">日志</button>
+    <button id="theme" data-ico="theme" aria-label="切换深浅主题" title="切换深浅主题"></button>
+    <button id="settingsBtn" data-ico="gear">设置</button>
+  </div>
+</header>
+<main>
+  <input id="imageFiles" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp" multiple hidden>
+  <input id="bundleFile" type="file" accept=".zip" hidden>
+  <div class="pagehead"><div><h1 id="inputLabel">图片导入</h1><span id="stat" role="status">正在读取待处理列表…</span></div>
+    <button id="importBundleBtn" data-ico="box">打开成果包</button>
+  </div>
+  <p class="input-warnings hidden" id="inputWarnings" role="status"></p>
+  <section id="empty">
+    <div class="drop" id="drop">
+      <svg class="art" viewBox="0 0 212 148" aria-hidden="true">
+        <g transform="translate(47 29) rotate(-14 60 44)"><rect x="-7" y="-11" width="128" height="96" rx="13" fill="var(--leaf)" stroke="var(--ac)" stroke-width="1.5"/><path d="M-7 56L24 25L56 51L77 28L121 55V72Q121 85 108 85H6Q-7 85-7 72Z" fill="var(--ac)" opacity=".42"/></g>
+        <g transform="translate(52 26) rotate(7 64 48)"><rect width="128" height="96" rx="12" stroke="var(--ac)" stroke-width="2" fill="var(--panel)"/><rect x="9" y="9" width="110" height="78" rx="6" fill="var(--tint)"/>
+        <circle cx="86" cy="30" r="10" fill="#f3b759"/><path d="M9 69L38 34Q42 29 46 34L95 87H15Q9 87 9 81Z" fill="var(--ac)"/><path d="M44 87L78 50Q83 45 88 50L119 72V81Q119 87 113 87Z" fill="#53bba5"/></g>
+        <circle cx="170" cy="107" r="23" fill="var(--ac)" stroke="var(--panel)" stroke-width="5"/><path d="M170 116V98M161 107L170 98L179 107" stroke="var(--ac-fg)" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <h2>拖入图片或文件夹</h2>
+      <div class="sub">可一次混合导入多张图片和多个文件夹，自动读取子目录</div>
+      <div class="drop-actions">
+        <button class="primary" data-input-action="images" data-ico="image">选择图片</button>
+        <button data-input-action="folder" data-ico="folder">选择文件夹</button>
+      </div>
+      <div class="formats">PNG　 JPG　 WEBP　 BMP</div>
+    </div>
+  </section>
+  <section id="loaded" class="hidden">
+    <div class="paper source">
+      <div class="row"><b>待处理</b><span class="hint" id="prevHint"></span><span class="grow"></span>
+        <button data-input-action="images" data-ico="plus">图片</button>
+        <button data-input-action="folder" data-ico="folder">文件夹</button>
+        <button id="reload" data-ico="reload" title="重新扫描">重扫</button>
+        <button id="change" class="danger">清空</button>
+      </div>
+      <div class="grid" id="grid"></div>
+    </div>
+    <aside class="paper process">
+      <div class="row"><b>处理设置</b><span class="grow"></span><button id="calib" class="link" data-ico="crop">校准识别区</button></div>
+      <label>处理模式<select id="runMode">
+        <option value="auto">自动抠图与识别</option>
+        <option value="assisted">低负载半自动（CPU）</option>
+        <option value="manual">手动模式（仅分类）</option></select></label>
+      <label>抠图模型<select id="mode" data-gpu-picker aria-describedby="gpuBudgetStatus">
+        <option value="single_ben2" selected>BEN2（推荐）</option><option value="fuse_union">三模型并集</option>
+        <option value="fuse_vote">三模型投票</option><option value="fuse_smart">三模型融合（限制补边）</option>
+        <option value="single_lite">BiRefNet-lite</option><option value="single_u2">U²-NetP（预览）</option>
+      </select></label>
+      <label>输出尺寸<select id="size"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1024 × 1024</option></select></label>
+      <label class="check"><input type="checkbox" id="resumeJob" checked>续跑未完成的同批任务</label>
+      <details class="gpu-budget" data-gpu-budget>
+        <summary>显存预算</summary>
+        <span id="gpuBudgetStatus">正在读取显存…</span>
+        <ul class="gpu-budget-methods" aria-label="各抠图方法的显存需求"></ul>
+      </details>
+      <div class="hint" id="layoutHint"></div>
+      <button class="primary" id="run" data-ico="run">开始处理 <span id="count"></span></button>
+      <div class="bar hidden" id="barWrap"><i id="bar"></i></div>
+      <div class="hint hidden" id="runInfo" style="margin-top:6px"></div>
+      <div class="row hidden" id="runBtns">
+        <button id="openRun" class="ghost">详细输出</button>
+        <button id="cancelRun" class="ghost hidden" type="button">结束任务</button>
+      </div>
+      <div class="log hidden" id="log"></div>
+    </aside>
+  </section>
+  <section id="devlogBox" class="hidden"><div class="card">
+      <div class="row"><b>界面日志</b><span class="grow"></span>
+        <button id="devlogRefresh">刷新</button><button id="devlogClose">关闭</button></div>
+      <div class="log" id="devlog"></div>
+  </div></section>
+</main>
+
+<div class="modal" id="runModal">  <div class="runner">
+    <div class="rh"><span class="spin" id="rpSpin"></span><b id="rpTitle">处理中</b>
+      <span class="rp-count" id="rpCount"></span>
+      <div class="rtabs"><button data-view="raw" class="on">原始输出</button>
+        <button data-view="stream">活动流</button></div>
+    </div>
+    <div class="rline" id="rpStat">准备中…</div>
+    <div class="rp-bar"><i id="rpBar"></i></div>
+    <div class="rlog" id="rpLog">—</div>
+    <div class="rf"><button id="rpStop" class="hidden">结束任务</button><button id="rpFold">收起（后台继续）</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast">
+  <span id="toastTxt">已截图</span>
+  <button id="toastImport">导入</button>
+  <button id="toastClose" style="background:transparent;border-color:#3a4049;color:#aab3c0">忽略</button>
+</div>
+
+<div class="modal" id="settingsModal">
+  <div class="setting">
+    <div class="sh"><b>设置</b><span style="flex:1"></span><button id="setClose">关闭</button></div>
+    <div class="sb">
+      <div class="srow"><label for="defaultView">校对</label><select id="defaultView" aria-label="默认视图"><option value="desk">默认三栏工作台</option><option value="grid">默认整批缩略图</option></select><span class="viewNote hint">新批次生效</span></div>
+      <div class="srow"><label>版式</label>
+        <label style="display:flex;align-items:center;gap:6px;width:auto;flex:auto;cursor:pointer">
+          <input type="checkbox" id="setMuseum" style="width:16px;height:16px">
+          <span>输入都是万象馆图鉴（跳过版式判断）</span>
+        </label></div>
+      <div class="srow"><label>快捷键</label>
+        <input id="setHotkey" placeholder="ctrl+alt+s" style="width:160px">
+        <span class="hint">重启软件后生效</span></div>
+      <div class="srow"><label>提示窗位置</label>
+        <button id="setPreview" class="ghost">预览提示窗</button>
+        <button id="setResetPos" class="ghost">重置位置</button>
+        <span class="hint">提示窗出现时可直接拖动</span></div>
+      <div class="srow"><label>性能</label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="setParallel" style="width:16px;height:16px">
+          <span>根据显存和内存自动加速三模型融合</span>
+        </label></div>
+      <div class="srow"><label>日志</label>
+        <button id="setLog" class="ghost">导出日志</button>
+        <span class="hint">日志含本地路径，分享前请检查内容</span></div>
+      <div class="srow"><label>截图缓存</label>
+        <button id="watchFolder" class="ghost">监听游戏截图目录</button>
+        <button id="stopWatch" class="ghost">停止监听</button>
+        <button id="setOpenInbox" class="ghost">打开文件夹</button>
+        <span class="hint" id="setInboxPath"></span></div>
+    </div>
+    <div class="sf"><button id="setSave" class="primary">保存</button></div>
+  </div>
+</div>
+
+<div class="modal" id="calibModal">
+  <div class="calib">
+    <div class="ch"><b>校准识别区</b>
+      <div class="modes" id="calTabs">
+        <button data-tpl="v2" class="on">圆形图标详情</button>
+        <button data-tpl="v1">大图标图鉴</button>
+        <button data-tpl="v0">初见弹窗</button>
+        <button data-tpl="v3">万象馆图鉴</button>
+      </div>
+      <span style="flex:1"></span><button id="calClose">关闭</button>
+    </div>
+    <div class="cb">
+      <div class="calEmpty" id="calEmpty">
+        <div style="font-size:15px;margin-bottom:6px">这一版式还没有示例截图</div>
+        <div class="hint" style="margin-bottom:12px">上传一张该版式的完整截图，然后在图上框出识别区域</div>
+        <label class="upload">选择截图<input type="file" id="calFile" accept="image/*" hidden></label>
+      </div>
+      <canvas id="calCanvas" style="display:none"></canvas>
+    </div>
+    <div class="cf">
+      <div class="modes" id="calModes">
+        <button data-cal="icon" class="on">图标框</button>
+        <button data-cal="desc">描述区</button>
+      </div>
+      <span class="hint" id="calMsg">在图上拖出方框</span>
+      <span style="flex:1"></span>
+      <button id="calReplace" class="ghost">换一张截图</button>
+      <button id="calSave" class="primary">保存到模板</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let INPUT_IDS = [], loadingInputs = false;
+
+$('theme').onclick = () => {
+  const dark = document.documentElement.classList.toggle('dark');
+  localStorage.setItem('theme', dark ? 'dark' : 'light');
+};
+
+function inputWarnings(errors){
+  const note = $('inputWarnings');
+  note.classList.toggle('hidden', !errors.length);
+  note.textContent = [...errors.slice(0,3), ...(errors.length > 3 ? [`另有 ${errors.length-3} 项未导入`] : [])].join('\n');
+  note.title = errors.join('\n');
+}
+
+async function updateInputs(url, options, warnings=[]){
+  if(timer || launching) return;
+  if(loadingInputs){ $('stat').textContent = '正在载入图片，请稍候'; return; }
+  loadingInputs = true;
+  $('stat').textContent = '正在载入图片…';
+  try{
+    const response = await fetch(url, options);
+    const result = await response.json();
+    if(!response.ok) throw new Error(result.error || '无法更新待处理列表');
+    await refresh();
+    inputWarnings([...warnings, ...(result.errors || [])]);
+    if(result.added) $('stat').textContent += ' · 新增 '+result.added+' 张';
+    if(result.duplicates) $('stat').textContent += ` · 已跳过 ${result.duplicates} 张重复图片`;
+  }catch(error){
+    inputWarnings([...warnings, error.message]);
+    $('stat').textContent = '载入失败';
+  }finally{ loadingInputs = false; }
+}
+
+function addInputs(paths, files=[], warnings=[]){
+  if(files.length){
+    const body = new FormData();
+    body.append('paths', JSON.stringify(paths));
+    for(const file of files) body.append('files', file, file.name);
+    return updateInputs('/api/upload', {method:'POST', body}, warnings);
+  }
+  return updateInputs('/api/inputs', {method:'POST', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({paths})}, warnings);
+}
+
+async function showProofEntry(){
+  const st = await (await fetch('/api/status')).json();
+  const btn = $('toproof');
+  if(st.has_proof) btn.classList.remove('hidden');
+  else btn.classList.add('hidden');
+  return st;
+}
+
+$('devlogBtn').onclick = async () => {
+  $('devlogBox').classList.toggle('hidden');
+  await loadDevlog();
+};
+$('devlogClose').onclick = () => $('devlogBox').classList.add('hidden');
+$('devlogRefresh').onclick = () => loadDevlog();
+
+async function loadDevlog(){
+  const r = await (await fetch('/api/devlog?lines=120')).json();
+  $('devlog').textContent = (r.lines||[]).join('\n') || '（暂无日志）';
+}
+
+async function pickFolder(){
+  const r = await (await fetch('/api/pickfolder',{method:'POST'})).json();
+  if(r.path) await addInputs([r.path]);
+  else if(r.error) inputWarnings([r.error]);
+}
+
+async function pickImages(){
+  if(!window.pywebview?.api?.pick_images){ $('imageFiles').click(); return; }
+  const paths = await window.pywebview.api.pick_images();
+  if(paths?.length) await addInputs(paths);
+}
+
+document.querySelectorAll('[data-input-action]').forEach(button=>{
+  button.onclick = async () => {
+    try{ await (button.dataset.inputAction === 'images' ? pickImages() : pickFolder()); }
+    catch(error){ inputWarnings([`打开选择窗口失败：${error.message}`]); }
+  };
+});
+$('imageFiles').onchange = event => {
+  const files = Array.from(event.target.files);
+  event.target.value = '';
+  if(files.length) addInputs([], files);
+};
+
+let museum=false;
+function applyMuseumUI(value=museum){
+  museum=!!value;
+  const layout=museum?'全部按万象馆图鉴处理':'按图片判断版式';
+  const hint={assisted:'CPU 逐张生成草稿',manual:'处理后可手动点选精修'}[$('runMode').value];
+  $('layoutHint').textContent = hint ? layout+' · '+hint : layout;
+}
+async function refresh(){
+  const imgs = await (await fetch('/api/images')).json();
+  INPUT_IDS = imgs.map(image => image.id);
+  $('inputLabel').textContent = imgs.length ? '图片队列' : '图片导入';
+  $('empty').classList.toggle('hidden', imgs.length > 0);
+  $('loaded').classList.toggle('hidden', !imgs.length);
+  $('count').textContent = `共 ${imgs.length} 张`;
+  $('stat').textContent = imgs.length ? `已载入 ${imgs.length} 张` : '请选择或拖入图片';
+  const grid = document.createDocumentFragment();
+  const occurrences=new Map();
+  for(const image of imgs)occurrences.set(image.name,(occurrences.get(image.name)||0)+1);
+  for(const image of imgs){
+    const cell = document.createElement('div');
+    const preview = document.createElement('img');
+    const label = document.createElement('div');
+    const remove = document.createElement('button');
+    cell.className = 'cell';
+    cell.title = image.source;
+    const density = window.devicePixelRatio || 1;
+    const edge = density > 2 ? 768 : density > 1 ? 512 : 320;
+    preview.src = `/api/thumb/${encodeURIComponent(image.id)}?v=${image.v || 0}&size=${edge}`;
+    preview.loading = 'lazy';
+    preview.alt = '';
+    const parts=image.source.split(/[\\/]/);
+    label.textContent = occurrences.get(image.name)>1 ? parts.slice(-2).join(' / ') : image.name;
+    label.className = 'filename';
+    remove.className = 'remove-input';
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `移除 ${label.textContent}`);
+    remove.onclick = () => updateInputs(`/api/inputs/${encodeURIComponent(image.id)}`, {method:'DELETE'});
+    cell.append(preview, label, remove);
+    grid.append(cell);
+  }
+  $('grid').replaceChildren(grid);
+  $('prevHint').textContent = `共 ${imgs.length} 张`;
+}
+
+const desktopDrops = new Map();
+window.receiveDesktopDrop = (stamp, paths) => desktopDrops.get(stamp)?.(paths);
+
+function desktopDropPaths(stamp, files){
+  if(!window.desktopDropReady || !files?.length) return Promise.resolve([]);
+  return new Promise(resolve=>{
+    const timeout = setTimeout(()=>{ desktopDrops.delete(stamp); resolve([]); }, 1500);
+    desktopDrops.set(stamp, paths=>{ clearTimeout(timeout); desktopDrops.delete(stamp); resolve(paths); });
+    // A pywebview event without a bound element lets the native handler read the ordered file paths.
+    const message = ['pywebviewEventHandler', JSON.stringify({event:{type:'drop'}, nodeId:null, stamp}), 'cutoutInputDrop'];
+    try{ window.chrome.webview.postMessageWithAdditionalObjects(message, files); }
+    catch(error){ desktopDrops.get(stamp)([]); }
+  });
+}
+
+async function readDirectory(entry, files){
+  const reader = entry.createReader();
+  for(;;){
+    const entries = await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
+    if(!entries.length) return;
+    for(const child of entries){
+      if(child.isDirectory) await readDirectory(child, files);
+      else if(child.isFile && /\.(png|jpe?g|webp|bmp)$/i.test(child.name)){
+        files.push(await new Promise((resolve,reject)=>child.file(resolve,reject)));
+      }
+    }
+  }
+}
+
+['dragenter','dragover'].forEach(t=>{
+  window.addEventListener(t, e=>{
+    if(!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    document.body.classList.add('file-drag');
+  });
+});
+window.addEventListener('dragleave', e=>{
+  if(e.relatedTarget === null) document.body.classList.remove('file-drag');
+});
+window.addEventListener('drop', async e=>{
+  const files = Array.from(e.dataTransfer?.files || []);
+  const dragged = Array.from(e.dataTransfer?.items || []).filter(item=>item.kind === 'file');
+  if(!files.length && !dragged.length) return;
+  e.preventDefault();
+  document.body.classList.remove('file-drag');
+  if(timer || launching) return;
+  const entries = dragged.map(item=>item.webkitGetAsEntry?.());
+  if(files.length === 1 && !entries[0]?.isDirectory && /\.zip$/i.test(files[0].name)){
+    try{ await importBundle(files[0]); }
+    catch(error){ inputWarnings([error.message]); }
+    return;
+  }
+  const nativePaths = await desktopDropPaths(e.timeStamp, e.dataTransfer.files);
+  const paths = [], uploads = [], warnings = [];
+  for(let index = 0; index < Math.max(files.length, entries.length); index++){
+    const entry = entries[index];
+    if(nativePaths[index]) paths.push(nativePaths[index]);
+    else if(entry?.isDirectory){
+      const before = uploads.length;
+      try{
+        await readDirectory(entry, uploads);
+        if(uploads.length === before) warnings.push(`${entry.name}：没有可处理的图片`);
+      }catch(error){ warnings.push(`${entry.name}：读取失败（${error.message}）`); }
+    }else if(files[index]) uploads.push(files[index]);
+  }
+  await addInputs(paths, uploads, warnings);
+}, true);
+
+$('change').onclick = () => {if(confirm('清空待处理列表？原图和已生成的成品会保留。')) updateInputs('/api/reset', {method:'POST'});};
+$('reload').onclick = () => updateInputs('/api/inputs/rescan', {method:'POST'});
+
+$('runMode').onchange = () => {
+  $('mode').disabled = $('runMode').value !== 'auto';
+  applyMuseumUI();
+};
+let timer = null, launching = false;
+function lockInputs(busy){
+  document.body.classList.toggle('pending',busy);
+  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
+  if(!busy) $('mode').disabled=$('runMode').value!=='auto';
+}
+$('run').onclick = async () => {
+  if(loadingInputs) return;
+  if(!INPUT_IDS.length){ $('stat').textContent='请先选择或拖入图片'; return; }
+  launching = true;
+  lockInputs(true);
+  inputWarnings([]);
+  $('barWrap').classList.remove('hidden');
+  $('log').classList.add('hidden');
+  $('bar').style.width = '2%';
+  $('log').textContent = '正在启动处理进程…';
+  $('stat').textContent = '启动中…';
+  try {
+  const r = await (await fetch('/api/runall',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({resume:$('resumeJob').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
+  if(r.error){
+    $('stat').textContent = r.error;
+    $('log').textContent = r.error;
+    inputWarnings([r.error]);
+    return;
+  }
+  $('stat').textContent = '已启动，等待第一张…';
+  $('runBtns').classList.remove('hidden');
+  for (const id of ['cancelRun','rpStop']) {
+    $(id).classList.remove('hidden');
+    $(id).disabled = false;
+  }
+  if(timer) clearInterval(timer);
+  timer = setInterval(pollJob, 1000);
+  }catch(e){ inputWarnings(['启动失败，请检查输入后重试。'+e.message]); }
+  finally{ launching=false;if(!timer) lockInputs(false); }
+};
+
+$('cancelRun').onclick = $('rpStop').onclick = async () => {
+  $('cancelRun').disabled = $('rpStop').disabled = true;
+  try {
+    const resp = await fetch('/api/job/cancel', {method:'POST'});
+    if(!resp.ok) throw new Error('结束任务失败');
+    await pollJob();
+  }catch(e){
+    $('stat').textContent = '结束任务失败，请重试';
+    $('cancelRun').disabled = $('rpStop').disabled = false;
+  }
+};
+
+let polling=false;
+async function pollJob(){
+  if(polling) return;
+  polling=true;
+  try {await pollJobOnce();} catch(e){$('stat').textContent='暂时无法读取进度，正在重试…';} finally {polling=false}
+}
+async function pollJobOnce(){
+  const j = await (await fetch('/api/job')).json();
+  $('runInfo').classList.remove('hidden');
+  $('runBtns').classList.remove('hidden');
+  $('cancelRun').classList.toggle('hidden', !j.running);
+  $('rpStop').classList.toggle('hidden', !j.running);
+  const mm = s => `${Math.floor(s/60)}分${String(Math.round(s%60)).padStart(2,'0')}秒`;
+  if(j.total){
+    const pct = Math.max(1, Math.round(j.done / j.total * 100));
+    $('bar').style.width = pct + '%';
+    const parts = [`处理中 ${j.done}/${j.total}（${pct}%）`];
+    if(j.speed) parts.push(`${(j.speed*60).toFixed(1)} 张/分`);
+    if(j.eta) parts.push(`剩余约 ${mm(j.eta)}`);
+    if(j.elapsed) parts.push(`已用 ${mm(j.elapsed)}`);
+    $('stat').textContent = parts.join(' · ');
+    $('rpStat').textContent = parts.join(' · ');
+    $('rpBar').style.width = pct + '%';
+    $('rpCount').textContent = `${j.done}/${j.total}`;
+    if(j.cur_file) $('runInfo').textContent = `正在处理：${j.cur_file}　${j.cur_tag||''}　上一张 ${j.cur_ms} ms`;
+  }else if(j.running){
+    $('stat').textContent = '运行中…';
+    $('runInfo').textContent = '正在加载模型，首张通常需要 20～40 秒';
+    $('rpStat').textContent = '正在加载模型…';
+  }
+  if(j.tail) $('log').textContent = j.tail;
+  if(j.cancelled) $('stat').textContent = $('rpStat').textContent = j.running ? '正在结束任务…' : '任务已结束';
+  if($('runModal').classList.contains('on')) await loadRunLog();
+  if(!j.running){
+    clearInterval(timer);
+    timer = null;
+    lockInputs(false);
+    if(j.cancelled){ $('runInfo').textContent='可勾选续跑，继续未完成的同批任务。'; return; }
+    if(j.code===0) $('bar').style.width = '100%';
+    $('stat').textContent = j.code === 0 ? '处理完成，即将进入校对' : '处理未完成，请检查失败原因';
+    if(j.code === 0){
+      await showProofEntry();
+      setTimeout(()=>location.href='/proof', 900);
+    }else{
+      const reason=(j.tail||'').trim().split('\n').pop();
+      $('log').classList.remove('hidden');
+      inputWarnings([reason || '处理程序意外退出', '请检查源图和模型文件，修复后勾选续跑并重新开始。']);
+      $('runInfo').textContent='可打开详细输出查看完整记录';
+    }
+  }
+}
+
+$('toproof').onclick = () => location.href='/proof';
+
+let runLines=[], runView='raw';
+async function loadRunLog(){
+  const r = await (await fetch('/api/runlog?lines=400')).json();
+  runLines = r.lines || [];
+  renderRunLog();
+  $('rpLog').scrollTop = $('rpLog').scrollHeight;
+}
+function renderRunLog(){
+  const isStep = t => /^\[(\d+)\/(\d+)\]/.test(t) || /共 \d+ 张|模型|完成|失败|已写入/.test(t);
+  const list = runView==='raw' ? runLines : runLines.filter(isStep);
+  $('rpLog').textContent = list.join('\n') || '—';
+}
+document.querySelectorAll('.rtabs button').forEach(b=>{
+  b.onclick=()=>{
+    runView=b.dataset.view;
+    document.querySelectorAll('.rtabs button').forEach(x=>x.classList.toggle('on',x===b));
+    renderRunLog();
+  };
+});
+$('openRun').onclick = async () => {
+  $('runModal').classList.add('on');
+  $('rpSpin').style.display = '';
+  await loadRunLog();
+};
+$('rpFold').onclick = () => $('runModal').classList.remove('on');
+
+/* ---------- 校准识别区 ---------- */
+let calImg=null, calSrc=null, calTpl='v2', calMode='icon', calDrag=null;
+let calRect={v2:{icon:null,desc:null}, v1:{icon:null,desc:null}, v0:{icon:null,desc:null}, v3:{icon:null,desc:null}};
+const calc=$('calCanvas'), calctx=calc.getContext('2d');
+const CAL_COLOR={icon:'#2f6fed', desc:'#e8a33d'};
+
+function calLabel(){
+  if(calTpl==='v0') return calMode==='icon'?'图标框':'文案区';
+  return calMode==='icon'?'图标框':'描述区';
+}
+
+function drawCal(){
+  if(!calImg) return;
+  calctx.clearRect(0,0,calc.width,calc.height);
+  calctx.drawImage(calImg,0,0);
+  const sx=calc.width/calImg.naturalWidth;
+  const cur=calRect[calTpl];
+  ['icon','desc'].forEach(k=>{
+    const r=cur[k]; if(!r) return;
+    const col=CAL_COLOR[k];
+    calctx.save(); calctx.strokeStyle=col; calctx.lineWidth=2; calctx.setLineDash([7,5]);
+    calctx.strokeRect(r[0]*sx,r[1]*sx,(r[2]-r[0])*sx,(r[3]-r[1])*sx);
+    calctx.fillStyle=col+'22'; calctx.fillRect(r[0]*sx,r[1]*sx,(r[2]-r[0])*sx,(r[3]-r[1])*sx);
+    calctx.restore();
+  });
+}
+
+async function loadCalib(){
+  $('calMsg').textContent='加载底图…';
+  const r=await (await fetch(`/api/calib/base?tpl=${calTpl}`)).json();
+  if(r.error){
+    $('calEmpty').style.display='flex'; calc.style.display='none';
+    $('calMsg').textContent=r.error;
+    return;
+  }
+  calSrc=r;
+  // 用模板里已有的框做初值，方便对照微调
+  if(r.icon_box) calRect[calTpl].icon=r.icon_box.slice();
+  if(r.desc_box) calRect[calTpl].desc=r.desc_box.slice();
+  const img=new Image();
+  img.onload=()=>{
+    calImg=img; calc.width=img.width; calc.height=img.height;
+    $('calEmpty').style.display='none'; calc.style.display='block';
+    drawCal();
+    $('calMsg').textContent = r.fallback
+      ? '这是文件夹里的图，建议上传该版式的标准截图'
+      : '在图上拖出方框';
+  };
+  img.src=r.img;
+}
+
+$('calib').onclick=async()=>{
+  $('calibModal').classList.add('on');
+  await loadCalib();
+};
+$('calClose').onclick=()=>$('calibModal').classList.remove('on');
+
+$('calTabs').addEventListener('click',async e=>{
+  const b=e.target.closest('[data-tpl]'); if(!b) return;
+  calTpl=b.dataset.tpl;
+  document.querySelectorAll('[data-tpl]').forEach(x=>x.classList.toggle('on',x===b));
+  const descBtn=document.querySelector('[data-cal="desc"]');
+  if(descBtn) descBtn.textContent = calTpl==='v0'?'文案区':'描述区';
+  calImg=null; await loadCalib();
+});
+$('calModes').addEventListener('click',e=>{
+  const b=e.target.closest('[data-cal]'); if(!b) return;
+  calMode=b.dataset.cal;
+  document.querySelectorAll('[data-cal]').forEach(x=>x.classList.toggle('on',x===b));
+  $('calMsg').textContent=`拖出${calLabel()}`;
+});
+
+$('calFile').addEventListener('change',async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  const fd=new FormData(); fd.append('file', f);
+  $('calMsg').textContent='上传中…';
+  const r=await (await fetch(`/api/calib/upload?tpl=${calTpl}`,{method:'POST',body:fd})).json();
+  if(r.error){ $('calMsg').textContent=r.error; return; }
+  calRect[calTpl]={icon:null,desc:null};
+  await loadCalib();
+});
+$('calReplace').onclick=()=>$('calFile').click();
+
+calc.addEventListener('mousedown',e=>{
+  if(!calImg) return;
+  const r=calc.getBoundingClientRect();
+  calDrag={x:(e.clientX-r.left)*(calc.width/r.width), y:(e.clientY-r.top)*(calc.height/r.height)};
+});
+calc.addEventListener('mousemove',e=>{
+  if(!calDrag||!calImg) return;
+  const r=calc.getBoundingClientRect();
+  const x=(e.clientX-r.left)*(calc.width/r.width), y=(e.clientY-r.top)*(calc.height/r.height);
+  const sx=calc.width/calImg.naturalWidth;
+  calRect[calTpl][calMode]=[Math.min(calDrag.x,x)/sx, Math.min(calDrag.y,y)/sx,
+                            Math.max(calDrag.x,x)/sx, Math.max(calDrag.y,y)/sx];
+  drawCal();
+});
+window.addEventListener('mouseup',()=>{ calDrag=null; });
+
+$('calSave').onclick=async()=>{
+  const cur=calRect[calTpl];
+  if(!cur.icon && !cur.desc){ $('calMsg').textContent='还没画框'; return; }
+  const body={tpl:calTpl, ref_size:[calSrc.w, calSrc.h]};
+  if(cur.icon) body.icon_box=cur.icon.map(Math.round);
+  if(cur.desc){
+    if(calTpl==='v0') body.crop_box=cur.desc.map(Math.round);
+    else body.desc_box=cur.desc.map(Math.round);
+  }
+  const r=await (await fetch('/api/calibrate',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)})).json();
+  $('calMsg').textContent = r.saved ? '已保存到模板' : (r.error||'保存失败');
+};
+
+(async () => {
+  try {
+    const last = await (await fetch('/api/last')).json();
+    await refresh();
+    await showProofEntry();
+    applyMuseumUI((await (await fetch('/api/layout')).json()).museum);
+    inputWarnings(last.errors || []);
+  } catch(e) {
+    $('stat').textContent = '启动出错：' + e.message;
+  }
+})();
+
+/* 导出成果包（校对页才显示真正的导出入口） */
+
+/* 拖入 zip 成果包即导入 */
+$('importBundleBtn').onclick=()=>$('bundleFile').click();
+$('bundleFile').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(file)try{await importBundle(file)}catch(error){inputWarnings([error.message])}
+};
+async function importBundle(f){
+  if(timer || launching) return;
+  if(!$('toproof').classList.contains('hidden')&&!confirm('打开成果包将切换当前校对批次。已导出需要保留的结果吗？'))return;
+  $('stat').textContent = '导入成果包…';
+  const b64 = await new Promise((res,reject) => {
+    const fr = new FileReader();
+    fr.onerror=fr.onabort=()=>reject(new Error('无法读取成果包，请检查文件是否可用。'));
+    fr.onload = () => res(fr.result);
+    fr.readAsDataURL(f);
+  });
+  const r = await (await fetch('/api/bundle/import',{method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({data:b64})})).json();
+  if(r.error){ $('stat').textContent = r.error; return; }
+  await fetch('/api/proof/reload',{method:'POST'});
+  await showProofEntry();
+  await refresh();
+  $('stat').textContent = `已导入 ${r.icons} 张图标`;
+  location.href='/proof';
+}
+
+/* ---------- 设置 ---------- */
+$('settingsBtn').onclick=async()=>{
+  await window.loadViewPreference();
+  const c = await (await fetch('/api/settings')).json();
+  const L = await (await fetch('/api/layout')).json();
+  const P = await (await fetch('/api/parallel')).json();
+  $('setMuseum').checked = !!L.museum;
+  $('setParallel').checked = !!P.parallel3;
+  $('setHotkey').value = c.hotkey || 'ctrl+alt+s';
+  $('setInboxPath').textContent = c.watch_folder || 'wiki截图/inbox';
+  applyMuseumUI(L.museum);
+  $('settingsModal').classList.add('on');
+};
+$('setClose').onclick=()=>$('settingsModal').classList.remove('on');
+$('setParallel').onchange=async()=>{
+  const r=await (await fetch('/api/parallel',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({parallel3:$('setParallel').checked})})).json();
+  $('setInboxPath').textContent = r.ok
+    ? (r.parallel3 ? '已启用自动加速' : '融合使用 CPU')
+    : '保存失败';
+};
+$('setLog').onclick=async()=>{
+  const r=await (await fetch('/api/log/export',{method:'POST'})).json();
+  if(r.ok){
+    $('setInboxPath').textContent = '日志已导出：' + r.path;
+    fetch('/api/reveal',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({path:r.path})});
+  } else {
+    $('setInboxPath').textContent = r.error || '导出失败';
+  }
+};
+$('setMuseum').onchange=async()=>{
+  const checkbox=$('setMuseum');
+  checkbox.disabled=$('run').disabled=true;
+  try{
+    const res=await fetch('/api/layout',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({museum:checkbox.checked})});
+    const r=await res.json();
+    if(!res.ok||!r.ok)throw Error();
+    applyMuseumUI(r.museum);
+    $('setInboxPath').textContent= r.museum ? '已保存，全部按万象馆图鉴处理' : '已保存，按图片判断版式';
+  }catch{
+    checkbox.checked=museum;
+    $('setInboxPath').textContent='版式保存失败，已恢复原设置';
+  }finally{checkbox.disabled=false;$('run').disabled=!!timer||launching}
+};
+$('setSave').onclick=async()=>{
+  const r=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({hotkey:$('setHotkey').value.trim()||'ctrl+alt+s'})})).json();
+  $('setInboxPath').textContent = r.ok ? '已保存，重启软件后生效' : '保存失败';
+};
+$('setPreview').onclick=async()=>{
+  const r=await (await fetch('/api/notify/preview',{method:'POST'})).json();
+  $('setInboxPath').textContent = r.ok ? '已弹出，可直接拖动它' : (r.error||'提示窗未启动');
+};
+$('setResetPos').onclick=async()=>{
+  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({x:null,y:null})});
+  $('setInboxPath').textContent='位置已重置，重启提示窗生效';
+};
+$('setOpenInbox').onclick=async()=>{
+  const r=await (await fetch('/api/inbox/open',{method:'POST'})).json();
+  if(r.error) $('setInboxPath').textContent=r.error;
+};
+
+async function watchFolder(path){
+  const r=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({watch_folder:path})})).json();
+  $('setInboxPath').textContent=r.ok?(path||'仅快捷键截图'):(r.error||'设置失败');
+}
+$('watchFolder').onclick=async()=>{
+  const result=await (await fetch('/api/pickfolder',{method:'POST'})).json();
+  if(result.path)await watchFolder(result.path);
+};
+$('stopWatch').onclick=()=>watchFolder('');
+let lastSerial=0;
+/* ---------- 快捷键截图：轮询 inbox ---------- */
+let inboxSeen = parseInt(localStorage.getItem('inboxSeen')||'0', 10);
+let toastTimer = null;
+function showToast(txt){
+  $('toastTxt').textContent = txt;
+  $('toast').classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>$('toast').classList.remove('on'), 9000);
+}
+$('toastClose').onclick = ()=>{
+  $('toast').classList.remove('on');
+  fetch('/api/inbox').then(r=>r.json()).then(j=>{
+    inboxSeen = j.count; localStorage.setItem('inboxSeen', inboxSeen);
+  });
+};
+$('toastImport').onclick = async ()=>{
+  $('toast').classList.remove('on');
+  const r = await (await fetch('/api/inbox/import',{method:'POST'})).json();
+  const j = await (await fetch('/api/inbox')).json();
+  inboxSeen = j.count; localStorage.setItem('inboxSeen', inboxSeen);
+  if(r.added){ await refresh(); $('stat').textContent = `已导入 ${r.added} 张截图`; }
+};
+setInterval(async ()=>{
+  if(document.hidden || timer || $('runModal').classList.contains('on')) return;
+  const j=await fetch('/api/inbox').then(r=>r.json()).catch(()=>null);
+  if(!j)return;
+  if((j.serial && j.serial!==lastSerial)||(!j.serial&&j.count>inboxSeen)){
+    showToast(j.message||('新截图 '+(j.count-inboxSeen)+' 张'));
+    lastSerial=j.serial;inboxSeen=j.count;
+  }
+}, 1000);
+
+</script>
+</body>
+</html>

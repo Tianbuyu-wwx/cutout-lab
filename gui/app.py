@@ -1,0 +1,1711 @@
+"""抠图工具本地界面（Flask + 浏览器）。
+
+启动：双击 启动.bat，或 python gui/app.py
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import queue
+import subprocess
+import io
+import json
+import os
+import re
+import sys
+import threading
+import time
+import webbrowser
+from functools import wraps
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from flask import Flask, jsonify, request, send_file
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+INSTANCE_ID = hashlib.sha256(os.path.normcase(str(ROOT)).encode("utf-8")).hexdigest()
+PYTHONW = Path(sys.executable).with_name("pythonw.exe")
+# The Windows venv Python launcher can spawn a second process without the creation flags.
+PYTHON = str(PYTHONW) if os.name == "nt" and PYTHONW.is_file() else sys.executable
+BACKGROUND_CREATION_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
+from classify import LABELS, classify
+from cutout import (ASSISTED_MODE, DEFAULT_FUSION_MODE, DEFAULT_OUTPUT_SIZE, GPU_ROTATION_BATCH, MODES, OUTPUT_SIZES,
+                    SHARED_GPU_LIMIT_MIB, TEMPLATES, adapter_snapshot, align_icon_alpha,
+                    healthy_inference_adapter, memory_reserve, model_box, model_memory_profile, plan_inference,
+                    recover_crop_alpha, refine_assisted, template_box)
+from gui import processes
+from hardware import available_ram_mib
+from matting import fit_square, paper_cut, refine_assisted_edges, to_rgba
+
+def safe_name(s: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]', "_", (s or "").strip()) or "未命名"
+
+app = Flask(__name__)
+from gui import review_api
+TPL_KEYS = {"v0": "A", "v1": "C", "v2": "B", "v3": "D", "single": "S"}
+LAYOUT_TPL = {LABELS[key]: tpl for tpl, key in TPL_KEYS.items()}
+MODELS = {"ben2": "BEN2", "lite": "BiRefNet-lite", "u2": "U²-NetP"}
+
+
+def parse_output_size(data, field="size"):
+    value = data.get(field, DEFAULT_OUTPUT_SIZE)
+    if str(value) not in {str(size) for size in OUTPUT_SIZES}:
+        raise ValueError("输出尺寸仅支持 256×256、512×512 和 1024×1024")
+    return int(value)
+
+
+def tpl_key_of(rec):
+    return LAYOUT_TPL.get(rec.get("版式", ""), "v2")
+
+
+SAVED = ROOT / "out" / "gui"
+UPLOADS = ROOT / "out" / "uploads"
+for d in (SAVED, UPLOADS):
+    d.mkdir(parents=True, exist_ok=True)
+
+IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMAGES: list[dict] = []
+BY_ID: dict[str, dict] = {}
+INPUT_LOCK = threading.RLock()
+
+
+def image_item(path: Path) -> dict:
+    with Image.open(path) as image:
+        image.load()
+        w, h = image.size
+        layout = classify(image)[0]
+    stat = path.stat()
+    key = os.path.normcase(str(path))
+    iid = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+    return {"id": f"ext/{iid}", "file": str(path), "tpl": LAYOUT_TPL[LABELS[layout]],
+            "name": path.stem, "kind": "外部", "w": w, "h": h,
+            "v": f"{stat.st_mtime_ns}-{stat.st_size}"}
+
+
+def b64_png(im: Image.Image) -> str:
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+class CutoutWorker:
+    """Cache models in an isolated child. Transfer masks and icons over pipes."""
+
+    def __init__(self, resident_gpu=True, cpu=False, low_priority=False):
+        self.options = ([] if resident_gpu else ["--no-resident-gpu"]) + (["--cpu"] if cpu else [])
+        self.priority = LOW_PRIORITY if low_priority else 0
+        self.cpu_percent = processes.GAME_CPU_PERCENT if low_priority else None
+        self.lines = queue.Queue()
+
+    def __enter__(self):
+        self.child = processes.launch(PYTHON, Path(__file__).with_name("one.py"),
+                                      "--requests", *self.options, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      text=True, encoding="utf-8", creationflags=self.priority,
+                                      cpu_percent=self.cpu_percent)
+        self.proc = self.child.process
+        threading.Thread(target=self._read, daemon=True).start()
+        return self
+
+    def _read(self):
+        try:
+            with self.proc.stdout:
+                for line in self.proc.stdout:
+                    self.lines.put(line)
+        finally:
+            self.lines.put(None)
+
+    def request(self, parameters):
+        try:
+            self.proc.stdin.write(json.dumps(parameters, ensure_ascii=False) + "\n")
+            self.proc.stdin.flush()
+            line = self.lines.get(timeout=900)
+        except (OSError, queue.Empty) as exc:
+            raise RuntimeError("模型子进程停止响应") from exc
+        if line is None:
+            raise RuntimeError(f"模型子进程已退出（{self.proc.poll()}）")
+        result = json.loads(line)
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        return result
+
+    def __exit__(self, *_):
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.child.kill()
+            self.child.wait()
+
+
+def compute(item, box, mode, fill_holes, feather, out_size, *, worker=None):
+    if worker is None:
+        with CutoutWorker(resident_gpu=bool(load_cfg().get("parallel3", True)),
+                          low_priority=mode == ASSISTED_MODE) as child:
+            return compute(item, box, mode, fill_holes, feather, out_size, worker=child)
+    t0 = time.perf_counter()
+    layout = TPL_KEYS[item["tpl"]]
+    if layout == "A":
+        raise ValueError("初见弹窗仅识别文案")
+    result = worker.request({"file": item["file"], "layout": layout, "box": box, "mode": mode,
+                             "fill_holes": fill_holes, "feather": feather, "size": out_size})
+    return decode_cutout(result, round((time.perf_counter() - t0) * 1000))
+
+
+def decode_cutout(result, total_ms=None):
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    with Image.open(io.BytesIO(base64.b64decode(result["icon"]))) as image:
+        icon = image.copy()
+    with Image.open(io.BytesIO(base64.b64decode(result["mask"]))) as image:
+        alpha = np.asarray(image, dtype=np.float32) / 255
+    from matting import mask_metrics
+    metrics = {**mask_metrics(alpha), **result["metrics"]}
+    if total_ms is not None:
+        metrics["total_ms"] = total_ms
+    return icon, alpha, metrics
+
+
+@app.get("/")
+def index():
+    return send_file(Path(__file__).parent / "index.html")
+
+
+@app.get("/api/images")
+def api_images():
+    out = []
+    with INPUT_LOCK:
+        for item in IMAGES:
+            w, h = item["w"], item["h"]
+            layout = TPL_KEYS[item["tpl"]]
+            out.append({**{key: item[key] for key in ("id", "name", "kind", "tpl", "v", "w", "h")},
+                        "source": item["file"], "box": template_box(SimpleNamespace(width=w, height=h, size=(w, h)), layout),
+                        "pad": TEMPLATES.get(layout, {}).get("pad", 0.05)})
+    return jsonify(out)
+
+
+@app.get("/api/thumb/<path:img_id>")
+def api_thumb(img_id):
+    it = BY_ID.get(img_id)
+    if not it:
+        return "not found", 404
+    cache = ROOT / "out" / "thumbs"
+    cache.mkdir(parents=True, exist_ok=True)
+    src = Path(it["file"])
+    try:
+        stat = src.stat()
+        edge = request.args.get("size", default=512, type=int)
+        edge = 320 if edge <= 320 else 512 if edge <= 512 else 768
+        version = f"hd1\0{edge}\0{src}\0{stat.st_mtime_ns}\0{stat.st_size}"
+        key = hashlib.sha256(version.encode("utf-8")).hexdigest()[:24]
+        dst = cache / f"{key}.jpg"
+        if not dst.is_file():
+            from dataset import atomic_path
+            with Image.open(src) as original:
+                im = original.convert("RGB")
+            im.thumbnail((edge, edge), Image.LANCZOS)
+            with atomic_path(dst) as temp:
+                im.save(temp, format="JPEG", quality=93, subsampling=0)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return "not found", 404
+    resp = send_file(dst, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.post("/api/reset")
+def api_reset():
+    with INPUT_LOCK:
+        commit_inputs([], [], [])
+    return jsonify({"ok": True})
+
+
+@app.get("/api/status")
+def api_status():
+    with INPUT_LOCK:
+        cfg = load_cfg()
+        return jsonify({"loaded": [], "models": MODELS, "count": len(IMAGES),
+                        "folder": cfg.get("last_folder", ""), "folders": cfg.get("input_folders", []),
+                        "has_proof": (ROOT / "out" / "wiki_data" / "_raw.json").exists()})
+
+
+@app.get("/api/template")
+def api_template():
+    tpl_key = request.args.get("tpl", "B")
+    path = ROOT / ("templates/ui02.json" if tpl_key == "B" else "templates/ui01.json")
+    return jsonify(json.loads(path.read_text(encoding="utf-8")))
+
+
+@app.post("/api/calibrate")
+def api_calibrate():
+    """把界面上画的框存回模板。ref_size 用当前图片尺寸，其它分辨率按比例换算。"""
+    d = request.json or {}
+    tpl_key = d.get("tpl", "v2")
+    if tpl_key not in CALIB_TPL:
+        return jsonify({"error": "未知模板"}), 400
+    name = CALIB_TPL[tpl_key]
+    path = ROOT / "templates" / f"{name}.json"
+    if path.exists():
+        tpl = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        tpl = {"ref_size": [1920, 1080]}
+    for k in ("icon_box", "desc_box", "crop_box"):
+        if d.get(k):
+            tpl[k] = [int(round(v)) for v in d[k]]
+    if d.get("ref_size"):
+        tpl["ref_size"] = [int(d["ref_size"][0]), int(d["ref_size"][1])]
+    path.write_text(json.dumps(tpl, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"模板 {name} 已更新 ref_size={tpl.get('ref_size')}")
+    TEMPLATES[TPL_KEYS[tpl_key]] = tpl
+    return jsonify({"saved": str(path), "template": tpl})
+
+
+_proof_cache = {"rows": None, "ts": 0}
+
+
+@app.get("/proof")
+def proof_page():
+    return send_file(Path(__file__).parent / "proof.html")
+
+
+@app.get("/api/proof")
+def api_proof():
+    """校对环节的数据，分页返回，避免一次塞 16MB。"""
+    import time as _t
+    if _proof_cache["rows"] is None:
+        import proofdata
+        try:
+            _proof_cache["rows"] = proofdata.build_rows()
+            _proof_cache["meta"] = proofdata.current_meta()
+        except FileNotFoundError:
+            return jsonify({"error": "请先处理一批图片"}), 404
+        _proof_cache["ts"] = _t.time()
+    rows = _proof_cache["rows"]
+    off = int(request.args.get("offset", 0))
+    lim = int(request.args.get("limit", 30))
+    if request.args.get("badonly"):
+        ids = [r["id"] for r in rows if r["flags"]]
+        return jsonify({"bad": len(ids), "ids": ids, "total": len(rows)})
+
+    if request.args.get("light"):
+        # 多选小窗只要图标和名称，别把正文和原文条也传过去
+        light = [{"id": r["id"], "名称": r["名称"], "icon": r["icon"],
+                  "flags": r["flags"], "max_done": r["max_done"]} for r in rows]
+        return jsonify({"total": len(light), "rows": light,
+                        "bad": sum(1 for r in rows if r["flags"])})
+    return jsonify({"total": len(rows), "offset": off,
+                    "rows": rows[off:off + lim],
+                    "bad": sum(1 for r in rows if r["flags"]),
+                    "meta": _proof_cache.get("meta", {})})
+
+
+@app.post("/api/proof/save")
+def api_proof_save():
+    with review_api.LOCK:
+        return save_proof_field()
+
+
+def save_proof_field():
+    """人工修改落盘到 corrections.json，下次生成自动覆盖 OCR 结果。"""
+    import proofdata, dataset
+    d = request.json or {}
+    rid, field, value = d.get("id"), d.get("field"), d.get("value")
+    if not isinstance(rid,str) or not isinstance(value,str) or rid == "__review" or not rid:
+        return jsonify(error="请检查条目与字段"), 400
+    if field == "类别" and value not in ("",*review_api.review.ORDERS):
+        return jsonify(error="请使用鱼、昆虫或海岸生物"),400
+    corr = proofdata.load_corr()
+    if not any(proofdata.record_id(r)==rid for r in dataset.load()["details"]):
+        return jsonify(error="批次已切换，请重新打开校对页"),409
+    if field == "__line":
+        try:
+            i = str(int(d.get("index",0)))
+        except (ValueError, TypeError):
+            return jsonify(error="行号无效"),400
+        corr.setdefault(rid, {}).setdefault("__lines", {})[i] = value
+    elif field in proofdata.FIELDS:
+        corr.setdefault(rid, {})[field] = value
+    else:
+        return jsonify({"error": "参数不对"}), 400
+    proofdata.save_corr(corr)
+    _proof_cache["rows"] = None
+    return jsonify({"ok": True, "saved": f"{rid}.{field}"})
+
+
+@app.post("/api/proof/delete")
+def api_proof_delete():
+    """软删除一张可疑卡片（截图识别错、重复项等）。"""
+    d = request.json or {}
+    name = d.get("id")
+    import dataset
+    raw = dataset.load()
+    hit = 0
+    for r in raw["details"]:
+        if record_id(r) == name:
+            r["deleted"] = True
+            hit += 1
+    if not hit:
+        return jsonify({"error": "没找到这一项"}), 404
+    dataset.save(raw["details"], raw["captures"], import_id=raw.get("meta",{}).get("import_id",""),
+                 source=raw.get("meta", {}).get("source", ""), backup_first=False)
+    _proof_cache["rows"] = None
+    return jsonify({"ok": True, "deleted": hit})
+
+
+@app.post("/api/proof/reload")
+def api_proof_reload():
+    _proof_cache["rows"] = None
+    return jsonify({"ok": True})
+
+
+@app.get("/api/proof/icon/<path:rid>")
+def api_proof_icon(rid):
+    import dataset
+    from proofdata import icon_name
+
+    _, record = _row_of(rid)
+    filename = icon_name(record) if record else ""
+    path = dataset.DATA / filename
+    if not filename or not path.is_file():
+        return "not found", 404
+    if request.args.get("alpha") != "1":
+        return send_file(path, mimetype="image/png", max_age=0)
+
+    buf = io.BytesIO()
+    try:
+        with Image.open(path) as image:
+            image.convert("RGBA").getchannel("A").save(buf, format="PNG")
+    except OSError:
+        return "not found", 404
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+
+@app.get("/api/orig/<path:name>")
+def api_orig(name):
+    """在界面内预览原图，而不是跳到外部程序。"""
+    import proofdata
+    import dataset
+    hinted = None
+    try:
+        raw = dataset.load()
+        for r in raw["details"]:
+            if r.get("源文件") == name and r.get("源文件路径"):
+                hinted = r["源文件路径"]
+                break
+    except Exception:
+        pass
+    return send_original(proofdata.resolve_src(name, hinted))
+
+
+review_api.register(app, lambda path: send_original(path), lambda: _proof_cache.update(rows=None))
+
+
+@app.get("/api/proof/source/<path:rid>")
+def api_proof_source(rid):
+    import proofdata
+    _, record = _row_of(rid)
+    if not record:
+        return "not found", 404
+    return send_original(proofdata.resolve_src(record.get("源文件", ""), record.get("源文件路径")))
+
+
+@app.get("/api/proof/capture/<capture_id>")
+def api_proof_capture(capture_id):
+    import dataset
+    import proofdata
+    capture = next((cap for cap in dataset.load()["captures"] if proofdata.capture_source_id(cap) == capture_id), None)
+    if not capture:
+        return "not found", 404
+    return send_original(proofdata.resolve_src(capture.get("_file", ""), capture.get("_path")))
+
+
+def send_original(src):
+    if not src:
+        return "not found", 404
+    buf = io.BytesIO()
+    try:
+        full = request.args.get("full") == "1"
+        with Image.open(src) as origin:
+            if full and origin.format in {"JPEG", "PNG", "WEBP"}:
+                return send_file(Path(src).resolve(), mimetype=Image.MIME[origin.format], max_age=0)
+            im = origin.convert("RGBA" if full and "A" in origin.getbands() else "RGB")
+    except (OSError, Image.DecompressionBombError):
+        return "not found", 404
+    if not full:
+        im.thumbnail((1400, 1400), Image.LANCZOS)
+    im.save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png", max_age=0)
+
+
+CONFIG = ROOT / "out" / "gui_config.json"
+
+
+def load_cfg() -> dict:
+    try:
+        return json.loads(CONFIG.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_cfg(d: dict) -> None:
+    from dataset import atomic_path
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_path(CONFIG) as temp:
+        temp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def commit_inputs(images, folders, excluded):
+    cfg = load_cfg()
+    cfg.update(input_files=[it["file"] for it in images], input_folders=folders, input_excluded=excluded,
+               last_folder=folders[0] if folders else "", count=len(images))
+    save_cfg(cfg)
+    IMAGES[:] = images
+    BY_ID.clear()
+    BY_ID.update((it["id"], it) for it in images)
+
+
+def collect_inputs(sources, *, existing=(), folders=(), excluded=(), rescan=False, restoring=False):
+    images = {os.path.normcase(it["file"]): it for it in existing}
+    excluded = set(excluded)
+    selected_folders = {os.path.normcase(path): path for path in folders}
+    errors, visited = [], set()
+    added = duplicates = 0
+
+    def collect(path):
+        nonlocal added, duplicates
+        try:
+            path = path.resolve(strict=True)
+            key = os.path.normcase(str(path))
+            if key in visited:
+                if key in images and not rescan:
+                    duplicates += 1
+                return key in images
+            visited.add(key)
+            if rescan and key in excluded:
+                return
+            if key in images:
+                duplicates += 1
+                return True
+            if not path.is_file() or path.suffix.lower() not in IMG_EXT:
+                errors.append(f"{path.name}：不支持此文件格式")
+                return
+            images[key] = image_item(path)
+            excluded.discard(key)
+            added += 1
+            return True
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            # 自动恢复跳过已移走的旧图片。主动选择时仍须解释缺失、坏图及权限问题。
+            if restoring and isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                return
+            errors.append(f"{path.name}：无法读取图片（{exc}）")
+
+    for raw in sources:
+        path = Path(raw)
+        if path.is_dir():
+            try:
+                path = path.resolve(strict=True)
+                candidates = [child for child in sorted(path.rglob("*")) if child.suffix.lower() in IMG_EXT and child.is_file()]
+            except OSError as exc:
+                errors.append(f"{path.name}：无法读取文件夹（{exc}）")
+                continue
+            if not candidates:
+                errors.append(f"{path.name}：没有可处理的图片")
+            loaded = [collect(child) for child in candidates]
+            if any(loaded):
+                selected_folders[os.path.normcase(str(path))] = str(path)
+        else:
+            collect(path)
+    return list(images.values()), list(selected_folders.values()), sorted(excluded), {
+        "added": added, "duplicates": duplicates, "errors": errors,
+    }
+
+
+def import_inputs(sources, *, replace=False, errors=()):
+    with INPUT_LOCK:
+        cfg = load_cfg()
+        images, folders, excluded, info = collect_inputs(
+            sources, existing=[] if replace else IMAGES, folders=[] if replace else cfg.get("input_folders", []),
+            excluded=[] if replace else cfg.get("input_excluded", []),
+        )
+        info["errors"][:0] = errors
+        if images:
+            commit_inputs(images, folders, excluded)
+        return {**info, "total": len(IMAGES)}
+
+
+def rescan_inputs(*, discover=True):
+    with INPUT_LOCK:
+        cfg = load_cfg()
+        folders = cfg.get("input_folders", [cfg["last_folder"]] if cfg.get("last_folder") else [])
+        sources = cfg.get("input_files", [])
+        if discover or "input_files" not in cfg:
+            # 兼容仅保存 last_folder 的旧版，离线目录留给下一次手动扫描。
+            if not discover:
+                folders = [path for path in folders if Path(path).is_dir()]
+            sources = sources + folders
+        images, folders, excluded, info = collect_inputs(
+            sources, folders=folders, excluded=cfg.get("input_excluded", []),
+            rescan=True, restoring=not discover,
+        )
+        if images:
+            commit_inputs(images, folders, excluded)
+        elif discover and IMAGES:
+            # 全部原图移走后同步清空预览和 ID，保留文件夹以供重新扫描。
+            commit_inputs([], folders, excluded)
+        return {**info, "total": len(IMAGES)}
+
+
+@app.get("/api/ping")
+def api_ping():
+    """给桌面端确认这个端口上跑的是不是自己，避免复用到别人的服务。"""
+    return jsonify({"app": "cutout-lab", "ok": True, "instance": INSTANCE_ID})
+
+
+@app.get("/api/last")
+def api_last():
+    with INPUT_LOCK:
+        if IMAGES:
+            return jsonify({"added": 0, "total": len(IMAGES)})
+        return jsonify(rescan_inputs(discover=False))
+
+
+@app.post("/api/find_folder")
+def api_find_folder():
+    """浏览器拖入的文件夹拿不到真实路径，用文件夹名在本机常见位置反查。"""
+    d = request.json or {}
+    name = (d.get("name") or "").strip()
+    if not name:
+        return jsonify({"candidates": []}), 400
+    home = Path.home()
+    roots = [home, home / "Desktop", home / "Documents", home / "Downloads",
+             Path("C:/Captures"), ROOT, ROOT.parent]
+    hits, visited = [], 0
+    for r in roots:
+        if not r.is_dir():
+            continue
+        for cur, dirs, _files in os.walk(r):
+            visited += 1
+            if visited > 4000:
+                break
+            depth = len(Path(cur).relative_to(r).parts)
+            if depth >= 3:
+                dirs[:] = []
+            for dname in list(dirs):
+                if dname == name:
+                    hits.append(str(Path(cur) / dname))
+            if len(hits) >= 5:
+                break
+        if len(hits) >= 5:
+            break
+    # 去重保序
+    seen, uniq = set(), []
+    for h in hits:
+        if h not in seen:
+            seen.add(h)
+            uniq.append(h)
+    return jsonify({"candidates": uniq})
+
+
+JOB = {"proc": None, "log": None, "cancelled": False}
+PROCESS_LOCK = threading.Lock()
+ON_DEMAND = threading.Lock()
+
+
+def inference_busy():
+    return ON_DEMAND.locked() or REFUSE["running"] or (JOB["proc"] and JOB["proc"].poll() is None)
+
+
+def exclusive_inference(view):
+    @wraps(view)
+    def run():
+        with PROCESS_LOCK:
+            if inference_busy():
+                return jsonify({"error": "正在处理中，请稍候"}), 409
+            ON_DEMAND.acquire()
+        try:
+            return view()
+        finally:
+            ON_DEMAND.release()
+    return run
+
+
+@app.post("/api/runall")
+def api_runall():
+    """Run a snapshot of the preview, with folder requests supported for older callers."""
+    d = request.json or {}
+    cfg = load_cfg()
+    folder = d.get("folder") or cfg.get("last_folder")
+    mode = d.get("mode") or "auto"
+    layout = d.get("layout")
+    if not layout:
+        layout = "museum" if cfg.get("museum_default", False) else "auto"
+    model = d.get("model") or "single_ben2"
+    if mode == "assisted":
+        mode, model = "auto", ASSISTED_MODE
+    try:
+        size = parse_output_size(d)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if model not in MODES or mode not in ("auto", "manual") or layout not in ("auto", "museum"):
+        return jsonify({"error": "抠图参数无效"}), 400
+    with PROCESS_LOCK:
+        if inference_busy():
+            return jsonify({"error": "正在处理中，请稍候"}), 409
+        log = ROOT / "out" / "gui_run.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if "ids" in d:
+            ids = d["ids"]
+            if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+                return jsonify({"error": "请先选择或拖入图片"}), 400
+            with INPUT_LOCK:
+                if any(i not in BY_ID for i in ids):
+                    return jsonify({"error": "待处理列表已更新，请重新查看后再开始"}), 409
+                files = [BY_ID[i]["file"] for i in dict.fromkeys(ids)]
+            from dataset import atomic_path
+            manifest = log.with_name("gui_job_inputs.json")
+            with atomic_path(manifest) as temp:
+                temp.write_text(json.dumps(files, ensure_ascii=False), encoding="utf-8")
+            source_args = ["--input-list", str(manifest)]
+            source = f"待处理列表（{len(files)} 张）"
+        else:
+            if not folder or not Path(folder).is_dir():
+                return jsonify({"error": "还没有选定文件夹"}), 400
+            source_args = [folder]
+            source = folder
+        args = [*source_args, "--mode", mode, "--layout", layout, "--model", model, "--size", str(size)]
+        if d.get("resume"):
+            args.append("--resume")
+        if not cfg.get("parallel3", True):
+            args.append("--no-resident-gpu")
+        with log.open("w", encoding="utf-8", errors="ignore") as stream:
+            JOB["proc"] = processes.launch(PYTHON, ROOT / "pipeline.py", *args, stdout=stream,
+                                           stderr=subprocess.STDOUT, cwd=str(ROOT),
+                                           creationflags=LOW_PRIORITY if model == ASSISTED_MODE else 0,
+                                           cpu_percent=processes.GAME_CPU_PERCENT if model == ASSISTED_MODE else None)
+        _proof_cache["rows"] = None
+        JOB["log"] = log
+        JOB["folder"] = source
+        JOB["t0"] = time.time()
+        JOB["cancelled"] = False
+        log_line(f"runall 启动：{source}")
+    return jsonify({"ok": True, "folder": source})
+
+
+def log_line(msg: str) -> None:
+    log(msg)
+
+
+def cancel_batch():
+    with PROCESS_LOCK:
+        child = JOB["proc"]
+        if child and child.poll() is None:
+            JOB["cancelled"] = True
+            child.kill()
+            return True
+    return False
+
+
+@app.post("/api/job/cancel")
+def api_job_cancel():
+    return jsonify({"ok": True, "cancelled": cancel_batch()})
+
+
+@app.get("/api/job")
+def api_job():
+    p = JOB["proc"]
+    running = bool(p and p.poll() is None)
+    done = total = 0
+    cur_file, cur_ms, cur_tag = "", 0, ""
+    tail = ""
+    if JOB["log"] and Path(JOB["log"]).exists():
+        try:
+            lines = Path(JOB["log"]).read_text(encoding="utf-8", errors="replace").splitlines()
+            tail = "\n".join(lines[-6:])
+            import re as _re
+            for ln in reversed(lines):
+                m = _re.match(r"\[(\d+)/(\d+)\]\s+(\d+)ms\s+\|\s+(.+?)\s+\|\s*(.*)$", ln)
+                if m:
+                    done, total = int(m.group(1)), int(m.group(2))
+                    cur_ms, cur_file, cur_tag = int(m.group(3)), m.group(4), m.group(5)
+                    break
+        except Exception:
+            pass
+    elapsed = round(time.time() - JOB["t0"], 1) if JOB.get("t0") else 0
+    speed = round(done / elapsed, 2) if elapsed > 2 and done else 0
+    eta = round((total - done) / speed) if speed and total > done else 0
+    return jsonify({"running": running, "done": done, "total": total,
+                    "cur_file": cur_file, "cur_ms": cur_ms, "cur_tag": cur_tag,
+                    "elapsed": elapsed, "speed": speed, "eta": eta,
+                    "tail": tail, "code": (p.poll() if p else None),
+                    "cancelled": bool(JOB.get("cancelled"))})
+
+
+REFUSE = {"running": False, "done": 0, "total": 0, "cur": "", "items": [], "error": "",
+          "events": [], "t0": 0, "cancelled": False}
+REFUSE_CANCEL = threading.Event()
+REFUSE_CHILD = None
+
+
+def _find_src(name: str, hinted: str | None = None):
+    """按文件名找源图：记录里的绝对路径 → wiki截图 → 上次选的文件夹。"""
+    import proofdata
+    p = proofdata.resolve_src(name, hinted)
+    if p:
+        return Path(p)
+    for hit in (ROOT / "wiki截图").rglob(name):
+        return hit
+    return None
+
+
+def _ev(text, kind="info"):
+    REFUSE["events"].append({"t": time.strftime("%H:%M:%S"), "text": text, "kind": kind})
+    if len(REFUSE["events"]) > 200:
+        REFUSE["events"] = REFUSE["events"][-200:]
+
+
+def record_id(record):
+    from proofdata import record_id as get_record_id
+    return get_record_id(record)
+
+
+def icon_name(record):
+    from proofdata import icon_name as recorded_name
+    return recorded_name(record) or f"{safe_name(record.get('名称') or record_id(record))}.png"
+
+
+def _max_results(ids, by_id, mode, size, worker, batch_size):
+    for offset in range(0, len(ids), batch_size):
+        if REFUSE_CANCEL.is_set():
+            return
+        group = ids[offset:offset + batch_size]
+        jobs, results = {}, {}
+        for i, entry_id in enumerate(group):
+            record = by_id.get(entry_id)
+            if not record:
+                results[i] = {"error": "数据中没有这一项"}
+                continue
+            source = _find_src(record.get("源文件", ""), record.get("源文件路径"))
+            layout = TPL_KEYS[tpl_key_of(record)]
+            if not source:
+                results[i] = {"error": "找不到源图"}
+            elif layout == "A":
+                results[i] = {"error": "初见弹窗仅识别文案"}
+            else:
+                jobs[i] = {"file": str(source), "layout": layout}
+        if jobs:
+            REFUSE["cur"] = group[next(iter(jobs))]
+            try:
+                batch = worker.request({"batch": list(jobs.values()), "mode": mode, "size": size})["items"]
+                results.update(zip(jobs, batch, strict=True))
+            except Exception as exc:
+                results.update((i, {"error": str(exc)}) for i in jobs)
+        for i, entry_id in enumerate(group):
+            yield offset + i + 1, entry_id, results[i]
+
+
+def _refuse_worker(ids, mode=DEFAULT_FUSION_MODE, size=DEFAULT_OUTPUT_SIZE):
+    global REFUSE_CHILD
+    import dataset
+    try:
+        raw = dataset.load()
+        by_id = {record_id(r): r for r in raw["details"]}
+        backup_name = dataset.backup()
+        failures = []
+        parallel = bool(load_cfg().get("parallel3", True))
+        keys = MODES[mode]
+        plan = plan_inference(keys, adapter_snapshot(), ram=available_ram_mib()) if parallel and len(keys) > 1 else None
+        batch_size = GPU_ROTATION_BATCH if plan and plan.rotate_gpu else 1
+        with CutoutWorker(resident_gpu=parallel,
+                          low_priority=mode == ASSISTED_MODE) as worker:
+            with PROCESS_LOCK:
+                REFUSE_CHILD = worker.child
+                if REFUSE_CANCEL.is_set():
+                    worker.child.kill()
+            for i, entry_id, result in _max_results(ids, by_id, mode, size, worker, batch_size):
+                if REFUSE_CANCEL.is_set():
+                    break
+                REFUSE["cur"] = entry_id
+                r = by_id.get(entry_id)
+                try:
+                    icon, _, m = decode_cutout(result)
+                    file = icon_name(r)
+                    if REFUSE_CANCEL.is_set():
+                        break
+                    dataset.write_icon(icon, dataset.DATA / file)
+                    r.update({"图标": file, "cutout": m, "refused_at": time.time(),
+                              "max_done": m["method"] == mode and mode.startswith("fuse_")})
+                    r.pop("处理错误", None)
+                    if m.get("disc_hex"):
+                        r["圆盘色"] = m["disc_hex"]
+                    REFUSE["items"].append(entry_id)
+                    _ev(f"{r.get('名称') or entry_id} 完成 · {m['model_ms']} · {m['providers']}", "ok")
+                except Exception as exc:
+                    if REFUSE_CANCEL.is_set():
+                        break
+                    failures.append(str(exc))
+                    if r:
+                        r["处理错误"] = str(exc)
+                    _ev(f"{entry_id}：{exc}", "warn")
+                REFUSE["done"] = i
+        if REFUSE["done"] or not REFUSE_CANCEL.is_set():
+            dataset.save(raw["details"], raw["captures"], import_id=raw.get("meta",{}).get("import_id",""), source=raw["meta"].get("source", ""),
+                         backup_first=False, backup_name=backup_name)
+        if REFUSE_CANCEL.is_set():
+            _ev("已结束重跑任务", "done")
+            return
+        if failures:
+            REFUSE["error"] = f"{len(failures)} 项失败，已完成 {len(REFUSE['items'])} 项。{failures[0]}"
+        _ev(f"完成 {len(REFUSE['items'])} 项，失败 {len(failures)} 项", "done")
+    except Exception as exc:
+        if not REFUSE_CANCEL.is_set():
+            REFUSE["error"] = str(exc)
+            _ev(str(exc), "err")
+    finally:
+        with PROCESS_LOCK:
+            REFUSE_CHILD = None
+            REFUSE["running"] = False
+            REFUSE["cur"] = ""
+            _proof_cache["rows"] = None
+
+
+@app.post("/api/refuse")
+def api_refuse():
+    d = request.json or {}
+    ids = list(dict.fromkeys(d.get("ids") or []))
+    mode = d.get("mode") or DEFAULT_FUSION_MODE
+    try:
+        size = parse_output_size(d)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not ids or mode not in MODES:
+        return jsonify({"error": "请选择项目和有效的抠图模式"}), 400
+    with PROCESS_LOCK:
+        if inference_busy():
+            return jsonify({"error": "上一批还在跑"}), 409
+        REFUSE_CANCEL.clear()
+        REFUSE.update(running=True, done=0, total=len(ids), items=[], error="",
+                      events=[], t0=time.time(), cur="", cancelled=False)
+        threading.Thread(target=_refuse_worker, args=(ids, mode, size), daemon=True).start()
+    return jsonify({"ok": True, "total": len(ids)})
+
+
+def cancel_refuse():
+    with PROCESS_LOCK:
+        if not REFUSE["running"]:
+            return False
+        REFUSE_CANCEL.set()
+        REFUSE["cancelled"] = True
+        if REFUSE_CHILD:
+            REFUSE_CHILD.kill()
+        return True
+
+
+@app.post("/api/refuse/cancel")
+def api_refuse_cancel():
+    return jsonify({"ok": True, "cancelled": cancel_refuse()})
+
+
+@app.get("/api/refuse/status")
+def api_refuse_status():
+    p = REFUSE
+    elapsed = round(time.time() - p["t0"], 1) if p.get("t0") else 0
+    speed = round(p["done"] / elapsed, 2) if elapsed > 1 and p["done"] else 0
+    eta = round((p["total"] - p["done"]) / speed) if speed and p["total"] > p["done"] else 0
+    return jsonify({**p, "elapsed": elapsed, "speed": speed, "eta": eta})
+
+
+EDIT_CANVAS_SIZE = max(OUTPUT_SIZES)
+
+
+def _row_of(name: str):
+    import dataset
+    raw = dataset.load()
+    for r in raw["details"]:
+        if record_id(r) == name:
+            return raw, r
+    return raw, None
+
+
+def _fix_source(record):
+    src = _find_src(record.get("源文件", ""), record.get("源文件路径"))
+    if not src:
+        raise RuntimeError("找不到源图")
+    with Image.open(src) as original:
+        image = original.convert("RGB")
+    box = record.get("cutout", {}).get("crop_box") or model_box(image, TPL_KEYS[tpl_key_of(record)])
+    return image, box
+
+
+def _edit_canvas(crop, fill):
+    crop.thumbnail((EDIT_CANVAS_SIZE, EDIT_CANVAS_SIZE), Image.LANCZOS)
+    canvas = Image.new(crop.mode, (EDIT_CANVAS_SIZE, EDIT_CANVAS_SIZE), fill)
+    canvas.paste(crop, ((EDIT_CANVAS_SIZE - crop.width) // 2, (EDIT_CANVAS_SIZE - crop.height) // 2))
+    return canvas
+
+
+def _run_grabcut(crop: Image.Image, points, iters=5, prev_alpha=None):
+    """正负点 + GrabCut 重算 alpha，点坐标与编辑画布一致。
+
+    有旧 alpha 时以它为初值（通常已对 95%），点只负责纠正错的地方；
+    没有旧 alpha 时才用"整块都可能是主体"的粗暴初值。
+    """
+    import cv2
+    rgb = np.asarray(crop.convert("RGB"))
+    h, w = rgb.shape[:2]
+    bgr = rgb[:, :, ::-1].copy()
+
+    if prev_alpha is not None:
+        pa = np.asarray(prev_alpha.resize((w, h), Image.LANCZOS), np.float32) / 255.0
+        mask = np.where(pa > 0.5, cv2.GC_PR_FGD, cv2.GC_PR_BGD).astype(np.uint8)
+        mask[0:3, :] = cv2.GC_BGD
+        mask[-3:, :] = cv2.GC_BGD
+        mask[:, 0:3] = cv2.GC_BGD
+        mask[:, -3:] = cv2.GC_BGD
+        rect = (3, 3, w - 6, h - 6)
+    else:
+        # 没有旧 alpha（手动模式）：用前景点的包围盒当 rect，盒内可能是前景、盒外背景
+        fgs = [(int(p.get("x", 0)), int(p.get("y", 0))) for p in (points or []) if p.get("fg")]
+        if fgs:
+            xs, ys = [p[0] for p in fgs], [p[1] for p in fgs]
+            mx, my = int(w * 0.12), int(h * 0.12)
+            rect = (max(2, min(xs) - mx), max(2, min(ys) - my),
+                    min(w - 2, max(xs) + mx), min(h - 2, max(ys) + my))
+        else:
+            rect = (3, 3, w - 3, h - 3)
+        mask = np.full((h, w), cv2.GC_BGD, np.uint8)
+        mask[rect[1]:rect[3], rect[0]:rect[2]] = cv2.GC_PR_FGD
+
+    for p in points or []:
+        x, y = int(p.get("x", 0)), int(p.get("y", 0))
+        x = max(0, min(w - 1, x))
+        y = max(0, min(h - 1, y))
+        # A finer correction on zoomed-in details should not erase adjacent pixels.
+        zoom = p.get("zoom", 1)
+        zoom = zoom if zoom in (1, 2, 4, 8) else 1
+        radius = max(1, round(w * (5 if p.get("fg") else 7) / (256 * zoom)))
+        cv2.circle(mask, (x, y), radius, int(cv2.GC_FGD if p.get("fg") else cv2.GC_BGD), -1)
+
+    bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+    # Use the same GMM initialization when previewing and saving a manual edit.
+    cv2.setRNGSeed(0)
+    cv2.grabCut(bgr, mask, None, bgd, fgd, iters, cv2.GC_INIT_WITH_MASK)
+    alpha = np.where((mask == cv2.GC_FGD) | (mask == cv2.GC_PR_FGD), 1.0, 0.0).astype(np.float32)
+    return alpha
+
+
+def _compose(crop, alpha, size=DEFAULT_OUTPUT_SIZE):
+    clean = paper_cut(alpha, feather=0.8, fill_holes=False)
+    rgba = to_rgba(np.asarray(crop), clean)
+    return fit_square(rgba, size, 0.07, return_geometry=True)
+
+
+def _prev_alpha(record):
+    import dataset
+    if not record.get("图标"):
+        return None
+    p = dataset.DATA / icon_name(record)
+    meta = record.get("cutout") or {}
+    if not p.is_file() or "geometry" not in meta or "crop_box" not in meta:
+        return None
+    with Image.open(p) as image:
+        alpha = image.convert("RGBA").getchannel("A")
+    if not meta.get("edit_canvas"):
+        return align_icon_alpha(alpha, meta, EDIT_CANVAS_SIZE)
+    old_size = meta.get("edit_canvas_size", 256)
+    mask = align_icon_alpha(alpha, {**meta, "crop_box": [0, 0, old_size, old_size]}, old_size)
+    if old_size == EDIT_CANVAS_SIZE:
+        return mask
+    x0, y0, x1, y1 = meta["crop_box"]
+    source_size = x1 - x0, y1 - y0
+    footprint = Image.new("L", source_size)
+    footprint.thumbnail((old_size, old_size), Image.LANCZOS)
+    x, y = (old_size - footprint.width) // 2, (old_size - footprint.height) // 2
+    area = mask.crop((x, y, x + footprint.width, y + footprint.height))
+    return _edit_canvas(area.resize(source_size, Image.BILINEAR), 0)
+
+
+def _render_fix(record, points, iters, size):
+    image, box = _fix_source(record)
+    crop = image.crop(box)
+    previous = record.get("cutout") or {}
+    metadata = {"crop_box": list(map(int, box)), "size": size}
+    if previous.get("method") != ASSISTED_MODE:
+        canvas = _edit_canvas(crop, (128, 128, 128))
+        alpha = _run_grabcut(canvas, points, iters, _prev_alpha(record))
+        icon, geometry = _compose(canvas, alpha, size)
+        return icon, metadata | {"geometry": geometry, "edit_canvas": True, "edit_canvas_size": EDIT_CANVAS_SIZE}
+
+    import dataset
+    with Image.open(dataset.DATA / icon_name(record)) as draft:
+        recovered = recover_crop_alpha(draft.convert("RGBA").getchannel("A"), previous)
+    prior = np.asarray(recovered, dtype=np.float32) / 255.0
+    footprint = Image.new("L", crop.size)
+    footprint.thumbnail((EDIT_CANVAS_SIZE, EDIT_CANVAS_SIZE), Image.LANCZOS)
+    offset_x = (EDIT_CANVAS_SIZE - footprint.width) // 2
+    offset_y = (EDIT_CANVAS_SIZE - footprint.height) // 2
+    original_points = [
+        ((int(p["x"]) - offset_x) * crop.width / footprint.width,
+         (int(p["y"]) - offset_y) * crop.height / footprint.height, bool(p.get("fg")))
+        for p in points
+    ]
+    rgb = np.asarray(crop)
+    if original_points:
+        alpha, note = refine_assisted(rgb, prior, original_points)
+        if note:
+            raise ValueError(note)
+    else:
+        alpha = prior
+    layout = TPL_KEYS[tpl_key_of(record)]
+    rgb, alpha, corrected = refine_assisted_edges(rgb, alpha, layout, original_points)
+    if not (alpha > 0.5).any():
+        raise ValueError("精修后没有有效主体，请撤销部分剔除点")
+    icon, geometry = fit_square(to_rgba(rgb, alpha), size, 0.07, return_geometry=True)
+    return icon, metadata | {"geometry": geometry, "method": ASSISTED_MODE, "providers": {},
+                             "refinement": "CPU GrabCut", "edge_refined_pixels": corrected}
+
+
+@app.get("/api/fix/base/<path:name>")
+def api_fix_base(name):
+    _raw, r = _row_of(name)
+    if not r:
+        return "not found", 404
+    buf = io.BytesIO()
+    image, box = _fix_source(r)
+    _edit_canvas(image.crop(box), (128, 128, 128)).save(buf, format="PNG")
+    buf.seek(0)
+    return send_file(buf, mimetype="image/png")
+
+
+@app.post("/api/fix/preview")
+def api_fix_preview():
+    d = request.json or {}
+    try:
+        size = parse_output_size(d)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    name, pts = d.get("id"), d.get("points") or []
+    _raw, r = _row_of(name)
+    if not r:
+        return jsonify({"error": "找不到这一项"}), 404
+    try:
+        existing = r.get("cutout") or {}
+        if existing.get("method") == ASSISTED_MODE and not pts and existing.get("size") == size:
+            import dataset
+            return jsonify({"img": "data:image/png;base64," +
+                            base64.b64encode((dataset.DATA / icon_name(r)).read_bytes()).decode()})
+        icon, _ = _render_fix(r, pts, int(d.get("iters", 5)), size)
+        buf = io.BytesIO()
+        icon.save(buf, format="PNG")
+        return jsonify({"img": "data:image/png;base64,"
+                               + base64.b64encode(buf.getvalue()).decode()})
+    except Exception as e:
+        return jsonify({"error": f"重算失败：{e}"}), 500
+
+
+@app.post("/api/fix/apply")
+def api_fix_apply():
+    if REFUSE["running"] or (JOB["proc"] and JOB["proc"].poll() is None):
+        return jsonify({"error": "批处理运行中，请稍后应用精修"}), 409
+    d = request.json or {}
+    try:
+        size = parse_output_size(d)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    name, pts = d.get("id"), d.get("points") or []
+    raw, r = _row_of(name)
+    if not r:
+        return jsonify({"error": "找不到这一项"}), 404
+    try:
+        import dataset
+        existing = r.get("cutout") or {}
+        if existing.get("method") == ASSISTED_MODE and not pts and existing.get("size") == size:
+            icon, metadata = None, existing
+        else:
+            icon, metadata = _render_fix(r, pts, int(d.get("iters", 5)), size)
+        backup_name = dataset.backup()
+        filename = icon_name(r)
+        dataset.DATA.mkdir(parents=True, exist_ok=True)
+        if icon is not None:
+            dataset.write_icon(icon, dataset.DATA / filename)
+        elif not (dataset.DATA / filename).is_file():
+            raise ValueError("找不到半自动草稿，请重新处理")
+        new_name = (d.get("new_name") or "").strip()
+        r["id"] = record_id(r)
+        if new_name:
+            r["名称"] = new_name
+        r.update({"fixed": True, "图标": filename, "refused_at": time.time(),
+                  "cutout": metadata})
+        r.pop("处理错误", None)
+        dataset.save(raw["details"], raw["captures"], import_id=raw.get("meta",{}).get("import_id",""), source=raw["meta"].get("source", ""),
+                     backup_first=False, backup_name=backup_name)
+        _proof_cache["rows"] = None
+        log(f"人工修 {name} 已保存")
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"error": f"保存失败：{e}"}), 500
+
+
+@app.get("/api/runlog")
+def api_runlog():
+    n = int(request.args.get("lines", 300))
+    p = JOB.get("log")
+    if not p or not Path(p).exists():
+        return jsonify({"lines": []})
+    txt = Path(p).read_text(encoding="utf-8", errors="replace").splitlines()
+    return jsonify({"lines": txt[-n:]})
+
+
+CALIB = ROOT / "out" / "calib"
+CALIB_TPL = {"v2": "ui02", "v1": "ui01", "v0": "ui00", "v3": "ui03"}
+
+
+@app.post("/api/calib/upload")
+def api_calib_upload():
+    """用户上传某一版式的示例截图，存成校准底图。"""
+    tpl = request.args.get("tpl", "v2")
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "没有文件"}), 400
+    CALIB.mkdir(parents=True, exist_ok=True)
+    dst = CALIB / f"{tpl}.png"
+    im = Image.open(f.stream).convert("RGB")
+    im.save(dst)
+    log(f"校准底图 {tpl} 已更新：{im.width}×{im.height}")
+    return jsonify({"ok": True, "w": im.width, "h": im.height})
+
+
+INBOX = ROOT / "wiki截图" / "inbox"
+
+
+@app.get("/api/inbox")
+def api_inbox():
+    paths, serial, message = inbox_files()
+    return jsonify(count=len(paths),serial=serial,message=message,
+                   files=[{"name":p.name,"mtime":int(p.stat().st_mtime)} for p in paths if p.exists()])
+
+
+def inbox_files():
+    from capture_watch import watch
+    if watch.ready:
+        return watch.snapshot()
+    paths = [p for p in INBOX.glob("*") if p.is_file() and p.suffix.lower() in IMG_EXT]
+    return sorted(paths,key=lambda p:p.stat().st_mtime),0,""
+
+
+@app.post("/api/inbox/import")
+def api_inbox_import():
+    paths, _, _ = inbox_files()
+    return jsonify(import_inputs(paths) if paths else {"added":0})
+
+
+@app.post("/api/bundle/export")
+@exclusive_inference
+def api_bundle_export():
+    """把当前成果打成一个 zip。save=1 时直接存到系统下载目录并返回路径。"""
+    import zipfile
+    DATA = ROOT / "out" / "wiki_data"
+    if not (DATA / "_raw.json").exists():
+        return jsonify({"error": "还没有成果可以导出"}), 400
+    name = f"wiki成果_{time.strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:6]}.zip"
+    want_save = bool((request.json or {}).get("save"))
+    if want_save:
+        dl = Path.home() / "Downloads"
+        if not dl.is_dir():
+            dl = ROOT / "out"
+        out = dl / name
+    else:
+        out = ROOT / "out" / name
+    # 只打当前数据里引用到的图标，别把历史残留一起塞进去
+    import dataset
+    try:
+        import review, proofdata
+        with review_api.LOCK:
+            raw = review.effective(dataset.load(), proofdata.load_corr(), proofdata.FIELDS)
+            raw["details"] = [r for r in raw["details"] if not r.get("deleted")]
+            raw["meta"]["details"] = len(raw["details"])
+        for row in raw["details"]:
+            for source in row.get("证据页",[]):
+                source.pop("源文件路径",None)
+        used = {r["图标"] for r in raw["details"] if r.get("图标")}
+        used.update(p["图标"] for row in raw["details"] for p in row.get("证据页",[])
+                    if isinstance(p,dict) and dataset.is_icon_name(p.get("图标")) and (DATA/p["图标"]).is_file())
+    except (ValueError, TypeError, AttributeError, OSError):
+        return jsonify({"error": "成果索引无法读取，请先检查 _raw.json"}), 400
+    for icon in used:
+        if not dataset.is_icon_name(icon) or not (DATA / icon).is_file():
+            return jsonify({"error": f"缺少有效的图标文件：{icon}"}), 400
+    try:
+        with dataset.atomic_path(out) as temp, zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("_raw.json", json.dumps(raw, ensure_ascii=False, indent=2).encode("utf-8"))
+            for icon in sorted(used):
+                z.write(DATA / icon, f"icons/{icon}")
+    except OSError as exc:
+        return jsonify({"error": f"无法写入成果包：{exc}"}), 400
+    log(f"导出成果包 {name}（{out.stat().st_size // 1024} KB）")
+    if want_save:
+        return jsonify({"ok": True, "path": str(out), "size": out.stat().st_size})
+    return send_file(out, as_attachment=True, download_name=name)
+
+
+@app.post("/api/reveal")
+def api_reveal():
+    """在资源管理器里定位到某个文件。"""
+    d = request.json or {}
+    p = Path(d.get("path", ""))
+    if not p.exists():
+        return jsonify({"error": "文件不存在"}), 404
+    try:
+        import subprocess
+        subprocess.Popen(["explorer", "/select,", str(p)])
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.post("/api/bundle/import")
+@exclusive_inference
+def api_bundle_import():
+    """导入成果包：解压到 out/wiki_data，旧数据先备份。"""
+    import zipfile
+    import dataset
+    d = request.json or {}
+    enc = d.get("data") or ""
+    if not enc:
+        return jsonify({"error": "没有文件"}), 400
+    try:
+        blob = base64.b64decode(enc.split(",")[-1], validate=True)
+        n = dataset.import_bundle(io.BytesIO(blob))
+    except zipfile.BadZipFile:
+        return jsonify({"error": "成果包不是有效的 ZIP，或压缩内容已损坏"}), 400
+    except (ValueError, OSError, TypeError, AttributeError, RuntimeError) as exc:
+        return jsonify({"error": f"成果包导入失败：{exc}"}), 400
+    _proof_cache["rows"] = None
+    log(f"导入成果包：{n} 张图标")
+    return jsonify({"ok": True, "icons": n})
+
+
+NCFG = ROOT / "out" / "notify_config.json"
+
+
+@app.get("/api/gpu-budget")
+def api_gpu_budget():
+    adapters = [a for a in adapter_snapshot() if a.dedicated_mib >= 2048 and a.free_mib is not None]
+    selected = healthy_inference_adapter(adapters)
+    adapter = selected or max(adapters, key=lambda a: a.free_mib - memory_reserve(a), default=None)
+    gpu = None
+    if adapter is not None:
+        reserve = memory_reserve(adapter)
+        gpu = {"name": adapter.name, "free_mib": adapter.device_free_mib, "total_mib": adapter.dedicated_mib,
+               "reserve_mib": reserve, "usable_mib": max(0, adapter.free_mib - reserve),
+               "shared_mib": adapter.shared_mib}
+
+    try:
+        import onnxruntime as ort
+        directml = "DmlExecutionProvider" in ort.get_available_providers()
+    except (ImportError, OSError):
+        directml = False
+
+    parallel = bool(load_cfg().get("parallel3", True))
+    ram = available_ram_mib()
+    model_budgets, model_peaks = model_memory_profile(adapter)
+    methods = {}
+    for mode, keys in (MODES | {"manual": ()}).items():
+        cpu_only = mode in (ASSISTED_MODE, "manual")
+        budgets = [] if cpu_only else [model_budgets[key] for key in keys]
+        needed = max(budgets, default=0)
+        if cpu_only:
+            status, detail = "cpu", "CPU"
+        elif len(keys) > 1 and not parallel:
+            status, detail = "cpu", "融合已设为 CPU"
+        elif not directml:
+            status, detail = "unknown", "DirectML 不可用，走 CPU"
+        elif adapter is None:
+            status, detail = "unknown", "无法读取显存余量，走 CPU"
+        else:
+            plan = plan_inference(keys, [adapter], ram=ram)
+            if len(plan.gpu_models) == len(keys):
+                status = "ready"
+                detail = "GPU 全程 · 模型分批轮换" if plan.rotate_gpu else "GPU 可用"
+            else:
+                detail = "GPU + CPU" if plan.gpu_models else "走 CPU"
+                if gpu["usable_mib"] < needed:
+                    status, detail = "low", f"显存不足 · {detail}"
+                elif adapter.shared_mib is None:
+                    status, detail = "unknown", "无法读取共享显存，走 CPU"
+                elif adapter.shared_mib >= SHARED_GPU_LIMIT_MIB:
+                    status, detail = "low", "共享显存占用过高，走 CPU"
+                else:
+                    status, detail = "cpu", f"系统内存限制 · {detail}"
+        methods[mode] = {"required_mib": needed, "resident_mib": sum(budgets), "peak_mib": model_peaks.get(mode),
+                         "status": status, "detail": detail}
+
+    response = jsonify({"gpu": gpu, "methods": methods})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/review-view", methods=["GET", "POST"])
+def review_view():
+    with INPUT_LOCK:
+        cfg = load_cfg()
+        if request.method == "POST":
+            mode = (request.json or {}).get("view")
+            if mode not in ("desk", "grid"):
+                return jsonify(error="请选择三栏工作台或整批缩略图"), 400
+            cfg["review_view"] = mode
+            save_cfg(cfg)
+        return jsonify(view="grid" if cfg.get("review_view") == "grid" else "desk")
+
+
+@app.get("/api/parallel")
+def api_parallel_get():
+    return jsonify({"parallel3": bool(load_cfg().get("parallel3", True))})
+
+
+@app.post("/api/parallel")
+def api_parallel_set():
+    with INPUT_LOCK:
+        cfg = load_cfg()
+        cfg["parallel3"] = bool((request.json or {}).get("parallel3", False))
+        save_cfg(cfg)
+    return jsonify({"ok": True, "parallel3": cfg["parallel3"]})
+
+
+@app.post("/api/log/export")
+def api_log_export():
+    """把日志打包到下载目录，方便发给我看。"""
+    import zipfile
+    files = [ROOT / "out" / "gui.log", ROOT / "out" / "gui_run.log"]
+    files = [f for f in files if f.exists()]
+    if not files:
+        return jsonify({"error": "还没有日志文件"}), 404
+    dst = Path.home() / "Downloads" / time.strftime("cutout-log_%Y%m%d_%H%M.zip")
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in files:
+            z.write(f, f.name)
+        cfg = ROOT / "out" / "gui_config.json"
+        if cfg.exists():
+            z.write(cfg, "gui_config.json")
+    return jsonify({"ok": True, "path": str(dst),
+                    "size": dst.stat().st_size})
+
+
+@app.get("/api/layout")
+def api_layout_get():
+    cfg = load_cfg()
+    return jsonify({"museum": bool(cfg.get("museum_default", False))})
+
+
+@app.post("/api/layout")
+def api_layout_set():
+    with INPUT_LOCK:
+        cfg = load_cfg()
+        cfg["museum_default"] = bool((request.json or {}).get("museum", False))
+        save_cfg(cfg)
+    return jsonify({"ok": True, "museum": cfg["museum_default"]})
+
+
+@app.get("/api/settings")
+def api_settings_get():
+    try:
+        return jsonify(json.loads(NCFG.read_text(encoding="utf-8")))
+    except Exception:
+        return jsonify({})
+
+
+@app.post("/api/settings")
+def api_settings_set():
+    d = request.json or {}
+    try:
+        cur = json.loads(NCFG.read_text(encoding="utf-8"))
+    except Exception:
+        cur = {}
+    if d.get("watch_folder") and not isinstance(d["watch_folder"],str):
+        return jsonify(error="目录格式无效"),400
+    if d.get("watch_folder"):
+        watch_path=Path(d["watch_folder"])
+        if not watch_path.is_absolute() or not watch_path.is_dir():
+            return jsonify(error="请选择有效的本地图片目录"),400
+    cur.update({k: v for k, v in d.items() if v is not None})
+    NCFG.parent.mkdir(parents=True, exist_ok=True)
+    NCFG.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    return jsonify({"ok": True, "config": cur})
+
+
+@app.post("/api/notify/preview")
+def api_notify_preview():
+    """让悬浮提示窗弹一次，方便现场调位置/看效果。"""
+    try:
+        from urllib.request import urlopen
+        urlopen("http://127.0.0.1:7861/preview", timeout=1.0).read()
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"error": f"提示窗没启动：{e}"}), 500
+
+
+@app.post("/api/inbox/open")
+def api_inbox_open():
+    try:
+        INBOX.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(INBOX))       # 打开资源管理器，方便清理截图
+        return jsonify({"ok": True, "path": str(INBOX)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/calib/base")
+def api_calib_base():
+    """返回该版式的示例底图（用户上传的优先，没有就用文件夹第一张兜底）。"""
+    tpl = request.args.get("tpl", "v2")
+    fallback = False
+    src = CALIB / f"{tpl}.png"
+    if not src.exists():
+        if not IMAGES:
+            return jsonify({"error": "请先上传该版式的示例截图"}), 400
+        src = Path(IMAGES[0]["file"])
+        fallback = True
+    else:
+        fallback = False
+    im = Image.open(src).convert("RGB")
+    w, h = im.size
+    s = min(1.0, 1400 / w)
+    disp = im.resize((int(w * s), int(h * s)), Image.LANCZOS)
+    buf = io.BytesIO()
+    disp.save(buf, format="PNG")
+    tpl_file = ROOT / "templates" / f"{CALIB_TPL.get(tpl, 'ui02')}.json"
+    boxes = {}
+    if tpl_file.exists():
+        d = json.loads(tpl_file.read_text(encoding="utf-8"))
+        boxes = {"icon_box": d.get("icon_box"), "desc_box": d.get("desc_box"),
+                 "ref_size": d.get("ref_size")}
+    return jsonify({"img": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
+                    "w": w, "h": h, "fallback": fallback, **boxes})
+
+
+@app.post("/api/pickfolder")
+def api_pickfolder():
+    """弹出系统原生文件夹选择框。"""
+    ps = ("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+          "Add-Type -AssemblyName System.Windows.Forms; "
+          "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+          "$d.Description = '选择截图文件夹'; $d.ShowNewFolderButton = $false; "
+          "if ($d.ShowDialog() -eq 'OK') { [Console]::WriteLine($d.SelectedPath) }")
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-Command", ps],
+                           capture_output=True, encoding="utf-8", check=True, timeout=300,
+                           creationflags=BACKGROUND_CREATION_FLAGS)
+        return jsonify({"path": r.stdout.rstrip("\r\n")})
+    except (OSError, UnicodeError, subprocess.SubprocessError) as e:
+        return jsonify({"error": f"打开对话框失败：{e}"}), 500
+
+
+LOGFILE = ROOT / "out" / "gui.log"
+
+
+def log(msg: str) -> None:
+    try:
+        LOGFILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOGFILE, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
+    except Exception:
+        pass
+
+
+@app.get("/api/devlog")
+def api_devlog():
+    n = int(request.args.get("lines", 120))
+    if not LOGFILE.exists():
+        return jsonify({"lines": []})
+    txt = LOGFILE.read_text(encoding="utf-8", errors="ignore").splitlines()
+    return jsonify({"lines": txt[-n:]})
+
+
+@app.post("/api/folder")
+def api_folder():
+    d = request.json or {}
+    raw = (d.get("path") or "").strip().strip('"')
+    p = Path(raw)
+    if not raw or not p.exists() or not p.is_dir():
+        log(f"folder 失败：{raw}")
+        return jsonify({"error": f"目录不存在：{raw}"}), 400
+    return jsonify({**import_inputs([p], replace=True), "folder": str(p)})
+
+
+def valid_input_paths(paths):
+    return isinstance(paths, list) and all(isinstance(path, str) and Path(path).is_absolute() for path in paths)
+
+
+@app.post("/api/inputs")
+def api_inputs():
+    d = request.json or {}
+    paths = d.get("paths")
+    if not valid_input_paths(paths):
+        return jsonify({"error": "请输入有效的图片或文件夹路径"}), 400
+    return jsonify(import_inputs(paths, replace=bool(d.get("replace"))))
+
+
+@app.post("/api/inputs/rescan")
+def api_inputs_rescan():
+    return jsonify(rescan_inputs())
+
+
+@app.delete("/api/inputs/<path:image_id>")
+def api_input_remove(image_id):
+    with INPUT_LOCK:
+        item = BY_ID.get(image_id)
+        if not item:
+            return jsonify({"error": "图片已不在待处理列表"}), 404
+        cfg = load_cfg()
+        excluded = set(cfg.get("input_excluded", [])) | {os.path.normcase(item["file"])}
+        commit_inputs([it for it in IMAGES if it["id"] != image_id], cfg.get("input_folders", []), sorted(excluded))
+        return jsonify({"total": len(IMAGES)})
+
+
+@app.post("/api/upload")
+def api_upload():
+    try:
+        paths = json.loads(request.form.get("paths", "[]"))
+    except ValueError:
+        paths = None
+    if not valid_input_paths(paths):
+        return jsonify({"error": "导入路径无效"}), 400
+    uploads, errors, retained = [], [], set()
+    try:
+        for f in request.files.getlist("files"):
+            if not f.filename:
+                continue
+            name = safe_name(Path(f.filename).name)
+            if Path(name).suffix.lower() not in IMG_EXT:
+                errors.append(f"{name}：不支持此文件格式")
+                continue
+            parent = UPLOADS / uuid4().hex
+            try:
+                parent.mkdir(parents=True)
+                dst = parent / name
+                uploads.append(dst)
+                f.save(dst)
+                paths.append(str(dst))
+            except (OSError, ValueError) as exc:
+                errors.append(f"{name}：保存失败（{exc}）")
+        with INPUT_LOCK:
+            reply = import_inputs(paths, replace=request.form.get("replace") == "1", errors=errors)
+            retained = {it["file"] for it in IMAGES}
+    finally:
+        for path in uploads:
+            if str(path.resolve()) not in retained:
+                try:
+                    path.unlink(missing_ok=True)
+                    path.parent.rmdir()
+                except OSError as exc:
+                    log(f"清理导入失败的图片：{exc}")
+    return jsonify(reply)
+
+
+@app.post("/api/run")
+@exclusive_inference
+def api_run():
+    d = request.json or {}
+    it = BY_ID.get(d.get("image"))
+    if not it:
+        return jsonify({"error": "未知图片"}), 400
+    box = d.get("box")
+    try:
+        size = parse_output_size(d, "out_size")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        icon, alpha, m = compute(it, [int(round(v)) for v in box] if box else None,
+                                 d.get("mode", DEFAULT_FUSION_MODE), d.get("fill_holes"),
+                                 float(d.get("feather", 0.8)), size)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    return jsonify({"icon": b64_png(icon),
+                    "alpha": b64_png(Image.fromarray((alpha * 255).round().astype(np.uint8), "L")),
+                    "metrics": m})
+
+
+@app.post("/api/ocr")
+def api_ocr():
+    """识别当前截图的文案（详情面板或首次获得弹窗都能处理）。"""
+    d = request.json or {}
+    it = BY_ID.get(d.get("image"))
+    if not it:
+        return jsonify({"error": "未知图片"}), 400
+    try:
+        import pipeline as PL
+        with Image.open(it["file"]) as img:
+            return jsonify(PL.recognize(img, TPL_KEYS[it["tpl"]]))
+    except Exception as e:
+        return jsonify({"error": f"识别失败：{e}"}), 500
+
+
+@app.post("/api/batch")
+@exclusive_inference
+def api_batch():
+    d = request.json or {}
+    ids = d.get("ids") or [x["id"] for x in IMAGES]
+    mode = d.get("mode", DEFAULT_FUSION_MODE)
+    fill_holes = d.get("fill_holes")
+    feather = float(d.get("feather", 0.8))
+    try:
+        out_size = parse_output_size(d, "out_size")
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    skip_existing = bool(d.get("skip_existing", True))
+
+    SAVED.mkdir(parents=True, exist_ok=True)
+    ok, fail, skip = 0, [], 0
+    with CutoutWorker(resident_gpu=bool(load_cfg().get("parallel3", True)),
+                      low_priority=mode == ASSISTED_MODE) as worker:
+        for iid in ids:
+            it = BY_ID.get(iid)
+            if not it:
+                continue
+            target = SAVED / f"{safe_name(it['name'])}.png"
+            if skip_existing and target.exists():
+                skip += 1
+                continue
+            try:
+                icon, _, _ = compute(it, None, mode, fill_holes, feather, out_size, worker=worker)
+                icon.save(target)
+                ok += 1
+            except Exception as e:
+                fail.append(f"{it['name']}: {e}")
+    return jsonify({"ok": ok, "skip": skip, "fail": fail[:5], "saved_to": str(SAVED)})
+
+
+@app.post("/api/save")
+def api_save():
+    d = request.json or {}
+    name = safe_name(d.get("name"))
+    data = d.get("png", "")
+    if "," not in data:
+        return jsonify({"error": "无图像数据"}), 400
+    try:
+        png = base64.b64decode(data.split(",", 1)[1], validate=True)
+        with Image.open(io.BytesIO(png)) as image:
+            if image.format != "PNG" or image.width != image.height or image.width not in OUTPUT_SIZES:
+                return jsonify({"error": "请使用 256×256、512×512 或 1024×1024 的 PNG 成品"}), 400
+            image.verify()
+    except (OSError, ValueError):
+        return jsonify({"error": "PNG 图像数据无效"}), 400
+    (SAVED / f"{name}.png").write_bytes(png)
+    return jsonify({"saved": str(SAVED / f'{name}.png')})
+
+
+if __name__ == "__main__":
+    from waitress import serve
+    print("界面地址 http://127.0.0.1:7860  （关闭此窗口即停止）", flush=True)
+    threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:7860")).start()
+    serve(app, host="127.0.0.1", port=7860, threads=8, channel_timeout=900)

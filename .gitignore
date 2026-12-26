@@ -1,0 +1,45 @@
+# Publish source and documentation only. Local folders may contain game data.
+/*
+!/.gitignore
+!/.gitattributes
+!/.github/
+!/README.md
+!/LICENSE
+!/CONTRIBUTING.md
+!/SECURITY.md
+!/使用手册.md
+!/更新说明.md
+!/打包规范.md
+!/先看我.txt
+!/docs/
+!/*.py
+!/*.bat
+!/maintenance.ps1
+!/requirements.txt
+!/src/
+!/gui/
+!/packaging/
+!/templates/
+!/tests/
+!/tools/
+
+# The allowlist above also excludes runtime, models, deployment ZIPs, audit,
+# local screenshots, names.json, machine-specific settings and out/.
+**/__pycache__/
+**/.venv/
+**/node_modules/
+*.py[cod]
+*.pyd
+*.onnx
+*.dll
+*.exe
+*.log
+*.db
+*.zip
+*.part
+*.bak
+.env*
+*.pem
+*.key
+**/.DS_Store
+**/Thumbs.db

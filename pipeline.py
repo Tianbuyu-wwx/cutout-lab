@@ -1,0 +1,513 @@
+"""全流程（v2）：分类 → 分别处理 → 按时间+名称匹配。
+
+    python pipeline.py <截图目录>
+
+产物：
+    out/wiki_data/<源文件名>.json / <名称>.png
+    out/wiki_data/_raw.json          供 finalize 生成汇总与核对报告
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from itertools import islice
+from pathlib import Path
+from hashlib import sha256
+
+import cv2
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "src"))
+
+from classify import LABELS, classify  # noqa: E402
+import dataset as dataset_mod  # noqa: E402
+from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEMPLATES, Models,
+                    cutout_image, cutout_images, scale_box)
+from ocr_desc import get_ocr, limit_ocr_cpu, parse as parse_desc, parse_category
+import ocr_museum
+
+TPL = TEMPLATES
+MUSEUM = LABELS["D"]
+OUT = ROOT / "out" / "wiki_data"
+IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
+
+def parse_time(name: str):
+    m = re.search(r"(\d{4})_(\d{1,2})_(\d{1,2})[\s_]+(\d{1,2})_(\d{2})_(\d{2})", name)
+    if not m:
+        m = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", name)
+    if not m:
+        m = re.search(r"(?<!\d)(\d{4})-(\d{2})-(\d{2})[\s_]+(\d{2})(\d{2})(\d{2})(?!\d)", name)
+    if not m:
+        return None
+    try:
+        return datetime(*map(int, m.groups()))
+    except ValueError:
+        return None
+
+
+def parse_capture(img: Image.Image) -> dict:
+    w, h = img.size
+    tpl0 = TPL["A"]
+    rs = tpl0.get("ref_size", [1920, 1080])
+    cb = tpl0.get("crop_box") or [192, 778, 1766, 1037]
+    cb = (int(cb[0] * w / rs[0]), int(cb[1] * h / rs[1]),
+          int(cb[2] * w / rs[0]), int(cb[3] * h / rs[1]))
+    crop = img.crop(cb)
+    res, _ = get_ocr()(np.asarray(crop.convert("RGB")))
+    rows = []
+    for box, txt, score in (res or []):
+        ys = [p[1] for p in box]
+        xs = [p[0] for p in box]
+        t = txt.strip()
+        if not t or "测试版本" in t or "最终品质" in t:
+            continue
+        t = re.sub(r"^[A-Za-z][A-Za-z0-9\.\-_]{2,}\s*", "", t)   # 去掉 LoomixCo 水印前缀
+        if not t:
+            continue
+        rows.append({"text": t, "left": float(min(xs)), "right": float(max(xs)),
+                     "top": float(min(ys)), "bottom": float(max(ys)),
+                     "h": float(max(ys) - min(ys)), "score": float(score)})
+    rows.sort(key=lambda r: r["top"])
+    caption = "".join(r["text"] for r in rows)
+    scores = [r["score"] for r in rows]
+    m = re.search(r"所以叫(.+?)[。，,.！!]", caption)
+    return {"caption": caption, "name": (m.group(1).strip() if m else ""),
+            "ocr_conf": round(float(np.mean(scores)) if scores else 0.0, 3),
+            "crop_box": list(cb),
+            "lines": [{"text": r["text"], "left": round(r["left"]), "right": round(r["right"]),
+                       "top": round(r["top"]), "h": round(r["h"]), "score": round(r["score"], 3)}
+                      for r in rows]}
+
+
+def resolve_layout(img, layout="auto"):
+    key, conf, features, _ = classify(img)
+    return ("D", 1.0, features) if layout == "museum" else (key, conf, features)
+
+
+def read_detail(img, key):
+    tpl = TPL[key]
+    box = scale_box(img, tpl["desc_box"], tpl["ref_size"])
+    desc = parse_desc(img, box)
+    x0, _, x1, y1 = tpl["icon_box"]
+    cat = parse_category(img, scale_box(img, (x0 - 10, y1 + 20, x1 + 10, y1 + 300), tpl["ref_size"]))
+    return desc, cat, box
+
+
+def recognize(img, key):
+    if key == "A":
+        r = parse_capture(img)
+        return {"type": "capture", "名称": r["name"], "描述": "", "获得途径": [], "原文": r["caption"]}
+    if key == "D":
+        return {"type": "museum", **ocr_museum.parse(img)}
+    if key == "S":
+        return {"type": "standalone", "名称": "", "描述": "", "获得途径": []}
+    r, _, _ = read_detail(img, key)
+    return {"type": "detail", "名称": r.get("name", ""), "副标题": r.get("subtitle", ""),
+            "描述": r.get("desc", ""), "效果": r.get("effect", ""), "获得途径": r.get("sources", [])}
+
+
+def _join_overlap(a: str, b: str, min_k: int = 8) -> str:
+    """拼接两段文字，去掉接缝处重复的部分。"""
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a:
+        return b
+    if not b:
+        return a
+    for k in range(min(len(a), len(b), 40), min_k - 1, -1):
+        if a[-k:] == b[:k]:
+            return a + b[k:]
+    return a + b
+
+
+def merge_museum_pages(details: list) -> int:
+    """同一个生物可能截了好几张（科普长文跨页、基础信息+科普各一张），合成一条。"""
+    from journal import join_pages
+    return join_pages(details, _join_overlap)
+
+
+def load_image(path, layout):
+    started = time.perf_counter()
+    key = "S"
+    try:
+        with Image.open(path) as original:
+            image = original.copy()
+        key, conf, features = resolve_layout(image, layout)
+        return key, started, (image, conf, features), None
+    except Exception as exc:
+        return key, started, None, str(exc)
+
+
+def recognize_image(path, item):
+    key, started, prepared, error = item
+    if error is not None:
+        return item
+    image, conf, features = prepared
+    try:
+        if key == "A":
+            fields = parse_capture(image)
+        elif key == "D":
+            fields = ocr_museum.parse(image)
+        elif key == "S":
+            fields = ({"name": path.stem}, {}, None)
+        else:
+            fields = read_detail(image, key)
+        return key, started, (image, conf, features, fields), None
+    except Exception as exc:
+        return key, started, None, str(exc)
+
+
+def prepare_image(path, layout):
+    return recognize_image(path, load_image(path, layout))
+
+
+def prepared_images(files, layout, prefetch, can_prefetch, prepare=prepare_image):
+    if not prefetch:
+        for path in files:
+            yield path, prepare(path, layout)
+        return
+    remaining = iter(files)
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        path = next(remaining, None)
+        pending = None
+        while path is not None:
+            item = pending.result() if pending else prepare(path, layout)
+            next_path = next(remaining, None)
+            pending = (reader.submit(prepare, next_path, layout)
+                       if next_path is not None and can_prefetch() else None)
+            yield path, item
+            path = next_path
+
+
+def staged_cutouts(images, engine, mode, size):
+    while group := list(islice(images, engine.rotation_batch_size(MODES[mode]))):
+        if len(group) == 1:
+            path, prepared = group[0]
+            yield path, recognize_image(path, prepared), None
+            continue
+        jobs = {i: (prepared[2][0], prepared[0]) for i, (_, prepared) in enumerate(group)
+                if prepared[2] is not None and prepared[0] != "A"}
+        if jobs:
+            print(f"  · 正在对本组 {len(jobs)} 张轮换推理…", flush=True)
+        finished = dict(zip(jobs, cutout_images(list(jobs.values()), engine, mode=mode, size=size))) if jobs else {}
+        for i, (path, prepared) in enumerate(group):
+            yield path, recognize_image(path, prepared), finished.pop(i, None)
+
+
+def main():
+    global OUT
+    ap = argparse.ArgumentParser()
+    ap.add_argument("folder", nargs="?")
+    ap.add_argument("--input-list", type=Path, help="UTF-8 JSON 图片绝对路径清单")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--mode", default="auto", choices=["auto", "manual"],
+                    help="manual=只分类和 OCR，抠图交给用户现场点选")
+    ap.add_argument("--layout", default="auto", choices=["auto", "museum"],
+                    help="museum=输入全是万象馆图鉴，不做版式判断")
+    ap.add_argument("--model", choices=MODES, default="single_ben2")
+    ap.add_argument("--size", type=int, choices=OUTPUT_SIZES, default=DEFAULT_OUTPUT_SIZE)
+    ap.add_argument("--cpu", action="store_true", help="使用 CPU 推理")
+    ap.add_argument("--resident-gpu", action=argparse.BooleanOptionalAction, default=True,
+                    help="根据显存与内存为融合分配 GPU 和 CPU")
+    ap.add_argument("--output", type=Path, default=OUT)
+    ap.add_argument("--resume", action="store_true", help="恢复同一未完成批次")
+    args = ap.parse_args()
+
+    if bool(args.folder) == bool(args.input_list):
+        ap.error("请选择一个截图目录或一份图片清单")
+    if args.input_list:
+        try:
+            paths = json.loads(args.input_list.read_text(encoding="utf-8"))
+            if not isinstance(paths, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
+                raise ValueError("清单必须包含图片绝对路径")
+            files = list(dict.fromkeys(Path(path) for path in paths))
+            if any(p.suffix.lower() not in IMG_EXT for p in files):
+                raise ValueError("清单中有不支持的图片格式")
+        except (OSError, ValueError) as exc:
+            ap.error(f"无法读取图片清单：{exc}")
+        source = "待处理列表"
+    else:
+        folder = Path(args.folder)
+        if not folder.is_dir():
+            ap.error("截图目录不存在")
+        files = [p for p in sorted(folder.rglob("*"))
+                 if p.is_file() and p.suffix.lower() in IMG_EXT and "快速测试" not in str(p)]
+        source = str(folder)
+    if args.limit:
+        files = files[:args.limit]
+    if not files:
+        ap.error("没有可处理的图片")
+    OUT = args.output.resolve()
+    dataset_mod.DATA = OUT
+    dataset_mod.HIST = OUT / "_history"
+    OUT.mkdir(parents=True, exist_ok=True)
+    details, captures = [], []
+    # Keep icons from the last committed batch intact if this run is stopped.
+    from journal import Journal
+    import os
+    # 同一批次的图片顺序可以改变。模型、模板或识别逻辑变更后应重新计算。
+    signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
+    for dep in [Path(__file__), ROOT/"ocr_museum.py", ROOT/"ocr_desc.py", ROOT/"src"/"cutout.py",
+                ROOT/"src"/"matting.py", *sorted((ROOT/"templates").glob("*.json"))]:
+        if dep.is_file():
+            signature.update(dep.read_bytes())
+    from cutout import MODELS
+    relevant_models = set(MODES[args.model])
+    if args.model=="single_u2":
+        relevant_models.add("ben2")
+    for key in sorted(relevant_models):
+        model_path = ROOT/"models"/MODELS[key][0]
+        if model_path.exists():
+            stat = model_path.stat()
+            signature.update(str((stat.st_size,stat.st_mtime_ns)).encode())
+    batch = signature.hexdigest()
+    progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, 1])
+    pending, ready, keys_by_path = [], {}, {}
+    for f in files:
+        try:
+            keys_by_path[f] = progress.key(f)
+        except OSError:
+            pass
+        entry = progress.get(f) if args.resume and f in keys_by_path else None
+        if entry:
+            ready[f] = entry
+        else:
+            pending.append(f)
+    if ready:
+        print(f"断点恢复 {len(ready)} 张，剩余 {len(pending)} 张", flush=True)
+    limit_ocr_cpu(min(2, max(1, (os.cpu_count() or 2)//2)))
+    cv2.setNumThreads(1 if args.model == ASSISTED_MODE else 2)
+    used_icons = {(record.get("图标") or "").casefold() for record in dataset_mod.load()["details"]}
+    used_icons.update(p.name.casefold() for p in OUT.glob("*.png"))
+    assisted = args.mode == "auto" and args.model == ASSISTED_MODE
+    if assisted:
+        cv2.setNumThreads(1)
+        limit_ocr_cpu(2)
+    from hardware import available_ram_mib
+    limited = (available_ram_mib() or 0) < 4096
+    engine = Models(cpu=args.cpu or assisted, resident_gpu=args.resident_gpu, threads=2 if assisted or limited else 4)
+    backup_name = dataset_mod.backup()
+    plan = engine.plan(MODES[args.model]) if args.mode == "auto" else None
+    prefetch = plan.prefetch if plan else 0
+    warned_gpu = False
+
+    def make_icon(img, key, name, path, prepared_icon):
+        nonlocal warned_gpu
+        if args.mode == "manual":
+            return None, {}
+        if isinstance(prepared_icon, Exception):
+            raise prepared_icon
+        if prepared_icon is None:
+            prepared_icon = cutout_image(img, key, engine.predict, mode=args.model, size=args.size)
+        icon, _, metrics = prepared_icon
+        # 高对比主体大面积缺失才重算，显卡探测失败和低内存时保留疑点。
+        if (args.model == "single_u2" and key == "D" and metrics.get("contrast_coverage",1) < .78
+                and (available_ram_mib() or 0) >= 4096):
+            try:
+                candidate, _, retry = cutout_image(img, key, engine.predict, mode="single_ben2", size=args.size)
+                if retry.get("contrast_coverage",0) > max(.90,metrics["contrast_coverage"]+.20):
+                    retry["retry_from"] = {"method":args.model, "coverage":metrics["contrast_coverage"]}
+                    icon,metrics = candidate,retry
+            except (RuntimeError,MemoryError,ValueError) as problem:
+                metrics["retry_error"] = str(problem)
+        if engine.gpu_error and not warned_gpu:
+            print(f"  · {engine.gpu_error}。", flush=True)
+            warned_gpu = True
+        safe = re.sub(r'[\\/:*?"<>|]', "_", (name or path.stem).strip()) or path.stem
+        target = OUT / f"{safe}.png"
+        suffix = 2
+        while target.name.casefold() in used_icons:
+            target = OUT / f"{safe}_{suffix}.png"
+            suffix += 1
+        used_icons.add(target.name.casefold())
+        dataset_mod.write_icon(icon, target)
+        return target, metrics
+
+    t0 = time.perf_counter()
+    print(f"共 {len(files)} 张待处理；首次调用会加载分类/OCR/抠图模型（约 20～40 秒）", flush=True)
+    if assisted:
+        print("  · 低负载半自动：U²-NetP 粗分割与 GrabCut 均使用 CPU，逐张处理。", flush=True)
+    if plan:
+        if plan.adapter:
+            print(f"  · {plan.adapter.name} 整卡空闲 {plan.adapter.device_free_mib} MiB，"
+                  f"进程预算余量 {plan.adapter.process_free_mib} MiB，"
+                  f"调度余量 {plan.adapter.free_mib} MiB，"
+                  f"计划 GPU 模型：{', '.join(plan.gpu_models)}。"
+                  f"{' CPU 与 GPU 可重叠执行。' if plan.overlap_cpu else ''}", flush=True)
+        else:
+            print(f"  · {plan.reason}，使用 CPU 串行。", flush=True)
+        if plan.rotate_gpu:
+            print(f"  · 模型分批轮换，每组最多 {engine.rotation_batch_size(MODES[args.model])} 张。", flush=True)
+        print(f"  · 每次推理 1 张，后台预取 {prefetch} 张。", flush=True)
+    if plan and plan.rotate_gpu:
+        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch, prepare=load_image)
+        staged_images = staged_cutouts(images, engine, args.model, args.size)
+    else:
+        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch)
+        staged_images = ((path, prepared, None) for path, prepared in images)
+    def with_history():
+        for path in files:
+            if path in ready:
+                saved = ready.pop(path)
+                (captures if saved["kind"] == "capture" else details).append(saved["row"])
+                yield None
+            else:
+                yield next(staged_images)
+    for i, item in enumerate(with_history(), 1):
+        if item is None:
+            print(f"[{i}/{len(files)}] 断点恢复", flush=True)
+            continue
+        p, (cls_key, t_item, staged, error), prepared_icon = item
+        checkpoint = None
+        rid = sha256(str(p.resolve()).casefold().encode("utf-8")).hexdigest()[:24]
+        if i == 1:
+            print("  · 正在加载模型…", flush=True)
+        try:
+            if error is not None:
+                raise RuntimeError(error)
+            checkpoint = keys_by_path.get(p)
+            img, conf, feat, fields = staged
+            ts = parse_time(p.name)
+            if cls_key == "A":
+                r = fields
+                captures.append({"_ts": ts.isoformat() if ts else None, "_file": p.name, "_path": str(p.resolve()),
+                                 **r, "cls_conf": conf, "feat": [round(x, 2) for x in feat]})
+                tag = f"弹窗·{r['name'] or '无名称'}"
+                print(f"[{i}/{len(files)}] {int((time.perf_counter()-t_item)*1000)}ms | "
+                      f"{p.name} | {tag}", flush=True)
+                continue
+
+            if cls_key == "D":
+                md = fields
+                icon, metrics = make_icon(img, cls_key, md.get("名称"), p, prepared_icon)
+                details.append({
+                    "id": rid, "名称": md.get("名称", ""), "版式": MUSEUM,
+                    "编号": md.get("编号", ""), "尺寸": md.get("尺寸", ""),
+                    "积分": md.get("积分", ""), "日期": md.get("日期", ""),
+                    "标签页": md.get("标签页", ""),
+                    "地区": md.get("地区", ""), "出没地": md.get("出没地", ""),
+                    "活跃季节": md.get("活跃季节", ""), "出没时间": md.get("出没时间", ""),
+                    "活跃天气": md.get("活跃天气", ""),
+                    "简介": md.get("简介", ""),
+                    "万象馆分区": md.get("万象馆分区", ""), "类别": md.get("类别", ""),
+                    "学名": md.get("学名", ""), "科普": md.get("科普", ""),
+                    "描述": md.get("简介") or md.get("科普", ""),
+                    "图标": icon.name if icon else "", "源文件": p.name,
+                    "源文件路径": str(p.resolve()),
+                    "cls_conf": 1.0, "名称来源": md.get("名称来源", "OCR"),
+                    "_raw": md.get("_lines", []), "desc_box": [0, 0],
+                    "_ts": ts.isoformat() if ts else None,
+                    "cutout": metrics, "首次获得文案": "", "匹配方式": "",
+                })
+                _tot = int((time.perf_counter() - t_item) * 1000)
+                print(f"[{i}/{len(files)}] {_tot}ms | {p.name} | "
+                      f"{MUSEUM}·{md.get('名称') or '空'}（{md.get('标签页')}）", flush=True)
+                print(f"      · 抠图 {metrics.get('model_ms', {})}　执行设备 {metrics.get('providers', {})}　"
+                      f"编号 {md.get('编号') or '—'}", flush=True)
+                continue
+
+            desc, cat, desc_box = fields
+            icon, metrics = make_icon(img, cls_key, desc.get("name"), p, prepared_icon)
+            dcol = metrics.get("disc_hex")
+            rec = {"id": rid, "名称": desc.get("name", ""), "副标题": desc.get("subtitle", ""),
+                   "描述": desc.get("desc", ""), "效果": desc.get("effect", ""),
+                   "获得途径": desc.get("sources", []), "圆盘色": dcol or "",
+                   "图标": icon.name if icon else "", "源文件": p.name, "源文件路径": str(p.resolve()),
+                   "版式": LABELS[cls_key], "cutout": metrics,
+                   "大类": cat.get("大类", ""), "小类": cat.get("小类", ""),
+                   "持有": cat.get("持有", ""),
+                   "标签前缀": desc.get("tag_prefix", ""),
+                   "标签": desc.get("tags", []),
+                   "cls_conf": conf, "首次获得文案": "", "匹配方式": "",
+                   "name_suspect": desc.get("name_suspect", False),
+                   "name_ratio": desc.get("name_ratio", 1.0),
+                   "desc_box": desc_box,
+                   "_raw": desc.get("raw", []),
+                   "_ts": ts.isoformat() if ts else None}
+            details.append(rec)
+            _tot = int((time.perf_counter()-t_item)*1000)
+            print(f"[{i}/{len(files)}] {_tot}ms | {p.name} | "
+                  f"{LABELS[cls_key]}·{rec['名称'] or '空'}", flush=True)
+            print(f"      · 分类 {conf:.2f}　抠图 {metrics.get('model_ms', {})}　"
+                  f"执行设备 {metrics.get('providers', {})}　OCR {len(desc.get('raw') or [])} 行　圆盘色 {dcol or '—'}", flush=True)
+        except Exception as e:
+            print(f"[{i}/{len(files)}] 0ms | {p.name} | 失败：{e}", flush=True)
+            details.append({"id": rid, "名称": p.stem, "版式": LABELS.get(cls_key, LABELS["S"]),
+                            "图标": "", "源文件": p.name, "源文件路径": str(p.resolve()),
+                            "首次获得文案": "", "匹配方式": "", "_ts": None, "处理错误": str(e)})
+
+        finally:
+            if checkpoint is not None:
+                try:
+                    if captures and captures[-1].get("_path") == str(p.resolve()):
+                        progress.put(checkpoint, captures[-1], "capture")
+                    elif details and details[-1].get("id") == rid and not details[-1].get("处理错误"):
+                        progress.put(checkpoint, details[-1], "detail")
+                except OSError as exc:
+                    print(f"无法保存进度 {p.name}：{exc}", flush=True)
+
+    # 匹配：先用名称撞文案，命中多个按时间就近；否则用规则抽名；再否则用时间邻近
+    names = {r["名称"] for r in details if r["名称"]}
+
+    def dt(s):
+        return datetime.fromisoformat(s) if s else None
+
+    for cap in captures:
+        cap["match"], cap["match_by"] = "", ""
+        cands = [r for r in details if r["名称"] and r["名称"] in cap["caption"]]
+        if len(cands) > 1 and cap["_ts"]:
+            ct = dt(cap["_ts"])
+            cands.sort(key=lambda r: abs((dt(r["_ts"]) - ct).total_seconds()) if r["_ts"] else 1e12)
+        if cands:
+            cap["match"], cap["match_by"] = cands[0]["名称"], "名称撞文案"
+            continue
+        if cap["name"] and cap["name"] in names:
+            cap["match"], cap["match_by"] = cap["name"], "规则抽名"
+            continue
+        if cap["_ts"]:
+            ct = dt(cap["_ts"])
+            near = [r for r in details if r["_ts"] and abs((dt(r["_ts"]) - ct).total_seconds()) <= 600]
+            if len(near) == 1:
+                cap["match"], cap["match_by"] = near[0]["名称"], "时间邻近"
+
+    for cap in captures:
+        if not cap["match"]:
+            continue
+        for r in details:
+            if r["名称"] == cap["match"] and not r["首次获得文案"]:
+                r["首次获得文案"] = cap["caption"]
+                r["匹配方式"] = cap["match_by"]
+                break
+
+    museum = [r for r in details if r["版式"] == MUSEUM]
+    if museum:
+        n_before = len(museum)
+        merge_museum_pages(museum)
+        details = [r for r in details if r["版式"] != MUSEUM] + museum
+        print(f"\n万象馆合并：{n_before} → {len(museum)} 条", flush=True)
+    if not captures and all("处理错误" in row for row in details):
+        raise SystemExit("所有图片处理失败，已保留上一次成果。请查看上方错误。")
+    meta = dataset_mod.save(details, captures, source=source,
+                            backup_first=False, backup_name=backup_name)
+    for f, key in keys_by_path.items():
+        try:
+            key.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"未清理进度：{exc}", flush=True)
+    print(f"已写入（备份上一份：{meta.get('backup_of_previous') or '无'}）")
+
+    matched = sum(1 for c in captures if c["match"])
+    print(f"\n详情 {len(details)}，弹窗 {len(captures)}，匹配成功 {matched}，"
+          f"用时 {(time.perf_counter()-t0)/60:.1f} 分钟")
+
+
+if __name__ == "__main__":
+    main()

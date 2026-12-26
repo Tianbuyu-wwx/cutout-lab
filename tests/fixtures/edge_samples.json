@@ -1,0 +1,129 @@
+[
+  {
+    "id": "S01",
+    "name": "椰子螺",
+    "kind": "螺",
+    "file": "运行/__xlsx_unpack/xl/media/image84.png",
+    "layout": "D"
+  },
+  {
+    "id": "S02",
+    "name": "盘鲍",
+    "kind": "腹足类",
+    "file": "运行/__xlsx_unpack/xl/media/image147.png",
+    "layout": "D"
+  },
+  {
+    "id": "L01",
+    "name": "锦绣龙虾",
+    "kind": "龙虾",
+    "file": "运行/__xlsx_unpack/xl/media/image95.jpeg",
+    "layout": "D"
+  },
+  {
+    "id": "L02",
+    "name": "密刺盲龙虾",
+    "kind": "龙虾",
+    "file": "运行/__xlsx_unpack/xl/media/image86.png",
+    "layout": "D"
+  },
+  {
+    "id": "C01",
+    "name": "正直爱洁蟹",
+    "kind": "蟹",
+    "file": "运行/__xlsx_unpack/xl/media/image71.jpeg",
+    "layout": "D"
+  },
+  {
+    "id": "C02",
+    "name": "水晶蟹",
+    "kind": "蟹",
+    "file": "运行/__xlsx_unpack/xl/media/image233.jpeg",
+    "layout": "D"
+  },
+  {
+    "id": "M01",
+    "name": "蚕蛾",
+    "kind": "蛾",
+    "file": "运行/__xlsx_unpack/xl/media/image37.png",
+    "layout": "D"
+  },
+  {
+    "id": "M02",
+    "name": "银目天蚕蛾",
+    "kind": "蛾",
+    "file": "运行/__xlsx_unpack/xl/media/image59.jpeg",
+    "layout": "D"
+  },
+  {
+    "id": "M03",
+    "name": "蜂鸟鹰蛾",
+    "kind": "蛾",
+    "file": "运行/__xlsx_unpack/xl/media/image111.png",
+    "layout": "D"
+  },
+  {
+    "id": "B01",
+    "name": "虎斑蝶",
+    "kind": "蝶",
+    "file": "运行/__xlsx_unpack/xl/media/image44.png",
+    "layout": "D"
+  },
+  {
+    "id": "B02",
+    "name": "琉璃小灰蝶",
+    "kind": "蝶",
+    "file": "运行/__xlsx_unpack/xl/media/image48.png",
+    "layout": "D"
+  },
+  {
+    "id": "B03",
+    "name": "青带凤蝶",
+    "kind": "蝶",
+    "file": "运行/__xlsx_unpack/xl/media/image53.png",
+    "layout": "D"
+  },
+  {
+    "id": "H01",
+    "name": "海角蜜蜂",
+    "kind": "蜂",
+    "file": "运行/__xlsx_unpack/xl/media/image112.png",
+    "layout": "D"
+  },
+  {
+    "id": "H02",
+    "name": "熊蜂",
+    "kind": "蜂",
+    "file": "运行/__xlsx_unpack/xl/media/image24.png",
+    "layout": "D"
+  },
+  {
+    "id": "H03",
+    "name": "细黄胡蜂",
+    "kind": "蜂",
+    "file": "运行/__xlsx_unpack/xl/media/image66.jpeg",
+    "layout": "D"
+  },
+  {
+    "id": "R01",
+    "name": "浅色鱼（上轮对照）",
+    "kind": "鱼",
+    "file": "input/fish_raw/fish1_pastel.png",
+    "layout": "S"
+  },
+  {
+    "id": "R02",
+    "name": "橙蓝鞘甲虫（上轮对照）",
+    "kind": "甲虫",
+    "file": "工作流/昆虫/原始截图/20261101/1793519657816-3.png",
+    "layout": "S"
+  },
+  {
+    "id": "W01",
+    "name": "橙蓝鞘甲虫白底重抠",
+    "kind": "受控白底",
+    "file": "工作流/昆虫/成品/20261101/1793519657816-3__transparent.png",
+    "layout": "S",
+    "white_control": true
+  }
+]

@@ -1,0 +1,419 @@
+"""万象馆图鉴版式的 OCR：左上标题区 + 底部两个标签页。
+
+为什么不用整条 OCR：这两块都是"又宽又矮"的横条，整条喂进去会被降采样到认不出。
+所以按模板切成小框分别识别，坐标都是原图绝对坐标，校对页可以直接裁图对照。
+
+两个场景（靠"有没有 学名"判断，不看按钮亮度——按钮会同时亮）：
+  基础信息  地区/出没地/活跃季节/出没时间/活跃天气 + 一句注解
+  万象科普  学名 + 科普正文（长文可能跨两张截图，由 pipeline 负责拼接）
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from datetime import date
+from pathlib import Path
+from unicodedata import normalize
+
+import cv2
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from ocr_desc import get_ocr  # noqa: E402
+from cutout import scale_box  # noqa: E402
+
+TPL = json.loads((ROOT / "templates/ui03.json").read_text(encoding="utf-8"))
+
+INFO_FIELDS = ["地区", "出没地", "活跃季节", "出没时间", "活跃天气"]
+# 字库不含这些字。编号会重用，只有尺寸、版面底色、可识别字和标题字数也吻合才补字。
+RARE_HEADINGS = {
+    ("043", "8.00-16.00"): ("blue", ("红纹",), "红纹鳜"),
+    ("051", "20.00-40.00"): ("blue", ("", "银"), "银鲳"),
+    ("013", "1.50-2.50"): ("blue", ("青",), "青鳉"),
+    ("021", "1.50-2.50"): ("blue", ("黄金",), "黄金鳉"),
+    ("038", "8.00-16.00"): ("blue", ("彩石劈皱", "彩石皱","彩石"), "彩石鳑鲏"),
+    ("052", "75.00-150.00"): ("blue", ("花尾燕",), "花尾燕魟"),
+    ("061", "8.00-16.00"): ("blue", ("花",), "花鮨"),
+    ("067", "2.00-3.40"): ("green", ("螂",), "蜣螂"),
+    ("074", "3.00-5.00"): ("blue", ("鱼",), "鳀鱼"),
+    ("090", "100.00-190.00"): ("blue", ("鱼",), "鳇鱼"),
+    ("095", "16.00-32.00"): ("blue", ("虎河",), "虎河鲀"),
+    ("100", "1.50-2.50"): ("blue", ("彩虹",), "彩虹鱥"),
+    ("122", "60.00-95.00"): ("blue", ("赤",), "赤魟"),
+    ("053", "13.00-21.00"): ("teal", ("脊尾齿指虾",), "脊尾齿指虾蛄"),
+}
+
+
+def _ocr_raw(img: Image.Image):
+    res, _ = get_ocr()(np.asarray(img.convert("RGB")))
+    out = []
+    for box, txt, score in (res or []):
+        ys = [p[1] for p in box]
+        xs = [p[0] for p in box]
+        t = txt.strip()
+        if not t:
+            continue
+        out.append({"text": t, "top": float(min(ys)), "bottom": float(max(ys)),
+                    "left": float(min(xs)), "right": float(max(xs)),
+                    "height": float(max(ys) - min(ys))})
+    out.sort(key=lambda x: (x["top"], x["left"]))
+    return out
+
+
+def _read_box(img, box):
+    """读一个小框，返回绝对坐标的行。"""
+    x0, y0, x1, y1 = box
+    out = []
+    for ln in _ocr_raw(img.crop((x0, y0, x1, y1))):
+        out.append({"text": ln["text"],
+                    "left": ln["left"] + x0, "top": ln["top"] + y0,
+                    "right": ln["right"] + x0, "h": max(6.0, ln["height"])})
+    return out
+
+
+def _format_date(text):
+    for year, month, day in re.findall(r"(?<![\d./])\b(\d{4}|\d{2})[./-](\d{1,2})[./-](\d{1,2})(?![\d./])", text):
+        try:
+            return date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day)).strftime("%y.%m.%d")
+        except ValueError:
+            continue
+    return ""
+
+
+def _heading_retry(img, name, reference):
+    narrow = img.width / img.height < 1.49
+    x0, y0, x1, y1 = scale_box(img, (146, 110, 742, 185 if narrow else 182), TPL["ref_size"])
+    crop = np.asarray(img.crop((x0, y0, x1, y1)).convert("RGB"))
+    light = crop.min(axis=2) >= 150
+    columns = np.flatnonzero(light.sum(axis=0) >= max(3, round(light.shape[0] * 0.12)))
+    if not len(columns):
+        return name, None, "OCR"
+    # Ignore detached UI or subject pixels after the first title line.
+    gaps = np.flatnonzero(np.diff(columns) > light.shape[0] * 0.30)
+    left, right = int(columns[0]), int(columns[gaps[0]] if len(gaps) else columns[-1]) + 1
+    ys = np.flatnonzero(light[:, left:right].any(axis=1))
+    top, bottom = int(ys[0]), int(ys[-1]) + 1
+    if bottom - top < light.shape[0] * 0.45:
+        return name, None, "OCR"
+    aspect = (16 / 9) / (img.width / img.height) if narrow else 1
+    length = round((right - left) / (bottom - top) * aspect)
+    pad = max(2, round(light.shape[0] * (0.24 if narrow else 0.08)))
+    line = crop[:, max(0, left - pad):right + pad]
+    results, _ = get_ocr().text_recognizer([np.ascontiguousarray(line[:, :, ::-1])])
+    fragment = re.sub(r"[^\u3400-\u9fff]", "", normalize("NFKC", results[0][0])) if results else ""
+    chosen, source = name, "OCR"
+    if reference:
+        color, fragments, complete = reference
+        red, green, blue = np.median(crop[:, crop.shape[1] // 2:], axis=(0, 1))
+        theme = ("green" if green > blue + 20 else
+                 "blue" if blue > green + 23 else "teal" if green > red + 25 else "")
+        if (theme == color and length == len(complete)
+                and (fragment in fragments or (name and name in fragments and fragment.startswith(name)))
+                and (not name or name in fragments)):
+            chosen, source = complete, "OCR 字库补全"
+    if not chosen and 2 <= len(fragment) <= 10 and abs(len(fragment) - length) <= 1:
+        chosen = fragment
+    if chosen == name:
+        return name, None, "OCR"
+    return chosen, {"text": chosen, "left": x0 + left, "right": x0 + right,
+                    "top": y0 + top, "h": bottom - top}, source
+
+
+def parse_title(img: Image.Image):
+    lines = _read_box(img, scale_box(img, TPL["title_box"], TPL["ref_size"]))
+    txt = normalize("NFKC", " ".join(l["text"] for l in lines))
+
+    BAD = ("积分", "收藏", "厘", "学名", "稀有", "编号")
+    cand = []
+    for l in lines:
+        cjk = re.sub(r"[^\u3400-\u9fff]", "", l["text"])
+        if 2 <= len(cjk) <= 10 and not any(b in l["text"] for b in BAD):
+            cand.append((l["h"], cjk))
+    name = max(cand)[1] if cand else ""
+
+    num = re.search(r"(?<!\d)(\d{3})(?!\d)", txt)
+    size = re.search(r"(\d+(?:\.\d+)?)\s*[-~–—至]\s*(\d+(?:\.\d+)?)\s*(?:厘|cm\b)", txt, re.I)
+    pts = re.search(r"积分\s*\+?\s*(\d+)", txt)
+    number = num.group(1) if num else ""
+    if not number:
+        # 编号在左上色块里。单独放大白字，避免把星星当作字符。
+        rec=getattr(get_ocr(),"text_recognizer",None)
+        if rec and img.width/img.height>1.60:
+            inputs = []
+            for coords in [(150,45,279,108),(164,53,276,109)]:
+                region=scale_box(img,coords,TPL["ref_size"])
+                a=np.asarray(img.crop(region).convert("RGB"))
+                digits=((a.min(axis=2)<195)*255).astype(np.uint8)
+                inputs.extend([np.ascontiguousarray(a[:,:,::-1]), cv2.cvtColor(digits,cv2.COLOR_GRAY2BGR)])
+            recognized,_=rec(inputs)
+            candidates = [t for t,c in recognized if c>.60 and re.fullmatch(r"\d{3}",t)]
+            if len(candidates)>=3 and len(set(candidates))==1:
+                number=candidates[0]
+    range_text = f"{size.group(1)}-{size.group(2)}" if size else ""
+    reference = RARE_HEADINGS.get((number, range_text))
+    source = "OCR"
+    if not name or (reference and name in reference[1]):
+        name, extra, source = _heading_retry(img, name, reference)
+        if extra:
+            lines.append(extra)
+            lines.sort(key=lambda line: (line["top"], line["left"]))
+    d = {"名称": name, "编号": number, "名称来源": source, "尺寸": range_text,
+         "积分": pts.group(1) if pts else "",
+         "日期": _format_date(txt),
+         "稀有度": txt.count("◆") + txt.count("◇")}
+    return d, lines
+
+
+def _info_icon(img, label, field):
+    height = label["h"]
+    x, y = label["left"], label["top"] + height
+    box = (max(0, int(x - .18 * height)), int(y + .02 * height),
+           int(x + 1.66 * height), int(y + 1.76 * height))
+    crop = np.asarray(img.crop(box).convert("RGB"), dtype=np.int16)
+    dark = ((np.median(crop, axis=(0, 1)) - crop).mean(axis=2) > 28).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+    blobs = sorted((b for b in stats[1:] if b[4] >= max(2, height**2 * .009)),
+                   key=lambda b: b[4], reverse=True)
+    if not blobs:
+        return None
+    _, _, w, h, area = blobs[0]
+    rest = blobs[1:]
+    result = ""
+    if field == "出没时间":
+        if .50 <= w / height <= .86 and .50 <= h / height <= .86 and area >= .62 * w * h:
+            if sum(.08 <= b[2] / height <= .36 and .08 <= b[3] / height <= .36 for b in rest) >= 6:
+                result = "白天"
+        elif .92 <= h / height <= 1.48 and .64 <= w / height <= 1.45 and .26 <= area / (w * h) <= .62:
+            if any(.26 <= b[2] / height <= .57 and .26 <= b[3] / height <= .57 for b in rest):
+                result = "夜晚"
+    elif 1.35 <= w / h <= 2.35 and w >= height and area >= .65 * w * h:
+        if sum(b[1] >= blobs[0][1] + h and .08 <= b[2] / height <= .22 for b in rest) in (2, 3):
+            result = "雨天"
+    if result:
+        return {"text": result, "left": box[0], "right": box[2], "top": box[1], "h": box[3] - box[1]}
+    return None
+
+
+def parse_info(img: Image.Image):
+    """五列固定顺序，标签读不全也不影响：按列号对字段。"""
+    d = {k: "" for k in INFO_FIELDS}
+    d["简介"] = ""
+    lines = []
+    narrow = img.width / img.height < 1.49
+    for i, box in enumerate(TPL["info_cols"]):
+        x0, y0, x1, y1 = scale_box(img, box, TPL["ref_size"])
+        if narrow:
+            y0, y1 = round(img.height * .835), round(img.height * .918)
+        ls = _read_box(img, (x0, y0, x1, y1))
+        lines += ls
+        texts = [l["text"] for l in ls]
+        if not texts:
+            continue
+        val = texts[1] if len(texts) > 1 else ""
+        if not val:
+            val = texts[0] if texts[0] not in INFO_FIELDS else ""
+        field = INFO_FIELDS[i]
+        if not val and field in {"出没时间", "活跃天气"} and texts[0] == field:
+            icon = _info_icon(img, ls[0], field)
+            if icon:
+                val = icon["text"]
+                lines.append(icon)
+        d[field] = val.strip()
+
+    x0, y0, x1, y1 = scale_box(img, TPL["info_note"], TPL["ref_size"])
+    if narrow:
+        x0 = max(0, x0 - round(img.width * .0015))
+        y0, y1 = round(img.height * .928), round(img.height * .965)
+        note_crop = np.asarray(img.crop((x0, y0, x1, y1)).convert("RGB"), dtype=np.int16)
+        bg = np.median(note_crop[:, -max(3, note_crop.shape[1] // 8):], axis=1)
+        ink = ((bg[:, None] - note_crop).mean(axis=2) > 20).sum(axis=0)
+        columns = np.flatnonzero(ink >= 2)
+        if len(columns):
+            x1 = min(x1, x0 + int(columns[-1]) + round(4.2 * (y1 - y0)))
+    note = _read_box(img, (x0, y0, x1, y1))
+    if note:
+        d["简介"] = "".join(l["text"] for l in note).strip()
+        lines += note
+    return d, lines
+
+
+def latin_words(img, parts, text):
+    """只在可见空隙和重新识别的文字一致时恢复被 OCR 吃掉的空格。"""
+    if not re.fullmatch("[A-Z][a-zA-Z. ]{5,}",text):
+        return text
+    x,y = int(parts[0]["left"]), int(min(a["top"] for a in parts))
+    right = int(parts[-1]["right"])
+    h = int(max(a["h"] for a in parts))
+    line = img.crop((x,y,right,y+h)).convert("RGB")
+    gray = np.asarray(line.convert("L"),dtype=float)
+    ink = ((np.percentile(gray,89,axis=1)[:,None]-gray)>33).any(axis=0)
+    cols = np.flatnonzero(ink)
+    gaps = [int((l+r)//2) for l,r in zip(cols,cols[1:]) if l>1.5*h and r-l>max(.245*h, img.width*.0046)]
+    if len(gaps)<2 or len(gaps)>5:
+        return text
+    # 第一段为“学名”标签。
+    blocks = [np.ascontiguousarray(np.asarray(line.crop((a,0,b,h)))[:,:,::-1])
+              for a,b in zip(gaps,gaps[1:]+[line.width]) if b-a>0]
+    reader = getattr(get_ocr(), "text_recognizer", None)
+    if reader and blocks:
+        result,_ = reader(blocks)
+        words = [x[0].strip() for x in result]
+        if len(words)>1 and "".join(words)=="".join(text.split()) and all(re.fullmatch("[A-Za-z.]+",w) for w in words):
+            return " ".join(words)
+    return text
+
+
+def parse_edu(img: Image.Image):
+    d = {"学名": "", "科普": "", "万象馆分区": ""}
+    lines = []
+    for box in TPL.get("edu_halves", []):
+        x0, y0, x1, y1 = scale_box(img, box, TPL["ref_size"])
+        if img.width / img.height < 1.49:
+            y0, y1 = round(img.height * .835), round(img.height * .978)
+        lines += _read_box(img, (x0, y0, x1, y1))
+    # 同一视觉行会被左右两半各识别出一段，先按 y 聚行再按 x 拼回去
+    lines.sort(key=lambda l: (l["top"], l["left"]))
+    rows = []
+    tolerance = max(4, 18 * img.height / TPL["ref_size"][1])
+    for l in lines:
+        if rows and abs(l["top"] - rows[-1]["y"]) <= tolerance:
+            rows[-1]["items"].append(l)
+        else:
+            rows.append({"y": l["top"], "items": [l]})
+
+    body = []
+    for row in rows:
+        row["items"].sort(key=lambda l: l["left"])
+        t = "".join(x["text"] for x in row["items"]).strip()
+        m = re.match(r"^学\s*名(?:\s*[:：]+\s*|\s+)([a-zA-Z].+)$", t)
+        if m:
+            sci = " ".join(m.group(1).split())
+            if " " not in sci:           # Onthophagusgagates -> Onthophagus gagates
+                sci = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", sci)
+            d["学名"] = latin_words(img, row["items"], sci)
+            continue
+        area = re.search(r"万象馆[>＞一—\s·:/：-]*([一-鿿]{1,10}区)$", t)
+        if area:
+            d["万象馆分区"] = area.group(1)
+            continue
+        if t.startswith("万象馆"):        # 面包屑不算正文
+            continue
+        body.append(t)
+
+    text = ""
+    for part in body:
+        part = re.sub(r"\s+", "", part)
+        if not part:
+            continue
+        if text:
+            for k in range(min(6, len(text), len(part)), 1, -1):
+                if text[-k:] == part[:k]:
+                    part = part[k:]
+                    break
+        text += part
+    d["科普"] = text
+
+    # 校对页要"一行一图"：把同一视觉行的左右片段合成一条，裁图才不会断成两截
+    rows2, merged = [], []
+    for l in lines:
+        if rows2 and abs(l["top"] - rows2[-1]["top"]) <= tolerance:
+            rows2[-1]["parts"].append(l)
+        else:
+            rows2.append({"top": l["top"], "parts": [l]})
+    for row in rows2:
+        parts = sorted(row["parts"], key=lambda x: x["left"])
+        merged.append({"text": "".join(x["text"] for x in parts),
+                       "left": min(x["left"] for x in parts),
+                       "right": max(x["right"] for x in parts),
+                       "top": min(x["top"] for x in parts),
+                       "h": max(x["h"] for x in parts)})
+    return d, merged
+
+
+def infer_kind(img):
+    """万象馆三套背景的左侧渐变，未知主题留空。"""
+    patch = img.crop((round(img.width*.04),round(img.height*.35),
+                      round(img.width*.14),round(img.height*.39)))
+    colors = np.asarray(patch.convert("RGB").resize((8,6)),dtype=np.float32)
+    r,g,b = np.median(colors,axis=(0,1))
+    if not 68<=g<=227 or np.std(colors,axis=(0,1)).max()>20:
+        return ""
+    if b-g>18 and b-r>38:
+        return "鱼"
+    if g-b>30 and g-r>12:
+        return "昆虫"
+    if abs(g-b)<16 and min(g,b)-r>26:
+        return "海岸生物"
+    return ""
+
+
+def parse(img: Image.Image) -> dict:
+    """返回字段 + _lines（原图绝对坐标，供校对页裁图）。
+
+    按需识别：先看科普区，有"学名"就到此为止（省掉 6 次信息列 OCR）；
+    没有才去读信息列。整批能快 3 倍。
+    """
+    title, title_lines = parse_title(img)
+    from capture_watch import analyze
+    if analyze(img).startswith("已收基础页"):
+        edu, edu_lines = {"学名":"","科普":""}, []
+    else:
+        edu, edu_lines = parse_edu(img)
+
+    if bool(edu["学名"]) or len(edu["科普"]) > 60:
+        info, info_lines = {k: "" for k in INFO_FIELDS} | {"简介": ""}, []
+    else:
+        info, info_lines = parse_info(img)
+
+    has_edu = bool(edu["学名"]) or len(edu["科普"]) > 60
+    has_info = any(info[k] for k in INFO_FIELDS)
+
+    d = dict(title)
+    # 先看有没有"学名"：科普页的正文会串到信息列里，不能靠 has_info 先判
+    if has_edu and edu["学名"]:
+        d["标签页"] = "万象科普"
+        d.update(edu)
+        lines = title_lines + edu_lines
+    elif has_info:
+        d["标签页"] = "基础信息"
+        d.update(info)
+        lines = title_lines + info_lines
+    elif has_edu:
+        d["标签页"] = "万象科普"
+        d.update(edu)
+        lines = title_lines + edu_lines
+    else:
+        d["标签页"] = "收藏纪录"
+        d["备注"] = "收藏纪录页，暂无字段"
+        lines = title_lines
+
+    if not d.get("名称"):
+        d["名称"] = f"未命名{d['编号']}" if d.get("编号") else ""
+    d["类别"] = infer_kind(img)
+    # 只有编号、颜色、标题残片和学名都吻合时才能补齐罕见字。
+    if d.get("类别")=="鱼":
+        names = {("038","rhodeussinensis"):("彩石","彩石鳑鲏"),
+                 ("043","sinipercachuatsi"):("红纹","红纹鳜"),
+                 ("051","pampusargenteus"):("未命名051","银鲳")}
+        ref = names.get((d["编号"],"".join(d.get("学名","").lower().split())))
+        if ref and d.get("名称")==ref[0]:
+            d["名称"], d["名称来源"] = ref[1], "编号与学名复核"
+    d["_lines"] = lines
+    return d
+
+
+if __name__ == "__main__":
+    folder = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "wiki截图" / "万象馆图鉴"
+    files = [p for p in folder.rglob("*") if p.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    for p in sorted(files):
+        d = parse(Image.open(p).convert("RGB"))
+        print(f"\n=== {p.name[:22]} === {d['标签页']} | {d['名称']} | {d['编号']}")
+        if d["标签页"] == "万象科普":
+            print("   学名:", d["学名"])
+            print("   科普:", d["科普"][:70])
+        else:
+            print("   ", {k: d[k] for k in INFO_FIELDS})

@@ -1,0 +1,92 @@
+# Cutout Lab
+
+**把《星布谷地》的图鉴截图整理成透明图标和可核对的 Wiki 资料。**
+
+[![Windows regression](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml/badge.svg)](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml)
+![Windows x64](https://img.shields.io/badge/Windows-x64-1769aa)
+![Python 3.12–3.13](https://img.shields.io/badge/Python-3.12%E2%80%933.13-086b60)
+![Public source](https://img.shields.io/badge/rights-all%20rights%20reserved-525960)
+
+批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
+
+[源码运行](#从源码运行) · [模型来源](docs/models.md) · [使用手册](使用手册.md) · [回归测试](docs/testing.md) · [反馈问题](https://github.com/Tianbuyu-wwx/cutout-lab/issues/new/choose)
+
+![Cutout Lab 缩略图工作台，左侧浏览整批成品，右侧核对字段和精修](docs/assets/workbench.png)
+
+*缩略图模式的实际界面。示例采用自绘图标与模拟字段，默认进入三栏校对。*
+
+## 处理一批截图
+
+| 步骤 | 可以做什么 |
+| --- | --- |
+| 导入 | 同时拖入文件和文件夹，自动跳过重复路径。不同目录下的同名图片会分开处理。 |
+| 处理 | 默认使用 BEN2，输出 **512 × 512 透明 PNG**。可选 256 或 1024，也可只分类与识别文字。 |
+| 校对 | 三栏查看原图、成品、蒙版与字段，或切换到整批缩略图，集中查看疑点和缺页。 |
+| 精修 | 滚轮在指针处放大到 8 倍，标记保留和剔除区域。透明预览单独显示，支持深浅底色与 1:1 检查。 |
+| 交付 | 点「核对并到下一条」立即确认当前条目。复制面板随时可用。成果包包含整批未移除条目，包含尚未确认的记录。 |
+
+万象馆截图中，背景平稳时会利用原图颜色校正轮廓附近的透明度。建议优先使用未经二次压缩的原图，尤其是鱼鳍、触须和翅膀等细节较多的图鉴。放大预览不会改变输出尺寸。
+
+## 从源码运行
+
+适用于 64 位 Windows、标准版 CPython 3.12 或 3.13 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。建议使用 Python 3.12，在可写目录中运行。首次安装需要网络。
+
+> GitHub 的源码 ZIP 不包含 EXE、便携 Python、ONNX 权重或游戏数据。已有完整便携包的用户可直接解压并双击 `CutoutLab.exe`，请保留整个目录。源码使用范围见 [LICENSE](LICENSE)。
+
+在 PowerShell 中进入项目目录，先阅读[模型说明](docs/models.md)，再按需获取权重。已有相同权重时，把三个文件放进 `models\`，下载步骤可改用 `--check` 离线校验。
+
+```powershell
+git clone https://github.com/Tianbuyu-wwx/cutout-lab.git
+cd cutout-lab
+py -3.12 tools\fetch_models.py
+.\install.bat -NoPause
+.\start.bat
+```
+
+未安装 Python 启动器时，可用本机 64 位 Python 的完整路径替代 `py -3.12`。安装脚本会创建项目专用的 `.venv`，安装锁定的依赖并检查模型。若找不到受支持的解释器，脚本会尝试下载安装 Python。已有环境可以直接启动桌面入口。
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 gui\desktop.py
+```
+
+### 命令行批处理
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 pipeline.py ".\screenshots" --model single_ben2 --size 512
+```
+
+把示例路径换成截图文件夹。全部为万象馆图鉴时可加 `--layout museum`，需要纯 CPU 推理时加 `--cpu`，中断后可用相同参数加 `--resume`。运行 `pipeline.py --help` 查看全部选项。
+
+| 选择 | 命令行 | 适用场景 |
+| --- | --- | --- |
+| BEN2 | `single_ben2` | 日常批处理的默认选项 |
+| BiRefNet Lite | `single_lite` | 复查难分离的边缘和透明区域 |
+| U²-NetP | `single_u2` | 快速生成轮廓，检查主体位置 |
+| 三模型融合 | `fuse_smart`、`fuse_vote`、`fuse_union` | 对同一张图比较补边、投票和并集。并集可能带回更多背景。 |
+| 低负载半自动 | `assist_cpu` | 用 CPU 生成草稿，再手动核对与标记 |
+| 手动模式 | `--mode manual` | 先分类和 OCR，再进入精修 |
+
+## 常见问题
+
+**为什么没有独显也能运行？** 自动模式检查 DirectML 设备和显存余量，资源不足时可回退到 CPU。不同设备上的处理时间会有差异。
+
+**为什么导入成果包后找不到原图？** 成果包保存清单和图标，原截图仍在原始位置。请保留原图，尤其是不同目录的同名图片。分享成果包前检查文件路径和识别内容，详见 [隐私说明](SECURITY.md)。
+
+**怎样排查启动失败？** 先运行 `体检.bat`，查看 `checkup-report.txt`。检查 Python 环境、WebView2 和模型摘要。完整便携包移动后可运行 `修复.bat` 再试。请勿直接在压缩软件内启动程序。
+
+## 开发与验证
+
+| 路径 | 内容 |
+| --- | --- |
+| `gui/` | Windows 桌面入口、本地服务、校对界面与后台任务 |
+| `src/` | 分割模型、边缘处理、设备检测与显存调度 |
+| `pipeline.py`、`ocr_*.py`、`templates/` | 批处理、OCR 解析与截图模板 |
+| `dataset.py`、`proofdata.py`、`review.py` | 成果包、原图回查、字段修订与确认记录 |
+| `tests/`、`packaging/` | 自动测试、边缘验证脚本与 Windows 启动器构建 |
+| `out/wiki_data/` | 本机生成的图标和清单，不纳入 Git |
+
+[测试方法与覆盖范围](docs/testing.md) · [打包规范](打包规范.md) · [更新说明](更新说明.md) · [反馈与协作](CONTRIBUTING.md)
+
+## 权利声明
+
+本仓库经权利人授权公开展示源码，**保留所有权利**。公开可见不代表授予开源许可。复制、修改、再分发及其他用途请先阅读 [LICENSE](LICENSE)。第三方依赖、权重和游戏素材分别受各自权利条款约束。此工具为非官方项目。

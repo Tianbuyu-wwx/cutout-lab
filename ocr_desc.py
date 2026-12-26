@@ -1,0 +1,236 @@
+"""描述区 OCR：抽出 名称 / 副标题 / 描述 / 效果 / 获得途径。只识别不推测。"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
+
+_ocr = None
+_ocr_cpu_threads = None
+SECTION_WORDS = ("获得途径", "获取途径", "获得方式", "来源")
+TAG_WORDS = ("食材", "材料", "调料", "道具", "家具")
+
+
+def parse_category(img: Image.Image, box) -> dict:
+    """图标下方那一列：大类 / 小类 / 持有数。生物类没有标签行，靠这里区分。"""
+    try:
+        crop = img.crop(box)
+        lines = [ln["text"] for ln in _lines(crop) if ln["text"].strip()]
+    except Exception:
+        return {"大类": "", "小类": "", "持有": "", "raw": []}
+    cat, sub, hold = "", "", ""
+    SKIP = ("捐赠", "获得途径", "获取途径", "烹饪", "来源", "详情")
+    for t in lines:
+        if any(w in t for w in SKIP):
+            continue
+        m = re.search(r"持有\s*(\d+)", t)
+        if m:
+            hold = m.group(1)
+            continue
+        if "生物" in t or "材料" in t or "食物" in t or "道具" in t:
+            cat = cat or t
+        elif not cat:
+            cat = t
+        elif not sub:
+            sub = t
+    return {"大类": cat.strip(), "小类": sub.strip(), "持有": hold, "raw": lines}
+
+
+def split_tags(line: str):
+    """把「含鱼食材含水箱含蔬菜」这类合并行拆成 (前缀, [标签...])。"""
+    prefix = next((w for w in TAG_WORDS if w in line), "")
+    body = line.replace(prefix, "") if prefix else line
+    body = re.sub(r"\d+$", "", body)
+    parts = [p for p in re.split(r"(?=含)", body) if p.strip()]
+    parts = [re.sub(r"\d+$", "", p).strip() for p in parts]
+    if len(parts) <= 1 and not prefix:
+        return "", []
+    return prefix, [p for p in parts if len(p) >= 2]
+
+
+def limit_ocr_cpu(threads):
+    """Select CPU session limits before initializing OCR in a batch worker."""
+    global _ocr_cpu_threads
+    _ocr_cpu_threads = threads
+
+
+def get_ocr():
+    global _ocr
+    if _ocr is None:
+        from rapidocr_onnxruntime import RapidOCR
+
+        if _ocr_cpu_threads is None:
+            _ocr = RapidOCR()
+        else:
+            # The bundled RapidOCR 1.2.3 builds its own SessionOptions and has no thread setting.
+            # Limit the three CPU sessions during synchronous initialization in the batch process.
+            from rapidocr_onnxruntime import utils
+
+            original = utils.InferenceSession
+
+            def limited_session(model, sess_options, providers):
+                sess_options.intra_op_num_threads = _ocr_cpu_threads
+                sess_options.inter_op_num_threads = 1
+                sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+                return original(model, sess_options=sess_options, providers=["CPUExecutionProvider"])
+
+            try:
+                utils.InferenceSession = limited_session
+                _ocr = RapidOCR()
+            finally:
+                utils.InferenceSession = original
+    return _ocr
+
+
+def _lines(img: Image.Image):
+    res, _ = get_ocr()(np.asarray(img.convert("RGB")))
+    boxes = []
+    for box, txt, score in (res or []):
+        ys = [p[1] for p in box]
+        xs = [p[0] for p in box]
+        t = txt.strip()
+        if not t:
+            continue
+        boxes.append({"text": t, "top": float(min(ys)), "bottom": float(max(ys)),
+                      "left": float(min(xs)), "right": float(max(xs)),
+                      "height": float(max(ys) - min(ys)),
+                      "score": float(score)})
+    boxes.sort(key=lambda x: (x["top"], x["left"]))
+
+    # 同一行的碎片合并：垂直重叠超过较矮者一半即视为同一行
+    merged = []
+    for b in boxes:
+        hit = None
+        for m in merged:
+            ov = min(m["bottom"], b["bottom"]) - max(m["top"], b["top"])
+            if ov > 0.5 * min(m["height"], b["height"]):
+                hit = m
+                break
+        if hit:
+            hit["text"] += b["text"]
+            hit["top"] = min(hit["top"], b["top"])
+            hit["bottom"] = max(hit["bottom"], b["bottom"])
+            hit["height"] = max(hit["height"], b["height"])
+            hit["left"] = min(hit["left"], b["left"])
+            hit["right"] = max(hit.get("right", 0), b["right"])
+        else:
+            merged.append(dict(b))
+    merged.sort(key=lambda x: (x["top"], x["left"]))
+    return merged
+
+
+def parse(img: Image.Image, box) -> dict:
+    crop = img.convert("RGB").crop(tuple(int(v) for v in box))
+    lines = _lines(crop)
+    if not lines:
+        return {"name": "", "subtitle": "", "desc": "", "effect": "",
+                "sources": [], "raw": []}
+
+    def junk_name(t: str) -> bool:
+        t = t.strip()
+        if not t or any(b in t for b in ("详情", "获得途径", "获取途径", "丢在地上", "展示")):
+            return True
+        if "生物·" in t or re.search(r"\d+(\.\d+)?\s*厘", t):
+            return True
+        if re.match(r"^[A-Za-z]{3,}", t):      # 水印，如 LoomixCo
+            return True
+        return False
+
+    head = [ln for ln in lines if not junk_name(ln["text"])][:3]
+    if not head:
+        return {"name": "", "subtitle": "", "desc": "", "effect": "",
+                "sources": [], "raw": [ln["text"] for ln in lines]}
+    name_line = max(head, key=lambda x: x["height"])
+    name = re.sub(r"^[·•\-\s]+", "", name_line["text"]).strip()
+    name = re.sub(r"[。，、·•\s]+$", "", name)      # 名称框偶尔会吃进下一个字的标点
+
+    # 副标题：必须紧贴名称下方、短、且不以句末标点结尾
+    # （游戏正文每行都以「·」开头，早期版本会把描述误判成副标题）
+    subtitle = ""
+    for ln in lines:
+        t = ln["text"].strip()
+        if ln["top"] <= name_line["bottom"] - name_line["height"] * 0.2:
+            continue
+        if any(w in t for w in ("途径", "详情")):
+            continue
+        if len(re.sub(r"^[·•.\-\s]+", "", t)) <= 12 and not re.search(r"[。！？…]$", t):
+            subtitle = t
+            break
+
+    def junk_body(t: str) -> bool:
+        return ("详情" in t or "·" in t
+                or bool(re.search(r"\d+(\.\d+)?\s*厘", t)) or "丢在地上" in t
+                or bool(re.match(r"^[A-Za-z]{3,}", t)))
+
+    body = [ln for ln in lines
+            if ln["top"] > name_line["bottom"] - name_line["height"] * 0.2
+            and not junk_body(ln["text"])]
+
+    sec_top = None
+    for ln in lines:
+        if any(w in ln["text"] for w in SECTION_WORDS):
+            sec_top = ln["top"]
+            break
+
+    if sec_top is None:
+        desc_lines = [ln["text"] for ln in body]
+        src_lines = []
+    else:
+        desc_lines = [ln["text"] for ln in body if ln["top"] < sec_top]
+        src_lines = [ln["text"] for ln in body if ln["top"] > sec_top]
+
+    def is_stat(t: str) -> bool:
+        return bool(re.match(r"^增加\s*\d+\s*力气", t)) or "风味" in t
+
+    def is_tag(t: str) -> bool:
+        return any(w in t for w in TAG_WORDS) and ("含" in t or "食材" in t)
+
+    tag_prefix, tag_list = "", []
+    for t in [x for x in desc_lines if is_tag(x)]:
+        pfx, lst = split_tags(t)
+        tag_prefix = tag_prefix or pfx
+        tag_list += lst
+
+    effect = [t for t in desc_lines if is_stat(t) and not is_tag(t)]
+    desc = "".join(t for t in desc_lines if not is_stat(t) and not is_tag(t)).strip()
+    sources = [re.sub(r"^[·•.\-\s]+", "", s).strip() for s in src_lines if s.strip()]
+
+    # 兜底：描述为空但副标题很长/带句号 → 那其实是描述
+    if not desc and len(re.sub(r"^[·•.\-\s]+", "", subtitle)) > 12:
+        desc = re.sub(r"^[·•.\-\s]+", "", subtitle).strip()
+        subtitle = ""
+
+    # 标题漏字检测：中文字宽约等于字高，实际框宽远超"字数×字高"说明有字被吞
+    w = name_line.get("right", 0) - name_line.get("left", 0)
+    expect = max(1, len(name)) * name_line["height"] * 0.92
+    missing = round(w / expect, 2) if expect > 0 else 1.0
+
+    return {"name": name, "subtitle": subtitle, "desc": desc,
+            "effect": " ".join(effect), "sources": sources,
+            "tag_prefix": tag_prefix, "tags": tag_list,
+            "name_ratio": missing,
+            "name_suspect": bool(missing > 1.65),
+            "raw": [{"text": ln["text"], "top": round(ln["top"]), "h": round(ln["height"]),
+                     "left": round(ln["left"]), "right": round(ln.get("right", ln["left"]))}
+                    for ln in lines]}
+
+
+if __name__ == "__main__":
+    tpls = {
+        "v2": json.loads((ROOT / "templates/ui02.json").read_text(encoding="utf-8")),
+        "v1": json.loads((ROOT / "templates/ui01.json").read_text(encoding="utf-8")),
+    }
+    cases = [(ROOT / "samples/v2" / f"{i:02d}.png", "v2") for i in range(1, 10)]
+    cases.append((ROOT / "samples/v1/10.png", "v1"))
+    for p, k in cases:
+        if not p.exists():
+            continue
+        r = parse(Image.open(p), tpls[k]["desc_box"])
+        print(f'{p.stem}: {r["name"]} | {r["desc"][:26]} | {r["sources"]}')

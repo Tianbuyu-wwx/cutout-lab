@@ -1,0 +1,86 @@
+"""本地校对与复制面板共享的只读视图。"""
+import hashlib
+import json
+from pathlib import Path
+from PIL import Image
+
+BASIC = ("地区", "出没地", "活跃季节", "出没时间", "活跃天气")
+# 未核实的表单始终显示提示，类别可由玩家覆盖。
+ORDERS = {
+    "鱼": ("名称","图片","颜色","学名",*BASIC,"万象馆分区","科普","简介"),
+    "昆虫": ("名称","图片","颜色","学名","地区","出没地","活跃季节","活跃天气","出没时间","万象馆分区","科普","简介"),
+    "海岸生物": ("名称","图片","颜色","地区","出没地","学名","活跃季节","出没时间","活跃天气","万象馆分区","科普","简介"),
+}
+OTHER = ("名称","图片","副标题","描述","效果","获得途径","首次获得文案")
+PICKS = {"颜色","万象馆分区",*BASIC}
+
+
+def effective(raw, corrections, fields):
+    for row in raw["details"]:
+        rid = row.get("id") or row.get("名称") or row.get("源文件路径") or row.get("源文件")
+        edit = corrections.get(rid, corrections.get(row.get("名称"), {}))
+        if not isinstance(edit,dict):
+            continue
+        for field in fields:
+            if field in edit:
+                row[field] = edit[field]
+        for i, line in enumerate(row.get("_raw") or []):
+            if str(i) in edit.get("__lines", {}):
+                line["text"] = edit["__lines"][str(i)]
+        if row.get("科普") or row.get("简介"):
+            if "描述" not in edit:
+                row["描述"] = row.get("科普") or row["简介"]
+    return raw
+
+
+def revision(row, data):
+    from dataset import is_icon_name
+    digest = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode())
+    icon = row.get("图标")
+    if is_icon_name(icon) and (data / icon).is_file():
+        digest.update((data / icon).read_bytes())
+    return digest.hexdigest()
+
+
+def card(row, data, flags):
+    rid = row.get("id") or row.get("名称") or row.get("源文件路径") or row.get("源文件")
+    kind = row.get("类别","")
+    museum = row.get("版式") == "万象馆图鉴"
+    fields = ORDERS.get(kind, ORDERS["鱼"]) if museum else OTHER
+    reasons = list(flags)
+    if museum and kind not in ORDERS:
+        reasons.append("请核实类别")
+    if museum and not row.get("科普") and "科普" in row.get("标签页",""):
+        reasons.append("科普缺失")
+    values = []
+    for key in fields:
+        v = row.get("图标" if key=="图片" else key) or ""
+        if isinstance(v,list):
+            v = "、".join(map(str,v))
+        values.append([key, str(v), "上传" if key=="图片" else "手选" if key in PICKS else "复制"])
+    if museum and not row.get("学名") and row.get("科普"):
+        reasons.append("学名待补")
+    if museum and row.get("学名") and any(c in row["学名"] for c in ['"', '“','”', '.']):
+        reasons.append("学名标点与品系待核")
+    gaps = []
+    if museum and not (row.get("地区") or row.get("简介")):
+        gaps.append("未见基础页")
+    if museum and not row.get("科普"):
+        gaps.append("检查是否有科普入口")
+    return {"missing":gaps,"id":str(rid),"kind":kind,"museum":museum,"fields":values,"flags":list(dict.fromkeys(reasons)),
+            "rev":revision(row,data),"pages":[r.get("源文件","") for r in row.get("证据页") or [row]]}
+
+
+def edge_flags(image):
+    """仅提示可疑边缘。细长结构只标记，保留原蒙版。"""
+    import numpy as np
+    import cv2
+    alpha = np.asarray(image.convert("RGBA").getchannel("A"))
+    mask = (alpha > 127).astype("uint8")
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    flags = []
+    if count > 2 and sorted(stats[1:,4])[-2] > max(10, mask.sum()*.008):
+        flags.append("多块前景待核")
+    if mask.any() and (mask[[0,-1]].any() or mask[:,[0,-1]].any()):
+        flags.append("成品触边")
+    return flags

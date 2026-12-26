@@ -1,0 +1,54 @@
+.gpu-budget {
+  --gpu-line: #dce1e8;
+  --gpu-muted: #525e70;
+  --gpu-low: #a61e2a;
+  --gpu-low-bg: #fff2f3;
+  border-top: 1px solid var(--gpu-line);
+  margin-top: 12px;
+  padding-top: 10px;
+  font-size: 12px;
+}
+.gpu-budget-picker { margin: 0 14px 10px; }
+.gpu-budget-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.gpu-budget-header span, .gpu-budget-methods small { color: var(--gpu-muted); }
+.gpu-budget-methods {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin: 7px 0 0;
+  padding: 0;
+}
+.gpu-budget-picker .gpu-budget-methods { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 780px) {
+  .gpu-budget-methods { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .gpu-budget-picker .gpu-budget-methods { grid-template-columns: minmax(0, 1fr); }
+}
+.gpu-budget-methods li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 8px;
+  border: 1px solid var(--gpu-line);
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+.gpu-budget-methods small { grid-column: 1 / -1; font-size: inherit; }
+.gpu-budget-methods [data-status="low"] {
+  color: var(--gpu-low);
+  background: var(--gpu-low-bg);
+  border-color: currentColor;
+}
+.gpu-budget-methods [data-status="low"] small { color: inherit; }
+select.gpu-budget-low, select option.gpu-budget-low { color: #a61e2a; }
+select.gpu-budget-low { border-color: currentColor; }
+html.dark .gpu-budget {
+  --gpu-line: #3a4049;
+  --gpu-muted: #a6b0bf;
+  --gpu-low: #ffa6ae;
+  --gpu-low-bg: #392127;
+}
+html.dark select[data-gpu-picker] { color-scheme: dark; }
+html.dark .picker select[data-gpu-picker] { background: #242830; }
+html.dark select.gpu-budget-low, html.dark select option.gpu-budget-low { color: #ffa6ae; }
