@@ -96,7 +96,12 @@ py -3.12 tools\fetch_models.py
 
 ## 软件贡献者
 
-感谢 [qqddcc](https://github.com/qqddcc) 对 Cutout Lab 的贡献。
+| GitHub 用户 | 项目角色 |
+| --- | --- |
+| [Tianbuyu-wwx](https://github.com/Tianbuyu-wwx) | 项目维护者 |
+| [qqddcc](https://github.com/qqddcc) | 软件贡献者 |
+
+在导入页或校对页打开「设置」，可查看软件贡献者署名。
 
 ## 权利声明
 

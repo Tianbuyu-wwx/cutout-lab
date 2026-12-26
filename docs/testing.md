@@ -26,6 +26,27 @@ foreach ($mode in '--check', '--repair', '--install') {
 
 核对 `app/out/reports/` 下的 `checkup-report.txt`、`repair-report.txt` 和 `install-report.txt`，确认报告时间及提醒内容。源码版对应 `out/reports/`。损坏配置、缺文件和旧版迁移场景请在独立测试副本中验证。
 
+## v1.0.0 发行附件
+
+在同一目录下载 [Windows 发行文件和 SHA256SUMS.txt](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.0.0)。选择 EXE 或 ZIP 即可。以下命令会核对当前目录中已下载的文件，任何摘要不一致都会停止检查。
+
+```powershell
+$checked = 0
+foreach ($name in 'CutoutLab-Windows-x64.exe', 'CutoutLab-Windows-x64.zip') {
+    if (Test-Path -LiteralPath $name -PathType Leaf) {
+        $hash = (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ((Get-Content -LiteralPath .\SHA256SUMS.txt) -notcontains "$hash  $name") {
+            throw "$name 校验失败，请重新下载"
+        }
+        $checked++
+        Write-Output "$name 校验通过"
+    }
+}
+if (-not $checked) { throw '请将 EXE 或 ZIP 与 SHA256SUMS.txt 放在同一目录' }
+```
+
+本机直接运行自解压 EXE 后，核对了内嵌 ZIP 与解压文件。除首次启动时已重定位的 Python 配置外，所有条目逐文件摘要一致。再次执行解压检查后，已有的 9 个成果文件内容保持不变。导入和校对两处设置窗口均显示软件贡献者 qqddcc。
+
 ## EXE 版验收记录
 
 以下结果来自 Windows 开发机上的独立测试目录。便携包包含 7,367 个文件，顶层只有一个桌面入口。解压后逐项核对了启动器、源码和静态资源。
