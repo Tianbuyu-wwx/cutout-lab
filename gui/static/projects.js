@@ -151,6 +151,7 @@
     if(!readonly){
       const actions=line();pane.append(actions);
       if(!r.verified)button(actions,'人工核准本条',()=>change('verify'),'projectVerify');
+      if(r.entity&&!r.official)button(actions,'退回未分配',()=>change('unassign'),'projectUnassign');
       if(r.entity&&r.verified&&r.version&&r.icon&&r.official!==r.icon)
         button(actions,'指定为正式图',()=>change('official'),'projectOfficial');
       if(r.museum){
@@ -166,6 +167,23 @@
       const choices=Object.entries(current.body.records).filter(([k,o])=>o.entity&&o.category===r.category&&k!==picked);
       const choice=select(other,'历史物品',[['','选择已核身份'],...choices.map(([k,o])=>[k,caption(o)+' · '+o.entity.slice(0,8)])]);
       const comparison=el('div','','projectCompare');
+      if(r.supplements?.length){
+        const candidates=el('div');
+        candidates.append(note(r.supplements.length===1?'补拍来源待核，请对照两端':'多条可能的补拍归属，逐条核对'));
+        for(const match of r.supplements){
+          const o=current.body.records[match.other],pair=line();
+          pair.append(png(o.icon,'原有工作图'),note(caption(o)+' · 可补 '+match.fields.join('、')));
+          button(pair,'核对归属',()=>{
+            choice.value=match.other;
+            comparison.replaceChildren(note('本次　'+r.pages.map(p=>p.name).join('、')),
+              note('历史　'+o.pages.map(p=>p.name).join('、')));
+            for(const field of match.fields)comparison.append(note(field+'　'+r.fields[field]));
+            comparison.append(note('确认是同一物品后可合并，再从历史条目逐项补齐。'));
+          });
+          candidates.append(pair);
+        }
+        control.append(candidates);
+      }
       choice.onchange=()=>comparison.replaceChildren();
       button(other,'合并到此物品',()=>change('link',{variant:variant.value,version:version.value,other:choice.value}),'projectLink');
       button(other,'比较并补齐',()=>compare(comparison,choice.value),'projectCompare');
@@ -215,7 +233,7 @@
     const controls=line();
     const query=input(controls,'查找名称或编号',term);
     const b=select(controls,'选择批次',[['','全部批次'],...Object.entries(batches).map(([k,v])=>[k,v.name+' · '+k.slice(0,6)])],batch);
-    const f=select(controls,'盘点状态',[['','全部状态'],['gaps','有缺项'],['unknown','入口待核'],['ready','已齐'],['unverified','未核准身份']],filter);
+    const f=select(controls,'盘点状态',[['','全部状态'],['gaps','有缺项'],['supplements','补拍待核'],['unknown','入口待核'],['ready','已齐'],['unverified','未核准身份']],filter);
     const versions=select(controls,'查看历史',[['','当前修订'],...current.events.map(e=>[e.rev,e.time+' · '+e.kind])],history);
     versions.onchange=()=>run(()=>load(versions.value));
     const count=note(''),split=el('div','','projectSplit'),list=el('div','','projectList'),pane=el('section','','projectDetail');
@@ -226,7 +244,7 @@
       batch=b.value;term=query.value;filter=f.value;
       const rows=Object.entries(records).sort((a,b)=>a[1].order-b[1].order).filter(([,r])=>(!batch||r.batch===batch)
         &&(!term||[r.fields['名称'],r.fields['编号']].some(s=>s?.includes(term)))
-        &&(!filter||({gaps:r.progress.missing.length,unknown:r.progress.unknown,ready:r.progress.complete,
+        &&(!filter||({gaps:r.progress.missing.length,supplements:r.supplements?.length,unknown:r.progress.unknown,ready:r.progress.complete,
                          unverified:!r.entity||!r.verified||!r.version})[filter]));
       count.textContent='当前筛选 '+rows.length+' 条 · 已齐 '+rows.filter(([,r])=>r.progress.complete).length+
         ' 条 · 科普入口待核 '+rows.filter(([,r])=>r.progress.unknown).length+' 条';

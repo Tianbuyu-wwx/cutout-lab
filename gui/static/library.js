@@ -695,7 +695,8 @@
       const timing=make('details','','libNote','libTiming');
       timing.append(make('summary','检索用时 '+(m.elapsed_ms/1000).toFixed(2)+' 秒'),
         note('建立索引 '+m.index_ms+' ms · 主图特征 '+m.feature_ms+' ms · 原图复核 '+m.verify_ms+
-          ' ms · 分组 '+m.group_ms+' ms · 复用图标特征 '+m.feature_hits+' 次，新计算 '+m.feature_misses+' 次'));
+          ' ms · 分组 '+m.group_ms+' ms · 复用图标特征 '+m.feature_hits+' 次，新计算 '+m.feature_misses+' 次'+
+          (m.supplementary||m.supplementary_failed?' · 副图补算 '+m.supplementary+'，失败 '+m.supplementary_failed:'')));
       tools.append(timing);
     }
     const gallery=div('libGroups');main.append(tools,note('按外观分组，仅供核对。点图片看详情，逐张勾选确认是同一物品的图。'),gallery);

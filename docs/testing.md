@@ -13,6 +13,10 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.6.0 采集会话与按需副图
+
+运行 `test_capture_sessions.py`、`test_projects.py` 和 `test_recovery.py`。目录用临时图片，窗口用模拟坐标、遮挡和焦点变化，断点测试在独立子进程注入退出，使用固定识别与模型输出，实际写图、合页和提交。测试不读取用户当前屏幕。人工另测混合缩放、遮挡与游戏帧时间。计时应分开完整墙钟、阶段累计和按需补算。禁止将静态回放时间视作游戏内响应时间。
+
 ## v1.5.0 本机项目库与跨批对照
 
 运行 `python -m unittest discover -s tests -p test_projects.py`。检查并发归档、跨项目同名隔离、版本与变体、明确留空、可见像素相同但编码不同、拆分撤销和损坏恢复。项目验收在临时目录进行，核对归档前后的工作包与工作区索引字节一致。

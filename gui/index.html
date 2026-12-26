@@ -185,6 +185,8 @@
       </select></label>
       <label>输出尺寸<select id="size"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1024 × 1024</option></select></label>
       <label class="check"><input type="checkbox" id="resumeJob" checked>续跑未完成的同批任务</label>
+      <label class="check" title="仅万象馆身份完整且主体像素完全相同时复用，每页文字照常读取"><input type="checkbox" id="reuseSubject">复用相同主体的抠图</label>
+      <label class="check" title="仅 BEN2，先有清晰且身份一致的基础页才延后科普页。要保留原图，拆分后可单独重跑"><input type="checkbox" id="deferPages">科普副图按需补算（BEN2）</label>
       <details class="gpu-budget" data-gpu-budget>
         <summary>显存预算</summary>
         <span id="gpuBudgetStatus">正在读取显存…</span>
@@ -251,7 +253,17 @@
         </label></div>
       <div class="srow"><label>日志</label>
         <button id="setLog" class="ghost">导出日志</button>
-        <span class="hint">日志含本地路径，分享前请检查内容</span></div>
+        <button id="setCache" class="ghost">检查缓存</button>
+        <span class="hint">仅导出耗时和计数，不含原始日志</span></div>
+      <div class="srow"><label for="setScope">快捷键范围</label>
+        <select id="setScope"><option value="all">全部屏幕</option><option value="target">仅锁定窗口</option></select>
+        <button class="ghost" id="resetTarget">解除锁定</button></div>
+      <div class="srow"><label class="check" style="width:auto;flex:auto"><input type="checkbox" id="setStable">窗口画面稳定再保存</label>
+        <label class="check"><input type="checkbox" id="setMute">静音采集，仍记录</label></div>
+      <p class="hint" id="scopeHelp">选择仅锁定窗口并保存。切到游戏，首次按键只锁定窗口，再按截图。重启需重新锁定。</p>
+      <div class="srow"><button id="captureRefresh" class="ghost">刷新采集记录</button>
+        <button id="captureImport" class="ghost">导入去重结果</button><span class="hint" id="captureTotal"></span></div>
+      <details><summary id="captureSummary">采集来源</summary><div id="captureList" class="hint" style="max-height:145px;overflow:auto;overflow-wrap:anywhere"></div></details>
       <div class="srow"><label>截图缓存</label>
         <button id="watchFolder" class="ghost">监听游戏截图目录</button>
         <button id="stopWatch" class="ghost">停止监听</button>
@@ -511,7 +523,7 @@ $('runMode').onchange = () => {
 let timer = null, launching = false;
 function lockInputs(busy){
   document.body.classList.toggle('pending',busy);
-  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
+  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
   if(!busy) $('mode').disabled=$('runMode').value!=='auto';
 }
 $('run').onclick = async () => {
@@ -527,7 +539,7 @@ $('run').onclick = async () => {
   $('stat').textContent = '启动中…';
   try {
   const r = await (await fetch('/api/runall',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({resume:$('resumeJob').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
+    body:JSON.stringify({resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
   if(r.error){
     $('stat').textContent = r.error;
     $('log').textContent = r.error;
@@ -792,6 +804,23 @@ async function importBundle(f){
 }
 
 /* ---------- 设置 ---------- */
+async function captureInfo(){
+  const info=await (await fetch('/api/inbox?details=1')).json();
+  $('captureTotal').textContent=info.count+' 张 · 积压 '+info.backlog+' · 重试 '+info.errors.length;
+  $('captureSummary').textContent=info.target+' · 来源 '+info.sources.length+' 份 '+info.warning;
+  $('captureList').replaceChildren(...info.errors.map(x=>'重试中 · '+x).concat(info.sources.map(
+    s=>[s.source,s.name,s.digest,s.duplicate?'同图，保留原件':s.tip].join(' · ')
+  )).map(label=>{const p=document.createElement('p');p.textContent=label;return p}));
+}
+$('captureRefresh').onclick=captureInfo;
+$('resetTarget').onclick=async()=>{
+  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"reset_target":true}'});
+  await captureInfo();
+};
+$('captureImport').onclick=async()=>{
+  $('settingsModal').classList.remove('on');
+  await $('toastImport').onclick();
+};
 $('settingsBtn').onclick=async()=>{
   await window.loadViewPreference();
   const c = await (await fetch('/api/settings')).json();
@@ -800,11 +829,28 @@ $('settingsBtn').onclick=async()=>{
   $('setMuseum').checked = !!L.museum;
   $('setParallel').checked = !!P.parallel3;
   $('setHotkey').value = c.hotkey || 'ctrl+alt+s';
-  $('setInboxPath').textContent = c.watch_folder || 'wiki截图/inbox';
+  $('setScope').value=c.target_only?'target':'all';
+  $('setStable').checked=!!c.stable;
+  $('setMute').checked=!!c.mute_tips;
+  $('setInboxPath').textContent = c.damaged?'截图配置损坏，保存时将备份原文件':(c.watch_folder || 'wiki截图/inbox');
+  await captureInfo();
   applyMuseumUI(L.museum);
   $('settingsModal').classList.add('on');
 };
 $('setClose').onclick=()=>$('settingsModal').classList.remove('on');
+$('setCache').onclick=async()=>{
+  const query=body=>fetch('/api/cache',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)}).then(r=>r.json());
+  const info=await query({});
+  const mb=x=>(x/1048576).toFixed(2)+' MB';
+  if(info.error){$('setInboxPath').textContent=info.error;return}
+  const protectedText=Object.entries(info.protected).map(([k,v])=>k+' '+mb(v)).join('，');
+  const summary='可清理 '+info.count+' 张缩略图，约 '+mb(info.bytes)+'。跳过旧格式或异常 '+info.skipped+' 张。保留各目录直接文件，'+protectedText;
+  $('setInboxPath').textContent=summary;
+  if(!info.count||!confirm(summary+'。清理后查看图片时重新生成，继续吗？'))return;
+  const r=await query({clean:true,token:info.token});
+  $('setInboxPath').textContent=r.error||('已释放缩略图 '+mb(r.freed)+'，跳过 '+r.skipped+' 张');
+};
 $('setParallel').onchange=async()=>{
   const r=await (await fetch('/api/parallel',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({parallel3:$('setParallel').checked})})).json();
@@ -839,8 +885,10 @@ $('setMuseum').onchange=async()=>{
 };
 $('setSave').onclick=async()=>{
   const r=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({hotkey:$('setHotkey').value.trim()||'ctrl+alt+s'})})).json();
-  $('setInboxPath').textContent = r.ok ? '已保存，重启软件后生效' : '保存失败';
+    body:JSON.stringify({hotkey:$('setHotkey').value.trim()||'ctrl+alt+s',target_only:$('setScope').value==='target',
+      stable:$('setStable').checked,mute_tips:$('setMute').checked})})).json();
+  $('setInboxPath').textContent = r.ok ? (r.backup?'原配置已备份。':'')+'已保存，快捷键组合重启后生效' : r.error||'保存失败';
+  await captureInfo();
 };
 $('setPreview').onclick=async()=>{
   const r=await (await fetch('/api/notify/preview',{method:'POST'})).json();
@@ -892,7 +940,7 @@ $('toastImport').onclick = async ()=>{
 setInterval(async ()=>{
   if(document.hidden || timer || $('runModal').classList.contains('on')) return;
   const j=await fetch('/api/inbox').then(r=>r.json()).catch(()=>null);
-  if(!j)return;
+  if(!j||j.muted)return;
   if((j.serial && j.serial!==lastSerial)||(!j.serial&&j.count>inboxSeen)){
     showToast(j.message||('新截图 '+(j.count-inboxSeen)+' 张'));
     lastSerial=j.serial;inboxSeen=j.count;

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import wraps
+from contextlib import ExitStack
 from pathlib import Path
 import hashlib
 import csv
@@ -188,7 +189,48 @@ def icon(row):
     return (dataset.DATA / name).read_bytes()
 
 
+class EvidenceIcons:
+    """Compute a deferred secondary page only when the verifier requests its visual vote."""
+    def __init__(self, stack):
+        self.workers = {}
+        self.stack = stack
+        self.rendered = self.failed = 0
+
+    def __call__(self, row):
+        plan = row.get("副页待算")
+        if not plan or row.get("图标"):
+            return icon(row)
+        from gui import app as studio
+        try:
+            if (not isinstance(plan,dict) or plan.get("size") not in (256,512,1024)
+                    or type(plan.get("cpu")) is not bool or row.get("标签页")!="万象科普"):
+                raise ValueError("副页参数无效")
+            path = title_evidence.Originals([row]).find(row)
+            if (not path or title_evidence.path_key(path)!=row.get("id")
+                    or hashlib.sha256(path.read_bytes()).hexdigest()!=row.get("原图摘要")):
+                raise ValueError("副页原件缺失或已改变")
+            cpu = plan["cpu"]
+            if cpu not in self.workers:
+                self.workers[cpu] = self.stack.enter_context(studio.CutoutWorker(cpu=cpu))
+            image,_,_ = studio.compute(dict(file=str(path),tpl="v3"),None,"single_ben2",None,
+                                         .8,plan["size"],worker=self.workers[cpu])
+            if hashlib.sha256(path.read_bytes()).hexdigest()!=row.get("原图摘要"):
+                raise ValueError("副页已变化")
+            stream=io.BytesIO()
+            image.save(stream,format="PNG")
+            self.rendered += 1
+            return stream.getvalue()
+        except (OSError,ValueError,RuntimeError,KeyError,TypeError) as exc:
+            self.failed += 1
+            raise ValueError("副页补算失败，请检查原件或单独重跑") from exc
+
+
 def search(data):
+    with ExitStack() as stack:
+        return _search(data, EvidenceIcons(stack))
+
+
+def _search(data, evidence_icons):
     started = perf_counter()
     hits, misses = _FEATURES.hits, _FEATURES.misses
     requested = data.get("ids")
@@ -203,7 +245,7 @@ def search(data):
     indexed = perf_counter()
     edits = proofdata.load_corr()
     original = dataset.load()
-    verifier = library_verify.Verifier(original["details"], index, icon, _FEATURES.extract)
+    verifier = library_verify.Verifier(original["details"], index, evidence_icons, _FEATURES.extract)
     before = {proofdata.record_id(r):r for r in original["details"]}
     results, unassigned = [], []
     feature_time = verify_time = 0.
@@ -231,7 +273,10 @@ def search(data):
         edited = (source.get("身份字段已修订") or "名称" in edits.get(rid,{}) or any(
                   row.get(k) != source.get(k) for k in library_verify.IDENTITY))
         tick = perf_counter()
+        failed = evidence_icons.failed
         result = verifier.verify(source, feature, result, edited=edited)
+        if evidence_icons.failed!=failed:
+            result.update(status="insufficient",reason="副页补算失败，请核对原件或拆分后单独重跑")
         verify_time += perf_counter() - tick
         if result["status"] == "candidate" and edited:
             result.update(status="insufficient", reason="身份字段已修订，请对照原图和修订内容")
@@ -263,7 +308,8 @@ def search(data):
     metrics = dict(elapsed_ms=round((end-started)*1000), index_ms=round((indexed-started)*1000),
                    feature_ms=round(feature_time*1000), verify_ms=round(verify_time*1000),
                    group_ms=round((end-tick)*1000), feature_hits=_FEATURES.hits-hits,
-                   feature_misses=_FEATURES.misses-misses)
+                   feature_misses=_FEATURES.misses-misses, supplementary=evidence_icons.rendered,
+                   supplementary_failed=evidence_icons.failed)
     return dict(revision=snap["revision"], batch_id=batch_id(), results=results,
                 groups=groups, metrics=metrics)
 

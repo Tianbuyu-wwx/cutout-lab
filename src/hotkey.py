@@ -31,9 +31,14 @@ GROUP_WINDOW = 3.0      # 3 秒内连拍算一组
 
 def load_cfg() -> dict:
     try:
-        return json.loads(CFG.read_text(encoding="utf-8"))
-    except Exception:
+        value = json.loads(CFG.read_text(encoding="utf-8"))
+        if isinstance(value, dict) and type(value.get("target_only", False)) is bool:
+            return value
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        pass
+    return {"capture_disabled": True}
 
 
 def parse_hotkey(s: str):
@@ -73,8 +78,18 @@ def ensure_notify() -> None:
 
 def grab_and_save(tag: str = "") -> Path | None:
     from PIL import ImageGrab
+    from capture_scope import physical_pixels, scope
+    cfg = load_cfg()
+    if cfg.get("capture_disabled"):
+        raise ValueError("截图配置损坏，请在设置中重新保存")
+    if cfg.get("target_only"):
+        with physical_pixels():
+            im = scope.capture(cfg.get("stable"))
+        if im is None:
+            return None
+    else:
+        im = ImageGrab.grab(all_screens=True)
     INBOX.mkdir(parents=True, exist_ok=True)
-    im = ImageGrab.grab(all_screens=True)
     name = datetime.now().strftime("%Y_%m_%d %H_%M_%S_%f") + (f"_{tag}" if tag else "") + ".png"
     dst = INBOX / name
     temp = dst.with_suffix(".partial")
@@ -108,8 +123,15 @@ def start() -> bool:
                     p = grab_and_save()
                     if p:
                         watch.wake.set()
-                except Exception:
-                    pass
+                        watch.warning = ""
+                    else:
+                        watch.warning = "已锁定窗口，再按一次截图"
+                        if not watch.muted:
+                            notify(0, watch.warning)
+                except Exception as exc:
+                    watch.warning = str(exc) if isinstance(exc, ValueError) else "截图失败，请检查权限与窗口"
+                    if not watch.muted:
+                        notify(0, watch.warning)
 
     t = threading.Thread(target=run, daemon=True)
     t.start()

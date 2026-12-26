@@ -46,6 +46,18 @@ def safe_name(s: str) -> str:
     return re.sub(r'[\\/:*?"<>|]', "_", (s or "").strip()) or "未命名"
 
 app = Flask(__name__)
+
+
+@app.before_request
+def local_only():
+    if request.host.split(":")[0] not in ("localhost", "127.0.0.1"):
+        return jsonify(error="只接受本机访问"), 403
+    if request.headers.get("Origin") not in (None, request.host_url.rstrip("/")) or request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return jsonify(error="请在当前本机窗口操作"), 403
+    if request.is_json and not isinstance(request.get_json(silent=True), dict):
+        return jsonify(error="请求内容应为对象"), 400
+
+
 from gui import review_api, library_api, mask_api, project_api
 TPL_KEYS = {"v0": "A", "v1": "C", "v2": "B", "v3": "D", "single": "S"}
 LAYOUT_TPL = {LABELS[key]: tpl for tpl, key in TPL_KEYS.items()}
@@ -192,21 +204,99 @@ def api_images():
     return jsonify(out)
 
 
+THUMB_LOCK = threading.RLock()
+
+
+def _plain(path):
+    return not path.is_symlink() and not getattr(path,"is_junction",lambda:False)()
+
+
+def _managed_cache():
+    base = ROOT/"out"
+    folder = base/"thumbs"
+    if not _plain(base) or not _plain(folder) or folder.resolve()!=ROOT.resolve()/"out"/"thumbs":
+        raise ValueError("缓存目录需为本机普通目录")
+    return folder
+
+
+def cache_inventory():
+    folder = _managed_cache()
+    candidates = []
+    skipped = 0
+    for jpg in folder.glob("*.jpg"):
+        stamp = jpg.with_suffix(".owned")
+        try:
+            if (not re.fullmatch(r"[a-f0-9]{24}\.jpg",jpg.name) or not _plain(jpg) or not _plain(stamp)
+                    or not stamp.is_file() or stamp.stat().st_size!=64 or jpg.stat().st_size>8*1024*1024):
+                skipped += 1
+                continue
+            sha = hashlib.sha256(jpg.read_bytes()).hexdigest()
+            if sha!=stamp.read_text("ascii"):
+                skipped += 1
+                continue
+            stat = jpg.stat()
+            candidates.append((jpg.name,stat.st_size,stat.st_mtime_ns,sha))
+        except (OSError,ValueError):
+            skipped += 1
+    return sorted(candidates),skipped
+
+
+@app.post("/api/cache")
+def api_cache():
+    data = request.get_json(silent=True) or {}
+    with THUMB_LOCK:
+        try:
+            files,skipped = cache_inventory()
+            token = hashlib.sha256(json.dumps(files).encode()).hexdigest()
+            if data.get("clean") is True:
+                if data.get("token")!=token:
+                    return jsonify(error="缓存已变化，请重新预览"),409
+                freed = 0
+                for name,size,mtime,sha in files:
+                    path = _managed_cache()/name
+                    try:
+                        if (not _plain(path) or not _plain(path.with_suffix(".owned"))
+                                or path.stat().st_mtime_ns!=mtime or hashlib.sha256(path.read_bytes()).hexdigest()!=sha):
+                            skipped += 1
+                            continue
+                        path.unlink()
+                        freed += size
+                        path.with_suffix(".owned").unlink()
+                    except OSError:
+                        skipped += 1
+                return jsonify(freed=freed,skipped=skipped)
+            protected = {}
+            for label,folder in (("工作区",ROOT/"out/wiki_data"),("断点",ROOT/"out/wiki_data/_pending"),
+                                  ("备份",ROOT/"out/wiki_data/_history"),("项目",ROOT/"out/projects")):
+                if _plain(folder) and _plain(folder.parent):
+                    protected[label] = sum(p.stat().st_size for p in folder.glob("*") if _plain(p) and p.is_file())
+            return jsonify(token=token,count=len(files),bytes=sum(f[1] for f in files),skipped=skipped,protected=protected)
+        except (ValueError,OSError):
+            return jsonify(error="目录不可用或存在链接，未清理异常路径"),400
+
+
 @app.get("/api/thumb/<path:img_id>")
 def api_thumb(img_id):
+    with THUMB_LOCK:
+        return _thumbnail(img_id)
+
+
+def _thumbnail(img_id):
     it = BY_ID.get(img_id)
     if not it:
         return "not found", 404
-    cache = ROOT / "out" / "thumbs"
-    cache.mkdir(parents=True, exist_ok=True)
     src = Path(it["file"])
     try:
+        cache = _managed_cache()
+        cache.mkdir(parents=True, exist_ok=True)
         stat = src.stat()
         edge = request.args.get("size", default=512, type=int)
         edge = 320 if edge <= 320 else 512 if edge <= 512 else 768
         version = f"hd1\0{edge}\0{src}\0{stat.st_mtime_ns}\0{stat.st_size}"
         key = hashlib.sha256(version.encode("utf-8")).hexdigest()[:24]
         dst = cache / f"{key}.jpg"
+        if not _plain(dst):
+            return "not found",404
         if not dst.is_file():
             from dataset import atomic_path
             with Image.open(src) as original:
@@ -214,9 +304,12 @@ def api_thumb(img_id):
             im.thumbnail((edge, edge), Image.LANCZOS)
             with atomic_path(dst) as temp:
                 im.save(temp, format="JPEG", quality=93, subsampling=0)
+            with atomic_path(dst.with_suffix(".owned")) as temp:
+                temp.write_text(hashlib.sha256(dst.read_bytes()).hexdigest(),encoding="ascii")
+        content = dst.read_bytes()
     except (OSError, ValueError, Image.DecompressionBombError):
         return "not found", 404
-    resp = send_file(dst, mimetype="image/jpeg")
+    resp = send_file(io.BytesIO(content), mimetype="image/jpeg")
     resp.headers["Cache-Control"] = "no-store"
     return resp
 
@@ -450,18 +543,35 @@ def send_original(src):
 CONFIG = ROOT / "out" / "gui_config.json"
 
 
-def load_cfg() -> dict:
+def read_config(path):
     try:
-        return json.loads(CONFIG.read_text(encoding="utf-8"))
-    except Exception:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(value, dict):
+            return value
+    except FileNotFoundError:
         return {}
+    except ValueError:
+        pass
+    return None
+
+
+def load_cfg() -> dict:
+    return read_config(CONFIG) or {}
+
+
+def write_config(path, value):
+    from dataset import atomic_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if read_config(path) is None:
+        backup = path.with_suffix(".broken-"+uuid4().hex+".json")
+        with atomic_path(backup) as temp:
+            temp.write_bytes(path.read_bytes())
+    with atomic_path(path) as temp:
+        temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def save_cfg(d: dict) -> None:
-    from dataset import atomic_path
-    CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_path(CONFIG) as temp:
-        temp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_config(CONFIG, d)
 
 
 def commit_inputs(images, folders, excluded):
@@ -690,6 +800,10 @@ def api_runall():
         args = [*source_args, "--mode", mode, "--layout", layout, "--model", model, "--size", str(size)]
         if d.get("resume"):
             args.append("--resume")
+        if d.get("reuse_subject") is True:
+            args.append("--reuse-subject")
+        if d.get("defer_pages") is True:
+            args.append("--defer-pages")
         if not cfg.get("parallel3", True):
             args.append("--no-resident-gpu")
         with log.open("w", encoding="utf-8", errors="ignore") as stream:
@@ -1194,8 +1308,11 @@ INBOX = ROOT / "wiki截图" / "inbox"
 
 @app.get("/api/inbox")
 def api_inbox():
+    from capture_watch import watch
+    from capture_scope import scope
     paths, serial, message = inbox_files()
-    return jsonify(count=len(paths),serial=serial,message=message,
+    info = watch.report() if request.args.get("details") else dict(muted=watch.muted)
+    return jsonify(count=len(paths),serial=serial,message=message,target=scope.label,**info,
                    files=[{"name":p.name,"mtime":int(p.stat().st_mtime)} for p in paths if p.exists()])
 
 
@@ -1401,19 +1518,25 @@ def api_parallel_set():
 
 @app.post("/api/log/export")
 def api_log_export():
-    """把日志打包到下载目录，方便发给我看。"""
+    """Only numeric diagnostics. Neither local paths nor raw exception text are shareable."""
     import zipfile
+    from dataset import atomic_path
     files = [ROOT / "out" / "gui.log", ROOT / "out" / "gui_run.log"]
     files = [f for f in files if f.exists()]
     if not files:
         return jsonify({"error": "还没有日志文件"}), 404
-    dst = Path.home() / "Downloads" / time.strftime("cutout-log_%Y%m%d_%H%M.zip")
-    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in files:
-            z.write(f, f.name)
-        cfg = ROOT / "out" / "gui_config.json"
-        if cfg.exists():
-            z.write(cfg, "gui_config.json")
+    dst = Path.home() / "Downloads" / ("cutout-log_"+uuid4().hex[:12]+".zip")
+    dst.parent.mkdir(exist_ok=True)
+    diagnostics = {}
+    for path in files:
+        with path.open("rb") as f:
+            f.seek(max(0,path.stat().st_size-4*1024*1024))
+            lines = f.read().decode("utf-8","replace").splitlines()
+        diagnostics[path.name] = dict(bytes=path.stat().st_size, tail_lines=len(lines),
+            failures=sum("失败" in s or "ERROR" in s for s in lines),
+            elapsed_ms=[int(m[1]) for s in lines if (m:=re.match(r"^\[\d+/\d+\] (\d{1,9})ms ",s))][-1000:])
+    with atomic_path(dst) as tmp, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("diagnostics.json", json.dumps(diagnostics))
     return jsonify({"ok": True, "path": str(dst),
                     "size": dst.stat().st_size})
 
@@ -1435,19 +1558,26 @@ def api_layout_set():
 
 @app.get("/api/settings")
 def api_settings_get():
-    try:
-        return jsonify(json.loads(NCFG.read_text(encoding="utf-8")))
-    except Exception:
-        return jsonify({})
+    value = read_config(NCFG)
+    return jsonify(value if value is not None else dict(damaged=True, target_only=True))
 
 
 @app.post("/api/settings")
 def api_settings_set():
+    from capture_scope import scope
     d = request.json or {}
-    try:
-        cur = json.loads(NCFG.read_text(encoding="utf-8"))
-    except Exception:
-        cur = {}
+    cur = read_config(NCFG)
+    damaged = cur is None
+    if damaged:
+        cur = dict(target_only=True)
+    allowed = {"hotkey","x","y","watch_folder","target_only","stable","mute_tips","reset_target"}
+    if set(d)-allowed or any(type(d[k]) is not bool for k in ("stable","mute_tips","target_only","reset_target") if k in d):
+        return jsonify(error="截图设置格式无效"),400
+    if any(d.get(k) is not None and type(d[k]) is not int for k in ("x","y")):
+        return jsonify(error="提示窗位置无效"),400
+    if "hotkey" in d and (not isinstance(d["hotkey"],str) or not re.fullmatch(r"(?i)(?:(?:ctrl|alt|win|shift)\+)*[a-z0-9]",d["hotkey"])):
+        return jsonify(error="请使用组合键加单个字母或数字"),400
+    reset = d.pop("reset_target",False) or ("target_only" in d and d["target_only"] != cur.get("target_only",False))
     if d.get("watch_folder") and not isinstance(d["watch_folder"],str):
         return jsonify(error="目录格式无效"),400
     if d.get("watch_folder"):
@@ -1455,9 +1585,10 @@ def api_settings_set():
         if not watch_path.is_absolute() or not watch_path.is_dir():
             return jsonify(error="请选择有效的本地图片目录"),400
     cur.update({k: v for k, v in d.items() if v is not None or k in ("x", "y")})
-    NCFG.parent.mkdir(parents=True, exist_ok=True)
-    NCFG.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
-    return jsonify({"ok": True, "config": cur})
+    write_config(NCFG,cur)
+    if reset:
+        scope.reset()
+    return jsonify({"ok": True, "config": cur, "backup": damaged})
 
 
 @app.post("/api/notify/preview")

@@ -19,6 +19,7 @@ from itertools import islice
 from pathlib import Path
 from hashlib import sha256
 from uuid import uuid4
+from collections import OrderedDict
 
 import cv2
 import numpy as np
@@ -189,23 +190,76 @@ def prepared_images(files, layout, prefetch, can_prefetch, prepare=prepare_image
             path = next_path
 
 
-def staged_cutouts(images, engine, mode, size):
+def staged_cutouts(images, engine, mode, size, read=recognize_image, infer=cutout_images):
     while group := list(islice(images, engine.rotation_batch_size(MODES[mode]))):
         if len(group) == 1:
             path, prepared = group[0]
-            yield path, recognize_image(path, prepared), None
+            yield path, read(path, prepared), None
             continue
         jobs = {i: (prepared[2][0], prepared[0]) for i, (_, prepared) in enumerate(group)
                 if prepared[2] is not None and prepared[0] != "A"}
         if jobs:
             print(f"  · 正在对本组 {len(jobs)} 张轮换推理…", flush=True)
-        finished = dict(zip(jobs, cutout_images(list(jobs.values()), engine, mode=mode, size=size))) if jobs else {}
+        finished = dict(zip(jobs, infer(list(jobs.values()), engine, mode=mode, size=size))) if jobs else {}
         for i, (path, prepared) in enumerate(group):
-            yield path, recognize_image(path, prepared), finished.pop(i, None)
+            yield path, read(path, prepared), finished.pop(i, None)
+
+
+def subject_key(img, fields):
+    """Never reuse an identity decision. Only the exact model input may share a mask."""
+    from cutout import model_box
+    identity = tuple(fields.get(k) or "" for k in ("类别","编号","名称","游戏","版本","变体"))
+    if not all(identity[:3]) or fields.get("备注") or str(identity[2]).startswith("未命名"):
+        return None
+    box = tuple(model_box(img, "D"))
+    pixels = img.crop(box).convert("RGBA")
+    return identity, img.size, box, sha256(pixels.tobytes()).digest()
+
+
+def page_identity(fields):
+    key = tuple(fields.get(k) or "" for k in ("类别","编号","名称","尺寸","游戏","版本","变体"))
+    if (not all(key[:4]) or str(key[2]).startswith("未命名") or fields.get("备注") or fields.get("疑点")
+            or fields.get("名称来源","OCR")!="OCR" or fields.get("处理错误")):
+        return None
+    return key
+
+
+def remember_primary(primaries, row):
+    key = page_identity(row)
+    metrics = row.get("cutout",{})
+    if (key and row.get("标签页")=="基础信息" and row.get("简介") and row.get("图标")
+            and metrics.get("contrast_coverage",1)>=.90 and max(metrics.get("edge_hits") or [0])<3):
+        primaries.setdefault(key,row["id"])
+
+
+class BatchTimes:
+    def __init__(self):
+        self.start = time.perf_counter()
+        self.spans = {}
+        self.first = None
+
+    def run(self, phase, fn, *args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            self.spans.setdefault(phase, []).append((start,time.perf_counter()))
+
+    def ms(self):
+        return round(1000*(time.perf_counter()-self.start))
+
+    def summary(self):
+        result = {}
+        for phase, spans in self.spans.items():
+            ms = [1000*(b-a) for a,b in spans]
+            result[phase] = dict(n=len(ms), sum_ms=round(sum(ms)), p95_ms=round(float(np.percentile(ms,95)),2),
+                                 span_ms=round(1000*(max(b for a,b in spans)-min(a for a,b in spans))))
+        return result
 
 
 def main():
     global OUT
+    times = BatchTimes()
     ap = argparse.ArgumentParser()
     ap.add_argument("folder", nargs="?")
     ap.add_argument("--input-list", type=Path, help="UTF-8 JSON 图片绝对路径清单")
@@ -221,6 +275,9 @@ def main():
                     help="根据显存与内存为融合分配 GPU 和 CPU")
     ap.add_argument("--output", type=Path, default=OUT)
     ap.add_argument("--resume", action="store_true", help="恢复同一未完成批次")
+    ap.add_argument("--reuse-subject", action="store_true", help="万象馆相同主体复用，默认逐页")
+    ap.add_argument("--defer-pages", action="store_true", help="BEN2 已有完整基础页时，科普副页仅在检索需要时补算")
+    ap.add_argument("--no-prefetch", action="store_true", help="停用下一页预读取")
     args = ap.parse_args()
 
     if bool(args.folder) == bool(args.input_list):
@@ -258,7 +315,8 @@ def main():
     # 同一批次的图片顺序可以改变。模型、模板或识别逻辑变更后应重新计算。
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
     for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
-                SRC / "cutout.py", SRC / "matting.py", *sorted((ROOT / "templates").glob("*.json"))]:
+                SRC / "cutout.py", SRC / "matting.py", SRC / "field_evidence.py", SRC / "journal.py", SRC / "capture_watch.py",
+                *sorted((ROOT / "templates").glob("*.json"))]:
         signature.update(dep.read_bytes())
     from cutout import MODELS
     relevant_models = set(MODES[args.model])
@@ -269,8 +327,10 @@ def main():
         if model_path.exists():
             stat = model_path.stat()
             signature.update(str((stat.st_size,stat.st_mtime_ns)).encode())
+    signature.update(str(dataset_mod.load()["meta"].get("import_id","")).encode())
     batch = signature.hexdigest()
-    progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, 1])
+    progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
+                              args.cpu, args.defer_pages, 2])
     pending, ready, keys_by_path = [], {}, {}
     for f in files:
         try:
@@ -278,12 +338,14 @@ def main():
         except OSError:
             pass
         entry = progress.get(f) if args.resume and f in keys_by_path else None
-        if entry:
+        if entry and not entry["row"].get("副页待算"):
             ready[f] = entry
         else:
             pending.append(f)
     if ready:
         print(f"断点恢复 {len(ready)} 张，剩余 {len(pending)} 张", flush=True)
+    if progress.rejected:
+        print(f"校验未通过，重新处理 {progress.rejected} 张", flush=True)
     limit_ocr_cpu(min(2, max(1, (os.cpu_count() or 2)//2)))
     cv2.setNumThreads(1 if args.model == ASSISTED_MODE else 2)
     used_icons = {(record.get("图标") or "").casefold() for record in dataset_mod.load()["details"]}
@@ -297,23 +359,39 @@ def main():
     engine = Models(cpu=args.cpu or assisted, resident_gpu=args.resident_gpu, threads=2 if assisted or limited else 4)
     backup_name = dataset_mod.backup()
     plan = engine.plan(MODES[args.model]) if args.mode == "auto" else None
-    prefetch = plan.prefetch if plan else 0
+    prefetch = plan.prefetch if plan and not args.no_prefetch and not limited else 0
     warned_gpu = False
+    reuse = bool(args.reuse_subject and plan and not limited and not plan.rotate_gpu and not assisted)
+    subjects = OrderedDict()
+    defer = args.defer_pages and args.mode=="auto" and args.model=="single_ben2"
+    primaries = {}
+    counts = dict(resumed=len(ready), subjects=0, reused=0, deferred=0, retries=0, pages=len(files))
 
-    def make_icon(img, key, name, path, prepared_icon):
+    def make_icon(img, key, name, path, prepared_icon, fields=None):
         nonlocal warned_gpu
         if args.mode == "manual":
             return None, {}
         if isinstance(prepared_icon, Exception):
             raise prepared_icon
+        if reuse and (available_ram_mib() or 0)<4096:
+            subjects.clear()
+        cache_key = subject_key(img, fields) if reuse and fields and engine.can_prefetch() else None
+        cached = subjects.get(cache_key)
+        if cached:
+            counts["reused"] += 1
+            saved, meta = cached
+            prepared_icon = saved, None, dict(meta, model_ms={}, providers={}, reused=True)
+        else:
+            counts["subjects"] += 1
         if prepared_icon is None:
-            prepared_icon = cutout_image(img, key, engine.predict, mode=args.model, size=args.size)
+            prepared_icon = times.run("cutout",cutout_image,img, key, engine.predict, mode=args.model, size=args.size)
         icon, _, metrics = prepared_icon
         # 高对比主体大面积缺失才重算，显卡探测失败和低内存时保留疑点。
         if (args.model == "single_u2" and key == "D" and metrics.get("contrast_coverage",1) < .78
                 and (available_ram_mib() or 0) >= 4096):
             try:
-                candidate, _, retry = cutout_image(img, key, engine.predict, mode="single_ben2", size=args.size)
+                counts["retries"] += 1
+                candidate, _, retry = times.run("retry",cutout_image,img, key, engine.predict, mode="single_ben2", size=args.size)
                 if retry.get("contrast_coverage",0) > max(.90,metrics["contrast_coverage"]+.20):
                     retry["retry_from"] = {"method":args.model, "coverage":metrics["contrast_coverage"]}
                     icon,metrics = candidate,retry
@@ -329,7 +407,13 @@ def main():
             target = OUT / f"{safe}_{suffix}.png"
             suffix += 1
         used_icons.add(target.name.casefold())
-        dataset_mod.write_icon(icon, target)
+        times.run("write",dataset_mod.write_icon,icon,target)
+        if (cache_key and not cached and tuple(metrics.get("crop_box",()))==cache_key[2]
+                and not metrics.get("retry_from") and not metrics.get("retry_error")
+                and metrics.get("contrast_coverage",1)>=.78):
+            subjects[cache_key] = (icon, metrics)
+            if len(subjects)>max(4, 16*512**2//args.size**2):
+                subjects.popitem(last=False)
         return target, metrics
 
     t0 = time.perf_counter()
@@ -348,16 +432,26 @@ def main():
         if plan.rotate_gpu:
             print(f"  · 模型分批轮换，每组最多 {engine.rotation_batch_size(MODES[args.model])} 张。", flush=True)
         print(f"  · 每次推理 1 张，后台预取 {prefetch} 张。", flush=True)
+    def decode(path, layout):
+        return times.run("decode_layout",load_image,path,layout)
+    def read(path, item):
+        return times.run("ocr",recognize_image,path,item)
+    if args.reuse_subject:
+        print("  · 相同主体复用"+("已启用，每页独立 OCR" if reuse else "不可用，按原流程处理"), flush=True)
     if plan and plan.rotate_gpu:
-        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch, prepare=load_image)
-        staged_images = staged_cutouts(images, engine, args.model, args.size)
+        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch, prepare=decode)
+        staged_images = staged_cutouts(images, engine, args.model, args.size, read,
+            lambda *a,**kw: times.run("rotate",cutout_images,*a,**kw))
     else:
-        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch)
+        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch,
+                                 prepare=lambda p,l:read(p,decode(p,l)))
         staged_images = ((path, prepared, None) for path, prepared in images)
     def with_history():
         for path in files:
             if path in ready:
                 saved = ready.pop(path)
+                if defer:
+                    remember_primary(primaries,saved["row"])
                 (captures if saved["kind"] == "capture" else details).append(saved["row"])
                 yield None
             else:
@@ -388,7 +482,13 @@ def main():
 
             if cls_key == "D":
                 md = fields
-                icon, metrics = make_icon(img, cls_key, md.get("名称"), p, prepared_icon)
+                primary = primaries.get(page_identity(md)) if defer and md.get("标签页")=="万象科普" else None
+                if primary:
+                    counts["deferred"] += 1
+                    icon, metrics = None, {}
+                    print(f"  · 已读 {i} 页，已处理主体 {counts['subjects']}，按需补算副页 {counts['deferred']}")
+                else:
+                    icon, metrics = make_icon(img, cls_key, md.get("名称"), p, prepared_icon, md)
                 details.append({
                     "id": rid, "名称": md.get("名称", ""), "版式": MUSEUM,
                     "原始标题": md.get("原始标题", ""),
@@ -412,6 +512,10 @@ def main():
                     "_ts": ts.isoformat() if ts else None,
                     "cutout": metrics, "首次获得文案": "", "匹配方式": "",
                 })
+                if primary:
+                    details[-1]["副页待算"] = dict(primary=primary, size=args.size, cpu=args.cpu)
+                elif defer:
+                    remember_primary(primaries,details[-1])
                 _tot = int((time.perf_counter() - t_item) * 1000)
                 print(f"[{i}/{len(files)}] {_tot}ms | {p.name} | "
                       f"{MUSEUM}·{md.get('名称') or '空'}（{md.get('标签页')}）", flush=True)
@@ -454,6 +558,8 @@ def main():
                             "首次获得文案": "", "匹配方式": "", "_ts": None, "处理错误": str(e)})
 
         finally:
+            if times.first is None:
+                times.first = times.ms()
             if checkpoint is not None:
                 try:
                     if captures and captures[-1].get("_path") == str(p.resolve()):
@@ -499,14 +605,14 @@ def main():
     museum = [r for r in details if r["版式"] == MUSEUM]
     if museum:
         n_before = len(museum)
-        merge_museum_pages(museum)
+        times.run("merge",merge_museum_pages,museum)
         details = [r for r in details if r["版式"] != MUSEUM] + museum
         print(f"\n万象馆合并：{n_before} → {len(museum)} 条", flush=True)
     if not captures and all("处理错误" in row for row in details):
         raise SystemExit("所有图片处理失败，已保留上一次成果。请查看上方错误。")
     # Every newly committed job has its own correction namespace, including
     # jobs using previously checkpointed images or reusing the same paths.
-    meta = dataset_mod.save(details, captures, source=source, import_id=uuid4().hex,
+    meta = times.run("commit",dataset_mod.save,details, captures, source=source, import_id=uuid4().hex,
                             backup_first=False, backup_name=backup_name)
     for f, key in keys_by_path.items():
         try:
@@ -514,6 +620,16 @@ def main():
         except OSError as exc:
             print(f"未清理进度：{exc}", flush=True)
     print(f"已写入（备份上一份：{meta.get('backup_of_previous') or '无'}）")
+    print(f"主体处理 {counts['subjects']}，复用 {counts['reused']}，补算 {counts['retries']}，成品记录 {len(details)}")
+    try:
+        profile = dict(**counts, wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
+                       model=args.model, size=args.size, prefetch=prefetch, cpu=args.cpu or assisted,
+                       planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
+                       failed=sum(bool(d.get("处理错误")) for d in details))
+        with dataset_mod.atomic_path(OUT/"_timing.json") as tmp:
+            tmp.write_text(json.dumps(profile,indent=2),encoding="utf-8")
+    except Exception:
+        print("耗时统计写入失败，成品已保存。")
 
     matched = sum(1 for c in captures if c["match"])
     print(f"\n详情 {len(details)}，弹窗 {len(captures)}，匹配成功 {matched}，"

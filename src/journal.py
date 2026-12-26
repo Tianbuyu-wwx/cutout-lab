@@ -14,6 +14,7 @@ class Journal:
         self.folder = root / "_pending"
         self.folder.mkdir(exist_ok=True)
         self.hits = 0
+        self.rejected = 0
 
     def key(self, path):
         fingerprint = hashlib.sha256()
@@ -26,27 +27,40 @@ class Journal:
 
     def get(self, path):
         try:
-            entry = json.loads(self.key(path).read_text(encoding="utf-8"))
+            key = self.key(path)
+            if not key.exists():
+                return None
+            entry = json.loads(key.read_text(encoding="utf-8"))
+            checksum = entry.pop("checksum")
+            if checksum != self.checksum(key, entry):
+                raise ValueError("进度校验失败")
             icon = entry["row"].get("图标")
             if entry["kind"] not in ("detail","capture"):
-                return None
+                raise ValueError("未知进度类型")
             if icon:
                 if not is_icon_name(icon):
-                    return None
+                    raise ValueError("成品路径无效")
                 if hashlib.sha256((self.root / icon).read_bytes()).hexdigest()!=entry["png"]:
-                    return None
+                    raise ValueError("成品内容已变")
                 with Image.open(self.root / icon) as im:
                     im.verify()
             self.hits += 1
             return entry
-        except (OSError, ValueError, KeyError, AttributeError, SyntaxError):
+        except (OSError, ValueError, KeyError, AttributeError, SyntaxError, TypeError):
+            self.rejected += 1
             return None
+
+    @staticmethod
+    def checksum(key, entry):
+        return hashlib.sha256((key.stem+json.dumps(entry,sort_keys=True)).encode()).hexdigest()
 
     def put(self, key, row, kind):
         icon = row.get("图标")
         checksum = hashlib.sha256((self.root / icon).read_bytes()).hexdigest() if icon else ""
+        entry = {"kind":kind,"row":row,"png":checksum}
+        entry["checksum"] = self.checksum(key, entry)
         with atomic_path(key) as tmp:
-            tmp.write_text(json.dumps({"kind":kind,"row":row,"png":checksum}, ensure_ascii=False), encoding="utf-8")
+            tmp.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
 
 
 def join_pages(rows, join):

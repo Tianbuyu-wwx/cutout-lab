@@ -90,8 +90,13 @@ def atomic_path(path):
 
 
 def write_icon(icon, path):
+    from PIL import Image
     with atomic_path(path) as tmp:
         icon.save(tmp, format="PNG")
+        with Image.open(tmp) as check:
+            if check.format != "PNG" or check.size != icon.size:
+                raise ValueError("图标写入校验失败")
+            check.verify()
 
 
 def is_icon_name(name):

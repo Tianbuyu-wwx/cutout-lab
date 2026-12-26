@@ -40,7 +40,9 @@ def save_position(x, y):
     cfg.update(x=x, y=y)
     try:
         CFG.parent.mkdir(parents=True, exist_ok=True)
-        CFG.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        from dataset import atomic_path
+        with atomic_path(CFG) as tmp:
+            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
         pass
 
@@ -107,7 +109,7 @@ class Toast:
         x = cfg["x"] if cfg["x"] is not None else area.Left + (area.Width - self.root.Width) // 2
         self.base_y = cfg["y"] if cfg["y"] is not None else area.Bottom - self.root.Height - 48
         self.alpha = max(0.1, min(1.0, cfg["alpha"]))
-        text = "已截图" if count <= 1 else f"已连拍 {count} 张"
+        text = "未截图" if not count else ("已截图" if count == 1 else f"已连拍 {count} 张")
         self.txt.Text = f"{text}\n{tip or '已保存到 inbox'}"
         self.root.Location = Point(x, self.base_y + 26)
         self.root.Opacity = 0.15
@@ -120,10 +122,14 @@ class Toast:
         if self.owner is not None and self.owner.HasExited:
             Application.ExitThread()
             return
+        latest = None
         try:
-            self.show(*self.requests.get_nowait())
+            while True:
+                latest = self.requests.get_nowait()
         except Empty:
             pass
+        if latest:
+            self.show(*latest)
         if not self.root.Visible:
             return
         now = time.monotonic()

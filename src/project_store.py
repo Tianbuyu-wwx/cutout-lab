@@ -142,6 +142,34 @@ def completeness(r):
                 r["verified"] and r.get("entity") and r.get("version") and not r["conflicts"]))
 
 
+def supplements(records):
+    """Find verified counterparts across batches, never link by time proximity."""
+    def key(r):
+        f = r["fields"]
+        if not r["museum"] or not r["verified"] or r["conflicts"] or not r["version"]:
+            return None
+        identity = r["category"],r["version"],r["variant"],f.get("编号"),f.get("名称")
+        return identity if all(identity[:2]+identity[3:]) else None
+    groups = {}
+    for rid,r in records.items():
+        if r["entity"] and key(r):
+            groups.setdefault(key(r),[]).append((rid,r))
+    for r in records.values():
+        if r["entity"] or not key(r):
+            continue
+        own = r["fields"]
+        for rid,other in groups.get(key(r),[]):
+            prior = other["fields"]
+            if other["batch"] == r["batch"] or any(own.get(k) and prior.get(k) and own[k]!=prior[k]
+                                                    for k in ("尺寸","学名","地区","出没地")):
+                continue
+            extra = [k for k in ("学名","科普","简介","地区","出没地","活跃季节","活跃天气","出没时间")
+                     if own.get(k) and not prior.get(k) and k not in other["manual"]
+                     and not (other["edu"]=="无入口" and k in ("科普","学名"))]
+            if extra:
+                r.setdefault("supplements",[]).append(dict(other=rid,fields=extra))
+
+
 class Store:
     def __init__(self,root):
         self.root=Path(root)
@@ -194,6 +222,7 @@ class Store:
         with self.connect(pid) as db:
             data=_read(db,rev)
             data["events"]=audit(db)
+            supplements(data["body"]["records"])
             for r in data["body"]["records"].values():
                 r["progress"]=completeness(r)
                 r.pop("history",None)
@@ -311,7 +340,15 @@ class Store:
             elif row:
                 affected=[key]
                 name=row["fields"].get("名称","")
-                if action in ("link","new","split"):
+                if action=="unassign":
+                    if not row["entity"]:
+                        raise ValueError("该来源尚未分配")
+                    if row["official"]:
+                        raise ValueError("此条已有正式成品，请先核对历史修订")
+                    row.update(entity="",variant="")
+                    title="退回未分配"
+                    log.append("解除本条来源的身份关联，保留原图、文字和历史修订。")
+                elif action in ("link","new","split"):
                     if not row["verified"] or not name:
                         raise ValueError("请先逐条核准文字和身份")
                     if action=="link":

@@ -82,6 +82,29 @@ class ProjectTests(unittest.TestCase):
         self.store.root.rename(self.root/"moved")
         self.assertIn(key,ps.Store(self.root/"moved").view(self.pid)["body"]["records"])
 
+    def test_supplements_require_verified_matching_version_and_full_identity(self):
+        self.new_batch(科普="",尺寸="2-5",标签页="基础信息")
+        k=self.archive()
+        self.change("verify",k)
+        self.change("new",k,version="1")
+        for n,v,no,size in (("鱼甲","1","018","2-5"),("鱼乙","1","018","2-5"),
+                            ("鱼甲","2","018","2-5"),("鱼甲","1","","2-5"),("鱼甲","1","018","3-8")):
+            self.new_batch(名称=n,编号=no,尺寸=size,标签页="万象科普",简介="")
+            new=self.archive(v,duplicate=True)
+            self.assertNotIn("supplements",self.record(new))
+            self.change("verify",new)
+            current=self.record(new)
+            self.assertFalse(current["entity"])
+            if n=="鱼甲" and v=="1" and no and size=="2-5":
+                self.assertEqual(current["supplements"],[dict(other=k,fields=["科普"])])
+                self.change("link",new,other=k,version=v)
+                self.assertEqual(self.record(new)["entity"],self.record(k)["entity"])
+                self.change("unassign",new)
+                self.assertFalse(self.record(new)["entity"])
+                self.assertEqual(self.record(new)["fields"]["科普"],"正文")
+            else:
+                self.assertNotIn("supplements",current)
+
     def test_duplicate_detection_and_race(self):
         key=self.archive()
         info=self.post("inspect")
