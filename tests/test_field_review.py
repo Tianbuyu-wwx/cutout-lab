@@ -202,3 +202,50 @@ class ReviewTests(unittest.TestCase):
         field_api.decorate(clean,full=True)
         self.assertEqual(sum(bool(c.get("audit_selected")) for c in clean),4)
         self.assertFalse(proofdata.load_corr())
+
+    def test_gap_alignment_preserves_every_read_character(self):
+        import numpy as np
+        for original in ("甲乙","甲乙丙丁戊己庚辛"):
+            for idx in range(len(original)+1):
+                word=original[:idx]+"雪"+original[idx:]
+                scores=np.zeros((len(word),0xa000-0x4e00))
+                for pos,char in enumerate(word):
+                    scores[pos,ord(char)-0x4e00]=.91
+                result=fe.locate_gap(original,scores)
+                self.assertEqual(result,dict(position=idx,letters=["雪"]))
+                scores[idx,ord("雷")-0x4e00]=.909
+                self.assertIsNone(fe.locate_gap(original,scores))
+                scores[idx,:]=0
+                self.assertIsNone(fe.locate_gap(original,scores))
+
+    def test_gap_unknown_positions_and_unsupported_characters(self):
+        import numpy as np
+        scores=np.ones((3,0xa000-0x4e00))
+        self.assertIsNone(fe.locate_gap("甲甲",scores))
+        for word in ("","𠀀甲","甲？","甲A","乙","甲乙丙"):
+            self.assertIsNone(fe.locate_gap(word,scores))
+        scores[0,1]=np.nan
+        self.assertIsNone(fe.locate_gap("甲乙",scores))
+
+    def test_gap_no_unbound_or_edited_source_and_no_auto_apply(self):
+        self.assertIsNone(fe.spelling({"原始标题":"原始","名称":"原始"},[]))
+        self.assertIsNone(fe.spelling({"原始标题":"原始","名称":"原文字","原图摘要":"a"},[]))
+        self.assertIsNone(fe.spelling({"原始标题":"原始","名称":"原始","原图摘要":"a","名称来源":"人工修订"},[]))
+        self.post("field",400,field="编号",page=0,spelling=True)
+        before=self.get()
+        with patch.object(fe,"spelling",return_value={"original":"原始","position":1,"letters":["文"]}):
+            hint=self.post("field",field="名称",page=0,spelling=True)["suggestion"]
+            self.assertEqual(hint["letters"],["文"])
+        self.assertEqual(before,self.get())
+        self.assertFalse(proofdata.load_corr())
+        self.paths[0].write_bytes(b"changed")
+        self.post("field",400,field="名称",page=0,spelling=True)
+
+    def test_possible_omission_enters_identity_queue_without_changing_text(self):
+        self.rows[0]["标题估计字数"]=3
+        self.write()
+        card=self.get()[0]
+        self.assertIn("身份冲突",card["risks"])
+        self.assertEqual(card["fields"][0][1],"原始")
+        self.assertNotIn("名称疑似漏字，待确认",proofdata.flags_of({**self.rows[0],"名称":"原文字"}))
+        self.assertFalse(proofdata.load_corr())

@@ -177,6 +177,37 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       if(data.notice)source.append(el('p',data.notice,'fieldNotice'));
       source.append(el('p','原始读数　'+(data.raw||data.source||'未留存')),
                     el('small',[...new Set([data.title_method,data.method].filter(Boolean))].join(' · ')));
+      if(key==='名称'&&data.possible_gap&&data.source===initial){
+        const gap=el('section','','gapHint');
+        gap.append(el('b','标题可能少了一个字'),el('small','按截图字宽估计，请对照原图。候选不参与推荐。'));
+        source.append(gap);
+        action(gap,'查找缺字',async b=>{
+          if(draft.value!==initial)throw Error('已有修改，请保留输入并对照原图。');
+          const at=selected;
+          b.textContent='比对字形中…';
+          try{
+            const res=await call('/api/review/field',{...identity(r),field:key,page:at,spelling:true});
+            if(!live(n)||selected!==at)return;
+            if(draft.value!==initial)throw Error('已有修改，未改动输入。');
+            const hint=res.suggestion;
+            if(!hint||hint.original!==initial){
+              gap.replaceChildren(el('b','没有可靠的缺字候选，请按原图输入。'));return;
+            }
+            const img=el('img');img.src='data:image/png;base64,'+hint.image;img.alt='原图疑似漏字字形';
+            const left=initial.slice(0,hint.position),right=initial.slice(hint.position);
+            const preview=el('div','','gapOptions');
+            gap.replaceChildren(el('b',left+' ＿ '+right+' · 第 '+(hint.position+1)+' 字待核'),img,preview);
+            for(const letter of hint.letters){
+              action(preview,'补入 '+letter,()=>{
+                if(!live(n)||draft.value!==initial)throw Error('已有新的输入，请对照原文。');
+                set(left+letter+right);
+                draft.setSelectionRange(left.length,left.length+letter.length);
+              });
+            }
+            gap.append(el('small','按字码排列，不代表正确度。仅插入点选的字，也可直接手输。'));
+          }finally{b.textContent='查找缺字'}
+        }).id='findMissingLetter';
+      }
       if(r.conflicts.includes(key)){
         const other=data.options.find(o=>o.index!==selected&&o.value&&o.value!==data.options[selected].value);
         if(other){

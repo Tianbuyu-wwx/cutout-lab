@@ -170,6 +170,9 @@ def flags_of(r) -> list:
     if r.get("版式") == "万象馆图鉴":
         if not r.get("类别"):
             f.append("类别待核")
+        if any(page.get("标题估计字数")==len(r.get("名称") or "")+1
+               for page in r.get("证据页") or [r]):
+            f.append("名称疑似漏字，待确认")
         if not r.get("编号"):
             f.append("编号待核")
         if (r.get("学名") and " " not in r["学名"] and not any("\u4e00" <= ch <= "\u9fff" for ch in r["学名"])):

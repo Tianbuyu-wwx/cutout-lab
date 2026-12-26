@@ -167,7 +167,12 @@ def register(app):
             result=dict(page=index, options=options, source=source, terms=terms,
                         title_method=page.get("名称来源","") if field=="名称" else "",scope=key)
         # Never hold the editor's lock while the OCR worker runs.
-        if data.get("read") is True:
+        if data.get("spelling") is True:
+            if field!="名称" or row.get("版式")!="万象馆图鉴" or page.get("名称")!=row.get("名称"):
+                raise ValueError("当前名称与来源不同，请先看原图")
+            with OCR_LOCK:
+                result["suggestion"]=field_evidence.spelling(page,rows)
+        elif data.get("read") is True:
             with OCR_LOCK:
                 result.update(field_evidence.excerpt(page,rows,field,True))
         else:

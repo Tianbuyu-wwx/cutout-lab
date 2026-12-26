@@ -35,7 +35,7 @@ from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEM
                     cutout_image, cutout_images, scale_box)
 from ocr_desc import get_ocr, limit_ocr_cpu, parse as parse_desc, parse_category
 import ocr_museum
-from field_evidence import annotate
+from field_evidence import annotate, possible_gap
 
 TPL = TEMPLATES
 MUSEUM = LABELS["D"]
@@ -512,6 +512,9 @@ def main():
                     "_ts": ts.isoformat() if ts else None,
                     "cutout": metrics, "首次获得文案": "", "匹配方式": "",
                 })
+                if (md.get("名称来源","OCR")=="OCR" and md.get("原始标题")==md.get("名称")
+                        and possible_gap(img,md.get("名称")) is not None):
+                    details[-1]["标题估计字数"]=len(md["名称"])+1
                 if primary:
                     details[-1]["副页待算"] = dict(primary=primary, size=args.size, cpu=args.cpu)
                 elif defer:

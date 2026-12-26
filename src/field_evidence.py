@@ -90,12 +90,15 @@ def excerpt(page, rows, field, reread=False):
             if not proposal:
                 raise ValueError("未读到文字，请查看原图")
             return dict(proposal=proposal, boxes=boxes)
+        gap=(field=="名称" and page.get("版式")=="万象馆图鉴" and bool(page.get("原图摘要"))
+             and page.get("名称来源","OCR")=="OCR" and page.get("原始标题")==page.get("名称")
+             and possible_gap(im,page.get("原始标题")) is not None)
         draw = ImageDraw.Draw(crop)
         for l,t,r,b in boxes:
             draw.rectangle((max(0,l-x-3),max(0,t-y-3),r-x+2,b-y+2),outline="#009e84",width=2)
         return dict(image=encode(crop),boxes=boxes,raw="\n".join(str(l.get("raw","")) for l in lines),
                     method="、".join(dict.fromkeys(l.get("kind","OCR") for l in lines)),
-                    extent=[x,y,crop.width,crop.height])
+                    extent=[x,y,crop.width,crop.height],possible_gap=gap)
 
 
 def latin_warnings(text):
@@ -110,3 +113,68 @@ def latin_warnings(text):
     if value.count('"')%2 or value.count("“") != value.count("”"):
         warnings.append("学名引号未配对")
     return warnings
+
+
+def possible_gap(im, reading):
+    """Count square title cells only. Not evidence of identity or an OCR result."""
+    import title_evidence as te
+    if not isinstance(reading,str) or not re.fullmatch(r"[\u4e00-\u9fff]{1,8}",reading):
+        return None
+    try:
+        g=te.glyph(im)
+        # White strokes are slightly shorter than the square advance of a character.
+        if g and abs(g["width"]/1.05-(len(reading)+1))<=.25 and te.usable(g,"字"*(len(reading)+1)):
+            return g
+    except (ValueError,MemoryError,IndexError,OSError):
+        return None
+    return None
+
+
+def locate_gap(reading,scores):
+    """Align existing characters in order, allowing exactly one insertion and no replacement."""
+    import numpy as np
+    count=len(reading)+1
+    if (not re.fullmatch(r"[\u4e00-\u9fff]{1,8}",reading) or scores.shape!=(count,0xa000-0x4e00)
+            or not np.isfinite(scores).all()):
+        return None
+    alignments=[]
+    for skip in range(count):
+        values=[float(scores[i+(i>=skip),ord(ch)-0x4e00]) for i,ch in enumerate(reading)]
+        alignments.append((sum(values),skip,min(values)))
+    first,second=sorted(alignments,reverse=True)[:2]
+    if first[0]-second[0]<.10 or first[2]<.46:
+        return None
+    line=scores[first[1]]
+    indices=np.argsort(-line)[:4]
+    if line[indices[0]]<.78 or line[indices[0]]-line[indices[1]]<.008:
+        return None
+    letters=[chr(int(i)+0x4e00) for i in indices if line[i]>=.75]
+    # Similar radicals can change the top match. No preselection or ranking in the editor.
+    return dict(position=first[1],letters=sorted(letters))
+
+
+def spelling(page,rows):
+    """Read pixels from the original only, without a catalogue, edits or a correction dictionary."""
+    import numpy as np
+    import title_evidence as te
+    reading=page.get("原始标题","")
+    if (not page.get("原图摘要") or not reading or reading!=page.get("名称")
+            or page.get("名称来源","OCR")!="OCR"):
+        return None
+    with Image.open(io.BytesIO(read_bytes(page,rows))) as im:
+        if im.width*im.height>32*1024*1024 or getattr(im,"is_animated",False):
+            return None
+        g=possible_gap(im,reading)
+    if not g:
+        return None
+    alphabet=te._alphabet()
+    if alphabet is None:
+        return None
+    pieces=np.array_split(te.unpack(g),len(reading)+1,axis=1)
+    scores=np.stack([te._vector(part) for part in pieces]) @ alphabet.T
+    result=locate_gap(reading,scores)
+    if not result:
+        return None
+    part=pieces[result["position"]]
+    preview=Image.fromarray(np.uint8(np.clip(part,0,1)*255)).resize((96,96),Image.Resampling.BILINEAR)
+    return dict(original=reading,image=encode(preview),**result)

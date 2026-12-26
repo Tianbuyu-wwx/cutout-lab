@@ -34,3 +34,8 @@
 .fieldZoom img{height:135px;max-width:none;min-width:0;width:auto;margin:0;position:absolute;left:50%}
 .fieldDialog .fieldBtns+.fieldBtns{margin-top:8px}
 @media(max-width:760px){.fieldPanes{grid-template-columns:minmax(0,1fr)}}
+
+.gapHint{margin:10px 0;padding:12px;border-radius:9px;background:var(--tint)}
+.gapHint b,.gapHint small{display:block;margin:0 0 6px}
+.gapHint img{min-width:0;width:80px;max-width:100%;margin:8px 0;border-radius:6px}
+.gapOptions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
