@@ -53,6 +53,13 @@ class ReviewTiming(unittest.TestCase):
         (self.folder/"_raw.json").unlink()
         self.assertEqual(self.save(),{"available":False})
 
+    def test_ocr_budget_is_optional_and_does_not_leak_unknown_values(self):
+        self.assertNotIn("ocr_threads",self.save())
+        for limit in (1,2,4,8):
+            self.assertEqual(self.save(ocr_threads=limit)["ocr_threads"],limit)
+        for limit in (None,-1,0,True,1.3,9,"private"):
+            self.assertEqual(self.save(ocr_threads=limit),{"available":False})
+
     def test_malformed_profile_is_not_an_application_error(self):
         for changes in (dict(batch=None),dict(peak_mib=float("nan")),dict(size=123),dict(model="private"),
                         dict(pages=-1),dict(failed=True),dict(phases={"ocr":{}}),dict(wall_ms="private"),

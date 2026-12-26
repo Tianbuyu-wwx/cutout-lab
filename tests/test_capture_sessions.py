@@ -224,6 +224,28 @@ class SessionTests(unittest.TestCase):
             b.putpixel((30,30),(0,1,2))
             self.assertNotEqual(key,pipeline.subject_key(b,fields))
 
+    def test_ocr_thread_ceiling_is_opt_in_and_bounded(self):
+        for cores,normal,fast in [(None,1,1),(1,1,1),(4,2,2),(8,2,4),(12,2,6),(64,2,8)]:
+            with self.subTest(cores=cores):
+                for requested,mode,model,memory,expected in [
+                    (False,"auto","single_ben2",16384,normal),
+                    (True,"auto","single_ben2",4096,fast),
+                    (True,"auto","single_ben2",4095,normal),
+                    (True,"auto","single_ben2",None,normal),
+                    (True,"manual","single_ben2",16384,normal),
+                    (True,"auto",pipeline.ASSISTED_MODE,16384,normal)]:
+                    self.assertEqual(pipeline.ocr_thread_budget(requested,mode,model,cores,memory),expected)
+
+    def test_changing_ocr_budget_invalidates_only_stale_sessions(self):
+        import ocr_desc
+        engine=object()
+        with patch.multiple(ocr_desc,_ocr=engine,_ocr_cpu_threads=2):
+            ocr_desc.limit_ocr_cpu(2)
+            self.assertIs(ocr_desc.get_ocr(),engine)
+            ocr_desc.limit_ocr_cpu(8)
+            self.assertIsNone(ocr_desc._ocr)
+            self.assertEqual(ocr_desc._ocr_cpu_threads,8)
+
     def test_integration_independent_icons_and_ocr_after_reuse(self):
         files=[self.ext/"a.png",self.ext/"b.png"]
         for p in files:
@@ -231,14 +253,16 @@ class SessionTests(unittest.TestCase):
         fields=dict(类别="鱼",名称="鱼甲",编号="001")
         output=self.root/"result"
         argv=["pipeline.py",str(self.ext),"--output",str(output),"--model","single_ben2",
-              "--layout","museum","--reuse-subject","--cpu"]
+              "--layout","museum","--reuse-subject","--cpu","--fast-ocr"]
         with patch.object(sys,"argv",argv),patch.object(dataset,"DATA",output),patch.object(dataset,"HIST",output/"hist"),\
                 patch.object(pipeline,"OUT",output),patch("pipeline.resolve_layout",return_value=("D",1,[])),\
                 patch("pipeline.ocr_museum.parse",side_effect=[dict(fields,简介="原文"),dict(fields,科普="全文")]) as read,\
                 patch("hardware.available_ram_mib",return_value=16384),patch("cutout.Models.can_prefetch",return_value=True),\
                 patch("cutout.model_box",return_value=(0,0,80,80)),patch("pipeline.cutout_image",return_value=(
                     Image.new("RGBA",(512,512),"blue"),None,dict(crop_box=[0,0,80,80]))) as infer:
-            pipeline.main()
+            with patch("os.cpu_count",return_value=16),patch.object(pipeline,"limit_ocr_cpu") as set_limit:
+                pipeline.main()
+                set_limit.assert_called_once_with(8)
             self.assertEqual(read.call_count,2)
             self.assertEqual(infer.call_count,1)
             row=dataset.load()["details"][0]
@@ -248,6 +272,7 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(icons[0].read_bytes(),icons[1].read_bytes())
             profile=json.loads((output/"_timing.json").read_text())
             self.assertEqual(profile["reused"],1)
+            self.assertEqual(profile["ocr_threads"],8)
             self.assertNotIn("鱼甲",json.dumps(profile,ensure_ascii=False))
 
 

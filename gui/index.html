@@ -187,6 +187,7 @@
       </select></label>
       <label>输出尺寸<select id="size"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1024 × 1024</option></select></label>
       <label class="check"><input type="checkbox" id="resumeJob" checked>续跑未完成的同批任务</label>
+      <label class="check" title="仅自动模式，会增加 CPU 占用。最多使用一半逻辑处理器，上限 8 线程，可用内存不足 4 GiB 时保持低负载。"><input type="checkbox" id="fastOcr">加速文字识别（占用更多 CPU）</label>
       <label class="check" title="仅万象馆身份完整且主体像素完全相同时复用，每页文字照常读取"><input type="checkbox" id="reuseSubject">复用相同主体的抠图</label>
       <label class="check" title="仅 BEN2，先有清晰且身份一致的基础页才延后科普页。要保留原图，拆分后可单独重跑"><input type="checkbox" id="deferPages">科普副图按需补算（BEN2）</label>
       <details class="gpu-budget" data-gpu-budget>
@@ -520,6 +521,8 @@ $('reload').onclick = () => updateInputs('/api/inputs/rescan', {method:'POST'});
 
 $('runMode').onchange = () => {
   $('mode').disabled = $('runMode').value !== 'auto';
+  $('fastOcr').disabled = $('runMode').value !== 'auto';
+  if($('fastOcr').disabled) $('fastOcr').checked=false;
   applyMuseumUI();
 };
 let timer = null, launching = false;
@@ -527,6 +530,7 @@ function lockInputs(busy){
   document.body.classList.toggle('pending',busy);
   for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
   if(!busy) $('mode').disabled=$('runMode').value!=='auto';
+  $('fastOcr').disabled=busy || $('runMode').value!=='auto';
 }
 $('run').onclick = async () => {
   if(loadingInputs) return;
@@ -541,7 +545,7 @@ $('run').onclick = async () => {
   $('stat').textContent = '启动中…';
   try {
   const r = await (await fetch('/api/runall',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
+    body:JSON.stringify({resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,fast_ocr:$('fastOcr').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
   if(r.error){
     $('stat').textContent = r.error;
     $('log').textContent = r.error;

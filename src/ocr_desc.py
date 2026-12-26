@@ -55,8 +55,11 @@ def split_tags(line: str):
 
 def limit_ocr_cpu(threads):
     """Select CPU session limits before initializing OCR in a batch worker."""
-    global _ocr_cpu_threads
-    _ocr_cpu_threads = threads
+    global _ocr_cpu_threads, _ocr
+    if threads != _ocr_cpu_threads:
+        # A reused worker must not report a limit that differs from its existing sessions.
+        _ocr = None
+        _ocr_cpu_threads = threads
 
 
 def get_ocr():

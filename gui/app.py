@@ -806,6 +806,8 @@ def api_runall():
             args.append("--reuse-subject")
         if d.get("defer_pages") is True:
             args.append("--defer-pages")
+        if d.get("fast_ocr") is True and mode == "auto" and model != ASSISTED_MODE:
+            args.append("--fast-ocr")
         if not cfg.get("parallel3", True):
             args.append("--no-resident-gpu")
         with log.open("w", encoding="utf-8", errors="ignore") as stream:

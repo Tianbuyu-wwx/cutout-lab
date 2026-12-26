@@ -785,8 +785,14 @@ class CutoutRegressionTests(unittest.TestCase):
                 self.assertIn("fuse_vote", launch.call_args.args[0])
                 self.assertIn("512", launch.call_args.args[0])
                 self.assertEqual(launch.call_args.kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                response = client.post("/api/runall", json={"folder": folder, "mode": "assisted", "model": "fuse_union"})
+                self.assertNotIn("--fast-ocr", launch.call_args.args[0])
+                for mode, requested, expected in [("auto",True,True),("manual",True,False),("auto","true",False)]:
+                    response = client.post("/api/runall", json={"folder": folder, "mode": mode, "fast_ocr": requested})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual("--fast-ocr" in launch.call_args.args[0], expected)
+                response = client.post("/api/runall", json={"folder": folder, "mode": "assisted", "model": "fuse_union", "fast_ocr": True})
                 self.assertEqual(response.status_code, 200)
+                self.assertNotIn("--fast-ocr", launch.call_args.args[0])
                 self.assertIn(ASSISTED_MODE, launch.call_args.args[0])
                 if app.LOW_PRIORITY:
                     self.assertTrue(launch.call_args.kwargs["creationflags"] & app.LOW_PRIORITY)

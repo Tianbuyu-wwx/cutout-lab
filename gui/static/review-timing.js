@@ -89,7 +89,8 @@ async function batchReceipt(host){
       const p=await resp.json();
       if(!resp.ok||!p.available){message('本批没有可用的计时数据。导入的工作包不沿用其他批次的用时。');return}
       message(p.model+' · '+p.size+' px · '+p.pages+' 页 · 处理失败 '+p.failed+' 条'+
-        (p.fallback?' · 发生设备回退':'')+' · 预取 '+p.prefetch);
+        (p.fallback?' · 发生设备回退':'')+' · 预取 '+p.prefetch+
+        (p.ocr_threads?' · OCR 线程上限 '+p.ocr_threads:''));
       message('总用时 '+seconds(p.wall_ms)+' · 首张 '+seconds(p.first_ms)+' · 进程峰值 '+
         (p.peak_mib?p.peak_mib+' MiB':'未记录'));
       const table=document.createElement('table');table.className='reviewTimings';

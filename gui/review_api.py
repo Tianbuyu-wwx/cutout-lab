@@ -59,6 +59,11 @@ def current_timing():
             if key in data["phases"]:
                 phases[label]={k:number(data["phases"][key][k]) for k in ("n","sum_ms","p95_ms","span_ms")}
         result={key:number(data[key]) for key in ("wall_ms","pages","failed","prefetch","size")}
+        if "ocr_threads" in data:
+            limit=data["ocr_threads"]
+            if type(limit) is not int or not 1<=limit<=8:
+                return None
+            result["ocr_threads"]=limit
         return dict(available=True,phases=phases,model=data["model"],fallback=data["fallback"],
                     first_ms=number(data.get("first_ms"),True),peak_mib=number(data.get("peak_mib"),True),**result)
     except (KeyError,ValueError,AttributeError,TypeError,OSError,OverflowError,RecursionError):

@@ -257,6 +257,14 @@ class BatchTimes:
         return result
 
 
+def ocr_thread_budget(requested, mode, model, processors, available_mib):
+    """Reserve at least half the logical CPUs. Keep low-load and unknown hosts conservative."""
+    half = max(1, (processors or 2) // 2)
+    if requested and mode == "auto" and model != ASSISTED_MODE and (available_mib or 0) >= 4096:
+        return min(8, half)
+    return min(2, half)
+
+
 def main():
     global OUT
     times = BatchTimes()
@@ -278,6 +286,7 @@ def main():
     ap.add_argument("--reuse-subject", action="store_true", help="万象馆相同主体复用，默认逐页")
     ap.add_argument("--defer-pages", action="store_true", help="BEN2 已有完整基础页时，科普副页仅在检索需要时补算")
     ap.add_argument("--no-prefetch", action="store_true", help="停用下一页预读取")
+    ap.add_argument("--fast-ocr", action="store_true", help="自动模式提高 OCR 的 CPU 线程上限，最多 8 个")
     args = ap.parse_args()
 
     if bool(args.folder) == bool(args.input_list):
@@ -329,8 +338,11 @@ def main():
             signature.update(str((stat.st_size,stat.st_mtime_ns)).encode())
     signature.update(str(dataset_mod.load()["meta"].get("import_id","")).encode())
     batch = signature.hexdigest()
+    from hardware import available_ram_mib
+    available = available_ram_mib()
+    ocr_threads = ocr_thread_budget(args.fast_ocr, args.mode, args.model, os.cpu_count(), available)
     progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
-                              args.cpu, args.defer_pages, 2])
+                              args.cpu, args.defer_pages, ocr_threads, 2])
     pending, ready, keys_by_path = [], {}, {}
     for f in files:
         try:
@@ -346,15 +358,12 @@ def main():
         print(f"断点恢复 {len(ready)} 张，剩余 {len(pending)} 张", flush=True)
     if progress.rejected:
         print(f"校验未通过，重新处理 {progress.rejected} 张", flush=True)
-    limit_ocr_cpu(min(2, max(1, (os.cpu_count() or 2)//2)))
+    limit_ocr_cpu(ocr_threads)
+    print(f"OCR 线程上限 {ocr_threads}" + ("（当前条件保持低负载）" if args.fast_ocr and ocr_threads <= 2 else ""), flush=True)
     cv2.setNumThreads(1 if args.model == ASSISTED_MODE else 2)
     used_icons = {(record.get("图标") or "").casefold() for record in dataset_mod.load()["details"]}
     used_icons.update(p.name.casefold() for p in OUT.glob("*.png"))
     assisted = args.mode == "auto" and args.model == ASSISTED_MODE
-    if assisted:
-        cv2.setNumThreads(1)
-        limit_ocr_cpu(2)
-    from hardware import available_ram_mib
     limited = (available_ram_mib() or 0) < 4096
     engine = Models(cpu=args.cpu or assisted, resident_gpu=args.resident_gpu, threads=2 if assisted or limited else 4)
     backup_name = dataset_mod.backup()
@@ -628,7 +637,7 @@ def main():
         from hardware import process_peak_mib
         profile = dict(**counts, batch=meta.get("import_id"), peak_mib=process_peak_mib(),
                        wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
-                       model=args.model, size=args.size, prefetch=prefetch, cpu=args.cpu or assisted,
+                       model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cpu=args.cpu or assisted,
                        planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
                        failed=sum(bool(d.get("处理错误")) for d in details))
         with dataset_mod.atomic_path(OUT/"_timing.json") as tmp:
