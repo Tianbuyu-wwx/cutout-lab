@@ -9,6 +9,8 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
+**[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
+
 [便携版启动](#便携版启动) · [源码运行](#从源码运行) · [模型来源](docs/models.md) · [使用手册](docs/使用手册.md) · [回归测试](docs/testing.md) · [反馈问题](https://github.com/Tianbuyu-wwx/cutout-lab/issues/new/choose)
 
 ![Cutout Lab 缩略图工作台，左侧浏览整批成品，右侧核对字段和精修](docs/assets/workbench.png)
@@ -29,8 +31,10 @@
 
 ## 便携版启动
 
-1. 在 64 位 Windows 上完整解压便携版 ZIP 到可写目录。解压后可见 `CutoutLab.exe`、`先看我.txt` 和 `app` 文件夹。
-2. 双击 **CutoutLab.exe**。包内已有 Python、依赖和模型，桌面窗口需要系统的 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+在 64 位 Windows 上选择一种下载方式即可。源码下载供开发使用，编译好的程序在 [Releases](https://github.com/Tianbuyu-wwx/cutout-lab/releases) 中。
+
+1. 双击下载的 CutoutLab-Windows-x64.exe，首次运行会在旁边创建带版本号的文件夹并启动。也可下载 ZIP 并完整解压到可写目录。文件夹中可见 `CutoutLab.exe`、`先看我.txt` 和 `app` 文件夹。
+2. 以后双击文件夹内的 **CutoutLab.exe**。包内已有 Python、依赖和模型，桌面窗口需要系统的 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 3. 升级前导出成果包，保留原始截图。把新版解压到新目录，从首页「打开成果包」恢复工作。详见[旧版数据迁移](docs/使用手册.md#旧版数据迁移)。
 
 移动时先退出软件，连同 `app` 一起移动整个目录。按住 **Shift** 双击 `CutoutLab.exe` 可打开[维护菜单](docs/使用手册.md#维护与故障排查)。
@@ -89,6 +93,10 @@ py -3.12 tools\fetch_models.py
 | `out/wiki_data/` | 本机生成的图标和清单，不纳入 Git |
 
 [测试方法与覆盖范围](docs/testing.md) · [打包规范](docs/打包规范.md) · [更新说明](docs/更新说明.md) · [反馈与协作](CONTRIBUTING.md)
+
+## 软件贡献者
+
+感谢 [qqddcc](https://github.com/qqddcc) 对 Cutout Lab 的贡献。
 
 ## 权利声明
 

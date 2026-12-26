@@ -1,0 +1,107 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Windows.Forms;
+
+// A Windows convenience wrapper. The embedded archive is the public ZIP, byte for byte.
+internal static class Portable {
+    static string Digest(Stream stream) {
+        using (var hash = SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+    }
+
+    static void VerifyLauncher(string directory) {
+        string path = Path.Combine(directory, "CutoutLab.exe");
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||
+            !File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+            !File.Exists(Path.Combine(directory, @"app\tools\maintenance.ps1")))
+            throw new IOException("同名文件夹不完整。请将下载的 EXE 移到其他目录再启动。");
+        using (var stream = File.OpenRead(path))
+            if (Digest(stream) != ReleaseInfo.LauncherHash)
+                throw new InvalidDataException("启动器与本版不符，请换一个空目录重试。");
+    }
+
+    static void Extract(string directory, ProgressBar progress) {
+        // Only the new sibling staging folder is written. Existing user data is never replaced.
+        string work = directory + ".partial-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        string prefix = Path.GetFullPath(work) + Path.DirectorySeparatorChar;
+        using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("CutoutLab.zip")) {
+            if (data == null || Digest(data) != ReleaseInfo.ZipHash)
+                throw new InvalidDataException("安装包不完整，请重新下载。");
+            data.Position = 0;
+            using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) {
+                if (Directory.Exists(work)) throw new IOException("临时目录已存在。");
+                Directory.CreateDirectory(work);
+                progress.Maximum = zip.Entries.Count;
+                int count = 0;
+                foreach (var item in zip.Entries) {
+                    string path = Path.GetFullPath(Path.Combine(work, item.FullName));
+                    if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                        item.FullName.IndexOf(':') >= 0 || item.Name.Length == 0)
+                        throw new InvalidDataException("压缩包路径无效。");
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var input = item.Open())
+                    using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                        input.CopyTo(output);
+                        if (output.Length != item.Length) throw new InvalidDataException(item.FullName);
+                    }
+                    if (++count % 32 == 0 || count == progress.Maximum) {
+                        progress.Value = count;
+                        Application.DoEvents();
+                    }
+                }
+            }
+        }
+        VerifyLauncher(work);
+        File.WriteAllText(Path.Combine(work, @"app\.portable-release"), ReleaseInfo.ZipHash);
+        Directory.Move(work, directory);
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        bool extractOnly = args.Length == 1 && args[0] == "--extract-only";
+        if (args.Length != 0 && !extractOnly) return 2;
+        Application.EnableVisualStyles();
+        string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CutoutLab-" + ReleaseInfo.Version);
+        try {
+            if (Directory.Exists(folder)) {
+                string marker = Path.Combine(folder, @"app\.portable-release");
+                if (!File.Exists(marker) || File.ReadAllText(marker) != ReleaseInfo.ZipHash)
+                    throw new IOException("同名文件夹已存在，已保留原文件。请换一个目录运行下载的 EXE。");
+                VerifyLauncher(folder);
+            } else {
+                using (var form = new Form()) {
+                    form.Text = "Cutout Lab " + ReleaseInfo.Version;
+                    form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                    form.StartPosition = FormStartPosition.CenterScreen;
+                    form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                    form.ControlBox = false;
+                    form.BackColor = Color.White;
+                    form.ClientSize = new Size(440, 110);
+                    form.Controls.Add(new Label { Dock = DockStyle.Fill, Padding = new Padding(14),
+                        Text = "正在解压便携版，请稍候…\r\n" + folder,
+                        TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
+                        Font = new Font("Microsoft YaHei UI", 10), ForeColor = Color.FromArgb(18,75,70) });
+                    var bar = new ProgressBar { Dock = DockStyle.Bottom, Height = 8 };
+                    form.Controls.Add(bar);
+                    if (!extractOnly) { form.Show(); form.Refresh(); }
+                    Extract(folder, bar);
+                }
+            }
+            if (!extractOnly) {
+                using (Process.Start(new ProcessStartInfo(Path.Combine(folder, "CutoutLab.exe")) {
+                    UseShellExecute = false, WorkingDirectory = folder
+                })) { }
+            }
+            return 0;
+        } catch (Exception e) {
+            if (!extractOnly) MessageBox.Show(e.Message + "\r\n\r\n请确认当前目录可写、路径较短，并预留 1 GB 空间。也可下载 ZIP 手动解压。",
+                "Cutout Lab · 解压失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+    }
+}

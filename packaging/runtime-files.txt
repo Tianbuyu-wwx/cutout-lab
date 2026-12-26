@@ -7302,13 +7302,6 @@ runtime/venv/Lib/site-packages/yaml/resolver.py
 runtime/venv/Lib/site-packages/yaml/scanner.py
 runtime/venv/Lib/site-packages/yaml/serializer.py
 runtime/venv/Lib/site-packages/yaml/tokens.py
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/INSTALLER
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/METADATA
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/RECORD
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/REQUESTED
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/WHEEL
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/entry_points.txt
-runtime/venv/Lib/site-packages/~nnxruntime_directml-1.24.4.dist-info/top_level.txt
 runtime/venv/Scripts/concrt140.dll
 runtime/venv/Scripts/msvcp140.dll
 runtime/venv/Scripts/msvcp140_1.dll

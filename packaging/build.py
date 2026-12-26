@@ -13,6 +13,7 @@ APP = ROOT / "CutoutLab.exe"
 RUNTIME = HERE / "runtime-files.txt"
 FILES = """
 CutoutLab.exe docs/先看我.txt docs/使用手册.md docs/更新说明.md LICENSE
+docs/licenses/SOURCES.md docs/licenses/BEN2.txt docs/licenses/BiRefNet.txt docs/licenses/U2Net.txt docs/licenses/rembg.txt
 gui/app.py gui/desktop.py gui/one.py gui/processes.py gui/review_api.py
 gui/index.html gui/proof.html gui/static/gpu-budget.css gui/static/gpu-budget.js
 gui/static/review.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico

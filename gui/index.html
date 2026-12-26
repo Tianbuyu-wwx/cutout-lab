@@ -106,7 +106,7 @@
   .sh{padding:12px 16px;border-bottom:1px solid #eee;display:flex;align-items:center;gap:10px}
   .sb{padding:14px 16px}
   .srow{display:flex;align-items:center;gap:10px;margin-bottom:12px;font-size:13px}
-  .srow label{width:88px;color:#666;flex:0 0 88px}
+  .srow>label:first-child{width:88px;color:#666;flex:0 0 88px}
   .sf{padding:10px 16px;border-top:1px solid #eee;display:flex;justify-content:flex-end}
   .toast{position:fixed;right:18px;top:64px;z-index:70;background:#1f2329;color:#e8eaed;border-radius:10px;
          padding:12px 16px;box-shadow:0 10px 30px rgba(0,0,0,.4);display:none;align-items:center;gap:12px;
@@ -252,7 +252,7 @@
         <button id="setOpenInbox" class="ghost">打开文件夹</button>
         <span class="hint" id="setInboxPath"></span></div>
     </div>
-    <div class="sf"><button id="setSave" class="primary">保存</button></div>
+    <div class="sf"><small class="appCredits">软件贡献者 · qqddcc</small><button id="setSave" class="primary">保存</button></div>
   </div>
 </div>
 

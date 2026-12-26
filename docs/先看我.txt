@@ -1,4 +1,5 @@
 ﻿Cutout Lab · 星布谷地图标抠图便携版
+软件贡献者  qqddcc  ·  https://github.com/qqddcc
 
 1. 在 64 位 Windows 上完整解压 ZIP 到可写目录，双击 CutoutLab.exe。请保留旁边的 app 文件夹。已带 Python、依赖和模型，桌面窗口需要系统 WebView2 运行时。
 2. 拖入图片和文件夹，检查待处理列表。只有万象馆图鉴时，可在「设置」中勾选对应版式。一般保留 BEN2 和 512 × 512，点「开始处理」。
@@ -8,3 +9,4 @@
 旧版升级前，先导出成果包并保留原始截图。将新版解压到新目录，再打开旧成果包。请勿覆盖旧目录。
 启动失败时，按住 Shift 双击 CutoutLab.exe，先选「体检」，再按报告提示选择「修复」。报告在 app\out\reports。
 迁移方法和快捷键见 app\docs\使用手册.md。版本变化见 app\docs\更新说明.md。
+模型来源和许可见 app\docs\licenses\SOURCES.md。

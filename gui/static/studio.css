@@ -84,6 +84,8 @@ html .source #grid .remove-input:hover{color:var(--danger)}
 .home .input-warnings,.proof .notice{padding:10px 14px;border-radius:9px;background:var(--warnbg);color:var(--warn);overflow-wrap:anywhere}
 .home #runInfo{overflow-wrap:anywhere}
 .home .setting{max-height:90vh;overflow:auto}
+.appCredits{color:var(--mut);font-size:12px;font-weight:400;margin-right:auto;align-self:center}
+.proof #setModal>div>div:last-child{display:flex;align-items:center}
 .home .srow{flex-wrap:wrap}
 .home .srow .hint{overflow-wrap:anywhere}
 html body :is(.setting,.calib,.picker>div,#setModal>div,.fxbox,.top){background:var(--panel)!important;color:var(--fg)}
