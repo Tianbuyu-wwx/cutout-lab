@@ -1,0 +1,279 @@
+// Local-only source comparison. Only the editor can save or confirm a proposed value.
+'use strict';
+function ReviewTools({call,identity,message,current,changes,items,refresh,apply}){
+  const owner=crypto.randomUUID();
+  const risk=document.getElementById('riskFilter'), undoButton=document.getElementById('undoBulk');
+  const categories=['身份冲突','待补拍','待精修','待补资料','待确认'];
+  const selectors={
+    '全部风险':()=>true,'风险优先':()=>true,
+    ...Object.fromEntries(categories.map(k=>[k,r=>r.status!=='已确认'&&r.risks.includes(k)])),
+    '待抽查':r=>r.audit_selected&&!r.sampled,'已暂存':r=>r.held,'有草稿':r=>r.has_draft
+  };
+  for(const name of Object.keys(selectors))risk.add(new Option(name,name));
+  function filter(rows){
+    for(const o of risk.options)o.textContent=o.value+' · '+rows.filter(selectors[o.value]).length;
+    const result=rows.filter(selectors[risk.value]);
+    if(risk.value==='风险优先')result.sort((a,b)=>categories.indexOf(a.risks[0])-categories.indexOf(b.risks[0]));
+    return result;
+  }
+  const workspace=(r,op,extra={})=>call('/api/review/workspace',{...identity(r),owner,op,...extra});
+  let timer,pending=Promise.resolve(),saved;
+  const same=r=>saved&&saved.id===r.id&&saved.batch===r.batch;
+  function schedule(r){
+    clearTimeout(timer);
+    timer=setTimeout(()=>flush(r).catch(e=>message('草稿写入失败 · '+e.message,true)),450);
+  }
+  function flush(r,take){
+    clearTimeout(timer);
+    const fields={...changes()};
+    pending=pending.catch(()=>{}).then(async()=>{
+      if(!Object.keys(fields).length&&!same(r)&&!take)return;
+      const fingerprint=JSON.stringify(fields);
+      if(same(r)&&saved.fingerprint===fingerprint&&!take)return;
+      const res=await workspace(r,'draft',{fields,take});
+      saved=res.token?{...identity(r),token:res.token,fingerprint}:null;
+      if(r===current()&&saved&&JSON.stringify(changes())===fingerprint)
+        document.getElementById('draft').textContent='本地草稿';
+    });
+    return pending;
+  }
+  async function clean(r){
+    if(!same(r))return;
+    try{
+      await workspace(r,'discard',{token:saved.token});
+      r.has_draft=false;
+    }catch(e){message('已保存正文，草稿待清理 · '+e.message,true)}
+    saved=null;
+  }
+  async function cancel(r){
+    clearTimeout(timer);await pending.catch(()=>{});
+    await clean(r);
+  }
+  async function mark(r,op){
+    await workspace(r,op,{enabled:!r[op]});
+    await refresh();
+  }
+  let last;
+  function canUndo(token,batch){last={token,batch};undoButton.hidden=false}
+  async function undo(){
+    if(!last||!confirm('撤销上一次批量确认？不改变文字和图标。'))return;
+    const res=await call('/api/review/undo-bulk',last);
+    last=null;undoButton.hidden=true;
+    await refresh();message('已撤销 '+res.reverted+' 条确认');
+  }
+  function el(tag,text='',cls=''){
+    const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;
+  }
+  function action(host,text,fn,cls=''){
+    const b=el('button',text,cls);b.type='button';
+    b.onclick=async()=>{
+      if(b.disabled)return;
+      b.disabled=true;
+      try{await fn(b)}catch(e){if(b.isConnected)notice.textContent=e.message}
+      finally{b.disabled=false}
+    };
+    host.append(b);return b;
+  }
+  let dialog,notice,serial=0;
+  function open(title){
+    if(dialog?.open)dialog.close();
+    const modal=dialog=el('dialog','','fieldDialog');
+    modal.setAttribute('aria-label',title);
+    const top=el('header','','fieldHeading'),body=el('section'),warn=el('div','','fieldNotice');
+    notice=warn;
+    warn.setAttribute('role','status');
+    top.append(el('h2',title));
+    action(top,'关闭',()=>modal.close());
+    modal.onclose=()=>{if(dialog===modal)serial++;modal.remove()};
+    modal.append(top,warn,body);document.body.append(modal);
+    modal.showModal();
+    return body;
+  }
+  async function recover(r){
+    const {draft}=await workspace(r,'read');
+    if(!draft){await refresh();return}
+    const host=open('恢复本地草稿'), modal=dialog;
+    const stale=r.rev!==draft.rev;
+    host.append(el('p',stale?'原记录已改变。请逐项比较后再恢复。':'恢复后仍需保存，不会自动确认。'));
+    const chosen=[];
+    for(const [key,v] of Object.entries(draft.fields)){
+      const input=document.querySelector('#fields [data-field="'+CSS.escape(key)+'"]');
+      const label=el('label'),check=el('input');check.type='checkbox';check.checked=!stale&&!!input;check.disabled=!input;
+      label.append(check,document.createTextNode(key+'　原值 '+draft.original[key]+'　现值 '+(input?.value??'字段不可用')));
+      host.append(label,el('pre',v));chosen.push([check,key,v]);
+    }
+    const buttons=el('div','','fieldBtns');host.append(buttons);
+    action(buttons,'恢复勾选内容',async()=>{
+      const picks=chosen.filter(([check])=>check.checked);
+      if(!picks.length)throw Error('请勾选要恢复的字段');
+      if(picks.length<chosen.length&&!confirm('只恢复勾选字段，舍弃草稿中的其他字段？'))return;
+      for(const [,key,v] of picks)apply(key,v);
+      await flush(r,draft.token);
+      modal.close();
+    },'primary');
+    action(buttons,'丢弃草稿',async()=>{
+      await workspace(r,'discard',{token:draft.token});modal.close();await refresh();
+    },'danger');
+  }
+  const terms=(r,op,extra={})=>call('/api/review/terms',{...identity(r),op,...extra});
+  function inspect(r,key,input){
+    const host=open('核对'+key),modal=dialog, initial=input.value;
+    const source=el('div','','fieldPreview'),options=el('div','','fieldOptions'),buttons=el('div','','fieldBtns');
+    const draft=el('textarea');draft.value=initial;draft.rows=key==='科普'?5:2;
+    draft.setAttribute('aria-label','建议值');
+    const panes=el('div','','fieldPanes');
+    panes.append(source,options);
+    host.append(el('p','当前值　'+(initial||'未填')),panes,el('p','建议值 · 仅写入本条草稿'),draft,buttons);
+    function set(value){draft.value=value;draft.focus()}
+    function adopt(){
+      if(current()!==r||input.value!==initial)throw Error('当前记录已变，请重新核对');
+      modal.close();apply(key,draft.value);
+    }
+    const go=action(buttons,'写入草稿',adopt,'primary');
+    go.id='fieldAdopt';
+    action(buttons,'恢复原值',()=>set(initial));
+    let selected;
+    const request=(page,read=false)=>call('/api/review/field',{...identity(r),field:key,page,read});
+    const live=n=>n===serial&&current()===r&&modal.open;
+    async function show(page){
+      const n=++serial;
+      source.replaceChildren(el('p','正在读取原图…'));notice.textContent='';
+      const data=await request(page);
+      if(!live(n))return;
+      selected=data.page;
+      source.replaceChildren();options.replaceChildren();
+      const bar=el('div','','fieldBtns');source.append(bar);
+      const pick=el('select');pick.setAttribute('aria-label','选择来源页');
+      for(const o of data.options)pick.add(new Option('第 '+(o.index+1)+' 页 '+o.name,o.index));
+      pick.value=selected;pick.onchange=()=>show(Number(pick.value)).catch(e=>notice.textContent=e.message);
+      bar.append(pick);
+      if(data.image){
+        const img=el('img');img.alt='来源页原文';img.src='data:image/png;base64,'+data.image;
+        source.append(img);
+        if(data.boxes.length){
+          let full=false;
+          action(bar,'查看整页',b=>{
+            full=!full;img.src=full?'/api/review/'+encodeURIComponent(r.id)+'/page/'+selected+'?full=1':'data:image/png;base64,'+data.image;
+            b.textContent=full?'回到字段':'查看整页';
+          });
+          action(bar,'只重读此处',async b=>{
+            const baseline=draft.value;
+            b.textContent='识别中…';
+            let timeout;
+            try{
+              const result=await Promise.race([request(selected,true),new Promise((_,reject)=>{
+                timeout=setTimeout(()=>reject(Error('重读超时，保留已有输入')),15000);
+              })]);
+              if(!live(n))return;
+              if(draft.value!==baseline)throw Error('已有新的输入，重读结果未覆盖');
+              const line=el('div','','fieldBtns');
+              line.append(el('span','重读　'+result.proposal));
+              action(line,'选用重读',()=>set(result.proposal));
+              source.append(line);
+            }finally{clearTimeout(timeout);b.textContent='只重读此处'}
+          }).id='fieldReread';
+        }
+      }
+      if(data.notice)source.append(el('p',data.notice,'fieldNotice'));
+      source.append(el('p','原始读数　'+(data.raw||data.source||'未留存')),
+                    el('small',[...new Set([data.title_method,data.method].filter(Boolean))].join(' · ')));
+      if(r.conflicts.includes(key)){
+        const other=data.options.find(o=>o.index!==selected&&o.value&&o.value!==data.options[selected].value);
+        if(other){
+          const compare=el('div','','fieldCompared');
+          options.append(compare);
+          request(other.index).then(second=>{
+            if(!live(n))return;
+            compare.append(el('b','对照第 '+(other.index+1)+' 页'));
+            if(second.image){
+              const img=el('img');img.alt='差异页原文';img.src='data:image/png;base64,'+second.image;
+              compare.append(img);
+            }else compare.append(el('p',second.notice));
+          }).catch(e=>{if(live(n))compare.textContent=e.message});
+        }
+      }
+      if(key==='名称'&&data.boxes?.length){
+        const chars=el('div','','fieldBtns');
+        const zoom=el('div','','fieldZoom');
+        const crop=el('img');crop.src='data:image/png;base64,'+data.image;crop.alt='标题字位放大';
+        zoom.append(crop);zoom.hidden=true;
+        for(const [i,ch] of Array.from(initial).entries())action(chars,ch,()=>{
+          const box=data.boxes[0], [x,,width]=data.extent;
+          const mid=(box[0]+(i+.5)*(box[2]-box[0])/Array.from(initial).length-x)/width;
+          zoom.hidden=false;crop.style.transform='translateX('+(-mid*100)+'%)';
+          const pos=Array.from(draft.value).slice(0,i).join('').length;
+          draft.focus();draft.setSelectionRange(pos,pos+(Array.from(draft.value)[i]?.length||0));
+        });
+        source.append(chars,zoom,el('small','点击文字放大估计字位。若有缺字，请按整行核对。'));
+      }
+      options.append(el('b',r.conflicts.includes(key)?'来源值有冲突':'逐页记录'));
+      if(key==='科普')for(const s of r.seams)options.append(el('small','第 '+(s['页']+1)+' 页 · '+s['状态']+' · 重叠 '+s['重叠']+' 字'));
+      for(const o of data.options){
+        const box=el('section','',o.index===selected?'activePage':'');
+        const actions=el('div','','fieldBtns');box.append(actions);
+        action(actions,'第 '+(o.index+1)+' 页',()=>show(o.index));
+        if(o.value){
+          action(actions,'选用',()=>set(o.value));
+          if(key==='科普'){
+            action(actions,'追加到末尾',()=>set([draft.value,o.value].filter(Boolean).join('\n')));
+            action(actions,'插入到开头',()=>set([o.value,draft.value].filter(Boolean).join('\n')));
+          }
+        }
+        const diff=el('pre');
+        const old=Array.from(initial);
+        for(const [i,ch] of Array.from((o.value||'未读到').slice(0,2048)).entries()){
+          if(o.value&&ch!==old[i])diff.append(el('mark',ch));
+          else diff.append(ch);
+        }
+        if(o.value.length>2048)diff.append(o.value.slice(2048));
+        box.append(diff);options.append(box);
+      }
+      for(const t of data.terms.filter(t=>t.enabled))action(options,'词典建议 · '+t.value,()=>set(t.value));
+      if(data.source)action(options,'将建议值登记到词典',async()=>{
+        if(!confirm('仅用于同一类别、编号、版本、变体及字段。记录“'+data.source+'”到“'+draft.value+'”吗？'))return;
+        await terms(r,'add',{field:key,page:selected,value:draft.value});
+        if(live(n))await show(selected);
+      });
+    }
+    show().catch(e=>{if(modal.open)notice.textContent=e.message});
+  }
+  let session;
+  const count=e=>{
+    if(!session||session.stop||e.target.closest('.fieldDialog'))return;
+    session[e.type==='keydown'?'keys':'clicks']++;
+  };
+  document.addEventListener('click',count,true);
+  document.addEventListener('keydown',count,true);
+  function menu(){
+    const host=open('校对工具'),r=current(),rows=items();
+    host.append(el('b','本批进度'));
+    for(const [label,list] of [['已抽查',rows.filter(r=>r.sampled)],['已暂存',rows.filter(r=>r.held)],
+        ['已确认',rows.filter(r=>r.status==='已确认')]])host.append(el('p',label+'　'+list.length+' / '+rows.length));
+    host.append(el('p','按类别固定抽取至少一条、约 10% 无疑点记录。抽查标记与确认分开保存。'));
+    if(r)action(host,'管理更正词典',()=>dictionary(r));
+    host.append(el('h3','操作计时'),el('p','仅在当前页面统计按钮点击、按键和总时长，不记录输入内容。刷新后清除。'));
+    if(session){
+      host.append(el('p','耗时 '+(((session.stop||performance.now())-session.start)/1000).toFixed(1)+' 秒 · 点击 '+session.clicks+' 次 · 按键 '+session.keys+' 次'));
+      if(!session.stop)action(host,'结束计时',()=>{session.stop=performance.now();menu()});
+      action(host,'删除计时',()=>{session=null;menu()});
+    }else action(host,'开始计时',()=>{session={start:performance.now(),clicks:0,keys:0};dialog.close()});
+  }
+  async function dictionary(r){
+    const res=await terms(r,'list');
+    const host=open('更正词典');
+    host.append(el('p','只在字段核对时提示。不会修改原始 OCR、影响素材库推荐或改写已确认条目。'));
+    if(!res.terms.length)host.append(el('p','暂无词条'));
+    for(const t of res.terms){
+      const line=el('div','','fieldBtns');
+      line.append(el('span',t.scope.filter(Boolean).join(' · ')+'　'+t.from+' → '+t.value));
+      action(line,t.enabled?'停用':'启用',async()=>{await terms(r,'toggle',{term:t.id});await dictionary(r)});
+      action(line,'移除',async()=>{await terms(r,'remove',{term:t.id});await dictionary(r)});
+      host.append(line);
+    }
+    if(res.terms.length)action(host,'清空词典',async()=>{
+      if(!confirm('清空全部 '+res.terms.length+' 条本地词典记录？'))return;
+      await terms(r,'clear',{count:res.terms.length});await dictionary(r);
+    },'danger');
+  }
+  return {filter,mark,schedule,flush,clean,cancel,recover,inspect,menu,undo,canUndo};
+}

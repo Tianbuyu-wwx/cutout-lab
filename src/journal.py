@@ -64,8 +64,9 @@ def join_pages(rows, join):
             issues.append("类别待核，暂不拼页")
             key = index
         else:
-            key = category, number, name
-            identities.setdefault((category, number), set()).add(name)
+            key = (category, number, name, row.get("游戏") or row.get("game",""),
+                   row.get("版本") or row.get("version",""), row.get("变体") or row.get("variant",""))
+            identities.setdefault((category, number), set()).add(key[2:])
         groups.setdefault(key, []).append(row)
 
     result = []
@@ -74,31 +75,45 @@ def join_pages(rows, join):
         base = max(pages, key=lambda r: (bool(r.get("图标")), bool(r.get("简介")), len(r.get("科普","")))).copy()
         flags = [f for row in pages for f in row.get("疑点", [])]
         if isinstance(key, tuple) and len(identities[key[:2]]) > 1:
-            flags.append("同编号名称冲突")
+            flags.append("同编号名称冲突" if len({v[0] for v in identities[key[:2]]})>1 else "同编号版本或变体不同")
         if len(pages) > 1:
             base["证据页"] = [{k:v for k,v in r.items() if k not in ("cutout", "证据页")} for r in pages]
             base["标签页"] = "+".join(sorted({r["标签页"] for r in pages if r.get("标签页")}))
             base["页数"] = len(pages)
-            for field in ("学名","地区","出没地","活跃季节","出没时间","活跃天气","简介","万象馆分区"):
+            base["字段冲突"] = {}
+            for field in ("尺寸","学名","地区","出没地","活跃季节","出没时间","活跃天气","简介","万象馆分区"):
                 values = list(dict.fromkeys(r[field] for r in pages if r.get(field)))
                 if len(values)>1:
                     flags.append(field+"有冲突")
+                    base["字段冲突"][field] = [{"值":v,"页":[i for i,p in enumerate(pages) if p.get(field)==v]} for v in values]
+                    continue
                 if values and not base.get(field):
                     base[field] = values[0]
             text = ""
-            for row in pages:
+            base["科普接缝"] = []
+            for i,row in enumerate(pages):
                 part = (row.get("科普") or "").strip()
-                if not part or part in text:
+                if not part:
                     continue
-                if text in part:
+                if not text:
                     text = part
                     continue
-                forward, reverse = join(text,part), join(part,text)
-                if len(forward)==len(reverse)==len(text)+len(part):
+                after = join(text,part)
+                k = len(text)+len(part)-len(after)
+                unique = (k>=8 and text.find(part[:k])==len(text)-k and part.rfind(part[:k])==0
+                          and len(join(part,text))==len(text)+len(part))
+                if text == part:
+                    state = "重复页"
+                    flags.append("科普重复页待核")
+                elif unique:
+                    state = "连续"
+                    text = after
+                else:
+                    state = "未连接"
                     flags.append("科普接缝待核")
                     text += "\n"+part
-                else:
-                    text = min((forward,reverse), key=len)
+                base["科普接缝"].append({"页":i,"状态":state,"重叠":k if state=="连续" else 0,
+                                      "位置":len(text)-len(part)})
             base["科普"] = text
             base["描述"] = text or base.get("简介","")
         if len(pages)>1:

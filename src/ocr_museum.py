@@ -117,7 +117,8 @@ def _heading_retry(img, name, reference):
         chosen = fragment
     if chosen == name:
         return name, None, "OCR"
-    return chosen, {"text": chosen, "left": x0 + left, "right": x0 + right,
+    return chosen, {"text": chosen, "original": fragment, "method": source, "field":"名称",
+                    "left": x0 + left, "right": x0 + right,
                     "top": y0 + top, "h": bottom - top}, source
 
 
@@ -132,6 +133,14 @@ def parse_title(img: Image.Image):
         if 2 <= len(cjk) <= 10 and not any(b in l["text"] for b in BAD):
             cand.append((l["h"], cjk))
     name = max(cand)[1] if cand else ""
+    for line in lines:
+        text = normalize("NFKC",line["text"])
+        if name and (line["h"], re.sub(r"[^\u3400-\u9fff]", "", line["text"])) == max(cand):
+            line["field"] = "名称"
+        elif re.search(r"(?:厘|cm\b)",text,re.I):
+            line["field"] = "尺寸"
+        elif re.search(r"(?<!\d)\d{3}(?!\d)",text):
+            line["field"] = "编号"
 
     num = re.search(r"(?<!\d)(\d{3})(?!\d)", txt)
     size = re.search(r"(\d+(?:\.\d+)?)\s*[-~–—至]\s*(\d+(?:\.\d+)?)\s*(?:厘|cm\b)", txt, re.I)
@@ -151,6 +160,8 @@ def parse_title(img: Image.Image):
             candidates = [t for t,c in recognized if c>.60 and re.fullmatch(r"\d{3}",t)]
             if len(candidates)>=3 and len(set(candidates))==1:
                 number=candidates[0]
+                x0,y0,x1,y1 = scale_box(img,(150,45,279,109),TPL["ref_size"])
+                lines.append(dict(field="编号",text=number,method="编号复读",left=x0,top=y0,right=x1,h=y1-y0))
     range_text = f"{size.group(1)}-{size.group(2)}" if size else ""
     original_title = name
     reference = RARE_HEADINGS.get((number, range_text))
@@ -216,10 +227,13 @@ def parse_info(img: Image.Image):
         if not val:
             val = texts[0] if texts[0] not in INFO_FIELDS else ""
         field = INFO_FIELDS[i]
+        if val:
+            ls[1 if len(ls)>1 else 0]["field"] = field
         if not val and field in {"出没时间", "活跃天气"} and texts[0] == field:
             icon = _info_icon(img, ls[0], field)
             if icon:
                 val = icon["text"]
+                icon.update(field=field,method="图形",original="")
                 lines.append(icon)
         d[field] = val.strip()
 
@@ -235,6 +249,8 @@ def parse_info(img: Image.Image):
             x1 = min(x1, x0 + int(columns[-1]) + round(4.2 * (y1 - y0)))
     note = _read_box(img, (x0, y0, x1, y1))
     if note:
+        for line in note:
+            line["field"] = "简介"
         d["简介"] = "".join(l["text"] for l in note).strip()
         lines += note
     return d, lines
@@ -290,6 +306,8 @@ def parse_edu(img: Image.Image):
         t = "".join(x["text"] for x in row["items"]).strip()
         m = re.match(r"^学\s*名(?:\s*[:：]+\s*|\s+)([a-zA-Z].+)$", t)
         if m:
+            for part in row["items"]:
+                part["field"] = "学名"
             sci = " ".join(m.group(1).split())
             if " " not in sci:           # Onthophagusgagates -> Onthophagus gagates
                 sci = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", sci)
@@ -297,10 +315,14 @@ def parse_edu(img: Image.Image):
             continue
         area = re.search(r"万象馆[>＞一—\s·:/：-]*([一-鿿]{1,10}区)$", t)
         if area:
+            for part in row["items"]:
+                part["field"] = "万象馆分区"
             d["万象馆分区"] = area.group(1)
             continue
         if t.startswith("万象馆"):        # 面包屑不算正文
             continue
+        for part in row["items"]:
+            part["field"] = "科普"
         body.append(t)
 
     text = ""
@@ -325,11 +347,11 @@ def parse_edu(img: Image.Image):
             rows2.append({"top": l["top"], "parts": [l]})
     for row in rows2:
         parts = sorted(row["parts"], key=lambda x: x["left"])
-        merged.append({"text": "".join(x["text"] for x in parts),
+        merged.append({"text": "".join(x["text"] for x in parts), "field": parts[0].get("field",""),
                        "left": min(x["left"] for x in parts),
                        "right": max(x["right"] for x in parts),
                        "top": min(x["top"] for x in parts),
-                       "h": max(x["h"] for x in parts)})
+                       "h": max(x["top"]+x["h"] for x in parts)-min(x["top"] for x in parts)})
     return d, merged
 
 
@@ -386,9 +408,10 @@ def parse(img: Image.Image) -> dict:
         d.update(edu)
         lines = title_lines + edu_lines
     else:
-        d["标签页"] = "收藏纪录"
-        d["备注"] = "收藏纪录页，暂无字段"
-        lines = title_lines
+        d["标签页"] = "未知页"
+        d["备注"] = "页签未核实，请对照原图"
+        lines = title_lines + [{k:v for k,v in line.items() if k!="field"}
+                               for line in edu_lines+info_lines]
 
     if not d.get("名称"):
         d["名称"] = f"未命名{d['编号']}" if d.get("编号") else ""

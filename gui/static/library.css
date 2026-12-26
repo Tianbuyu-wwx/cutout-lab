@@ -37,7 +37,7 @@
 .libDiagnostic{display:block;font-size:12px;color:var(--ac);margin-top:3px}
 .libEvidence{border-left:3px solid var(--ac);padding:0 12px;overflow-wrap:anywhere}
 .libEvidence>*+*{margin-top:7px}
-.libEvidence img.libImage{display:block;width:auto;height:auto;max-width:100%;max-height:290px;object-fit:contain}
+.libEvidence img.libImage{display:block;width:auto;height:auto;max-width:100%;max-height:290px;object-fit:contain;aspect-ratio:auto}
 #libTiming summary{cursor:pointer}
 #libTiming[open]{flex-basis:100%}
 .libTile small.libWarn,.libraryDialog button.danger{color:var(--warn)}

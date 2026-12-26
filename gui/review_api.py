@@ -1,5 +1,6 @@
 """本地校对批次和已确认版本。"""
 import threading
+from uuid import uuid4
 from flask import jsonify, request
 import dataset
 import proofdata
@@ -27,11 +28,15 @@ def card_for(row, saved):
     item["size"] = (row.get("cutout") or {}).get("size")
     item["error"] = str(row.get("处理错误") or "")
     item.update(number=row.get("编号", ""), range=row.get("尺寸", ""), latin=row.get("学名", ""),
-                source_reviewed=row.get("来源已核") is True)
+                source_reviewed=row.get("来源已核") is True,
+                conflicts=list(row.get("字段冲突") or {}), seams=row.get("科普接缝",[]))
     return item
 
 
 def register(app, send_original, invalidate):
+    from gui import field_api
+    field_api.register(app)
+
     @app.get("/api/review")
     def review_items():
         if not (dataset.DATA/"_raw.json").is_file():
@@ -41,6 +46,7 @@ def register(app, send_original, invalidate):
             edits = proofdata.load_corr()
             cards = [card_for(row, edits.get("__review", {})) for row in current_rows()]
             add_bindings(cards, edits)
+            field_api.decorate(cards, full=True)
             return jsonify(cards)
 
     @app.post("/api/review/item")
@@ -55,6 +61,8 @@ def register(app, send_original, invalidate):
         if "类别" in fields and fields["类别"] not in ("", *review.ORDERS):
             return jsonify(error="请核对类别"), 400
         with LOCK:
+            if "batch" in data and data["batch"] != field_api.batch():
+                return jsonify(error="工作批次已变化"),409
             matches = [row for row in current_rows() if proofdata.record_id(row) == rid]
             if len(matches) != 1:
                 return jsonify(error="条目已变化，请重新打开校对页"), 409
@@ -63,6 +71,8 @@ def register(app, send_original, invalidate):
                 return jsonify(error="内容已变化，请重新载入并核对"), 409
             edits = proofdata.load_corr()
             if fields:
+                if "标签" in fields:
+                    fields["标签"] = [t.strip() for t in fields["标签"].split("、") if t.strip()]
                 edits.setdefault(rid, {}).update(fields)
                 proofdata.save_corr(edits)
                 invalidate()
@@ -70,14 +80,27 @@ def register(app, send_original, invalidate):
             from gui.library_api import add_bindings
             card = card_for(row, edits.get("__review", {}))
             add_bindings([card], edits)
+            field_api.decorate([card])
             return jsonify(card)
 
     @app.post("/api/review/confirm")
     def review_confirm():
-        selection = (request.json or {}).get("versions")
+        data=request.json or {}
+        selection = data.get("versions")
         if not isinstance(selection, dict) or not selection or not all(isinstance(k,str) and isinstance(v,str) for k,v in selection.items()):
             return jsonify(error="请先选中可交付条目"), 400
         with LOCK:
+            bulk=data.get("bulk") is True
+            if "batch" in data and data["batch"]!=field_api.batch():
+                return jsonify(error="工作批次已变化"),409
+            corr = proofdata.load_corr()
+            versions = corr.setdefault("__review", {})
+            if bulk:
+                from gui.library_api import add_bindings
+                if data.get("batch")!=field_api.batch():
+                    return jsonify(error="批量确认需要当前批次标识"),409
+                info=field_api.state().get("batches",{}).get(data["batch"],{})
+            batch_cards=[]
             remaining = set(selection)
             for row in current_rows():
                 rid = proofdata.record_id(row)
@@ -87,15 +110,51 @@ def register(app, send_original, invalidate):
                     return jsonify(error="内容已变化，请重新核对"), 409
                 if row.get("版式")=="万象馆图鉴" and row.get("类别") not in review.ORDERS:
                     return jsonify(error="请先核对类别"), 409
+                if bulk:
+                    card=card_for(row,versions)
+                    workspace=info.get(rid,{})
+                    if workspace.get("draft") or workspace.get("held")==card["rev"]:
+                        return jsonify(error="存在草稿或暂存条目，请逐项处理"),409
+                    batch_cards.append(card)
                 if set(proofdata.flags_of(row)) & {"无名称","无图标","图标不可读","空蒙版","抠图失败"}:
                     return jsonify(error="请暂存或修复缺少名称、成品的条目"), 409
                 remaining.remove(rid)
             if remaining:
                 return jsonify(error="批次已更新，请重新打开"), 409
-            corr = proofdata.load_corr()
-            corr.setdefault("__review", {}).update(selection)
+            undo=None
+            if bulk:
+                add_bindings(batch_cards,corr)
+                if any("身份冲突" in field_api.risk(c) or c["status"]=="已确认" for c in batch_cards):
+                    return jsonify(error="存在冲突或已确认条目，请刷新后逐项处理"),409
+                undo=uuid4().hex
+                corr["__bulk"] = dict(token=undo,versions=selection,old={k:versions.get(k) for k in selection})
+            elif set(selection).intersection(corr.get("__bulk",{}).get("versions",{})):
+                corr.pop("__bulk",None)
+            versions.update(selection)
             proofdata.save_corr(corr)
-            return jsonify(accepted=len(selection))
+            return jsonify(accepted=len(selection),**({"undo":undo} if bulk else {}))
+
+    @app.post("/api/review/undo-bulk")
+    def undo_bulk():
+        with LOCK:
+            data=request.json or {}
+            corr=proofdata.load_corr()
+            prior=corr.get("__bulk")
+            if not prior or data.get("token")!=prior["token"] or data.get("batch")!=field_api.batch():
+                return jsonify(error="批量确认已变化"),409
+            live={proofdata.record_id(r):review.revision(r,dataset.DATA) for r in current_rows()
+                  if proofdata.record_id(r) in prior["versions"]}
+            versions=corr["__review"]
+            if prior["versions"]!=live or any(versions.get(k)!=v for k,v in live.items()):
+                return jsonify(error="部分记录已变化，未执行撤销"),409
+            for k,v in prior["old"].items():
+                if v is None:
+                    versions.pop(k,None)
+                else:
+                    versions[k]=v
+            corr.pop("__bulk")
+            proofdata.save_corr(corr)
+            return jsonify(reverted=len(live))
 
     @app.post("/api/review/show-image")
     def show_image():
@@ -119,10 +178,14 @@ def register(app, send_original, invalidate):
             return jsonify(error="缺少条目"),400
         with LOCK:
             edits=proofdata.load_corr()
+            if "batch" in request.json and request.json["batch"]!=field_api.batch():
+                return jsonify(error="工作批次已变化"),409
             version = (request.json or {}).get("rev")
             if version is not None and edits.get("__review",{}).get(rid) != version:
                 return jsonify(error="确认版本已变化，请重新载入"), 409
             edits.get("__review",{}).pop(rid,None)
+            if rid in edits.get("__bulk",{}).get("versions",{}):
+                edits.pop("__bulk")
             proofdata.save_corr(edits)
             return jsonify(ok=True)
 
@@ -131,6 +194,8 @@ def register(app, send_original, invalidate):
         data = request.json or {}
         with LOCK:
             raw = dataset.load()
+            if "batch" in data and data["batch"]!=field_api.batch():
+                return jsonify(error="工作批次已变化"),409
             record = next((r for r in raw["details"] if proofdata.record_id(r)==data.get("id")),None)
             if not record or not record.get("证据页"):
                 return jsonify(error="条目没有可拆分的页面"), 409
@@ -158,10 +223,26 @@ def register(app, send_original, invalidate):
 
     @app.get("/api/review/<rid>/page/<int:i>")
     def review_page(rid, i):
-        for row in current_rows():
-            if proofdata.record_id(row) == rid:
-                pages = row.get("证据页") or [row]
-                if i < len(pages):
-                    page = pages[i]
-                    return send_original(proofdata.resolve_src(page.get("源文件",""), page.get("源文件路径")))
+        import io
+        from flask import send_file
+        from PIL import Image
+        rows=dataset.load()["details"]
+        for row in rows:
+            if proofdata.record_id(row)!=rid:
+                continue
+            pages=row.get("证据页") or [row]
+            if i>=len(pages):
+                break
+            try:
+                blob=field_api.field_evidence.read_bytes(pages[i],rows)
+                with Image.open(io.BytesIO(blob)) as im:
+                    if request.args.get("full")=="1" and im.format in ("JPEG","PNG","WEBP"):
+                        return send_file(io.BytesIO(blob),mimetype=Image.MIME[im.format],max_age=0)
+                    im.thumbnail((1400,1400),Image.Resampling.LANCZOS)
+                    buf=io.BytesIO()
+                    im.convert("RGB").save(buf,format="PNG")
+                    buf.seek(0)
+                    return send_file(buf,mimetype="image/png",max_age=0)
+            except (OSError,ValueError,SyntaxError,Image.DecompressionBombError):
+                break
         return "原图不可用", 404

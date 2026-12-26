@@ -52,9 +52,16 @@
   const title=r=>r.fields[0][1]||'待命名';
   const iconURL=r=>'/api/proof/icon/'+encodeURIComponent(r.id)+'?v='+r.rev;
   const rawURL=(r,i)=>'/api/review/'+encodeURIComponent(r.id)+'/page/'+i;
-  const identity=r=>({id:r.id,rev:r.rev});
+  const identity=r=>({id:r.id,rev:r.rev,batch:r.batch});
+  const tools=ReviewTools({call,identity,message,current:()=>current,changes:()=>draft,
+    items:()=>items,refresh,apply:(k,v)=>{
+      const input=fields.querySelector('[data-field="'+CSS.escape(k)+'"]');
+      if(!input)throw Error('当前页没有此字段');
+      input.value=v;input.dispatchEvent(new Event('input'));input.focus();
+    }});
   const dirty=()=>Object.keys(draft).length>0;
-  const issues=r=>r.flags.length>0||r.missing.length>0||r.status==='需重核'||!!r.binding?.stale;
+  const issues=r=>r.flags.length>0||r.missing.length>0||r.status==='需重核'||!!r.binding?.stale||
+      r.conflicts.length>0||r.has_draft||r.held;
   const chosen=r=>pick.get(r.id)===r.rev;
   const completed=()=>items.filter(x=>x.status===ACCEPTED);
   const textFields=r=>r.fields.filter(x=>x[0]!=='图片');
@@ -75,7 +82,7 @@
   function filtered(){
     const term=$('search').value.trim().toLowerCase();
     const mode=filterMode;
-    const subset=term?items.filter(r=>[title(r),...r.pages].some(s=>String(s).toLowerCase().includes(term))):items;
+    const subset=tools.filter(term?items.filter(r=>[title(r),...r.pages].some(s=>String(s).toLowerCase().includes(term))):items);
     for(const button of shortcuts){
       const key=button.dataset.filter;
       button.setAttribute('aria-pressed',String(key===mode));
@@ -93,8 +100,8 @@
     $('gridHelp').textContent=pick.size?'已选 '+pick.size+' 条'+(hidden?' · 筛选外 '+hidden+' 条':''):'方向键切换　空格预览';
     $('readyCount').textContent=n;
     $('reviewBtn').disabled=!n;
-    $('batchConfirm').disabled=!pick.size;
-    $('batchConfirm').textContent='确认已选 · '+pick.size;
+    $('batchConfirm').disabled=hidden===pick.size;
+    $('batchConfirm').textContent='确认可见已选 · '+(pick.size-hidden);
     $('clearPick').disabled=!pick.size;
     $('selectSafe').disabled=!visible.some(x=>!issues(x)&&x.status==='待校对');
   }
@@ -124,7 +131,7 @@
       btn.setAttribute('aria-pressed',String(current===r));
       const meta=node('span','','recordMeta');
       const ok=r.status===ACCEPTED;
-      const status=ok?'✓ 已确认':r.status==='需重核'?'需重核':r.error?'抠图失败':r.flags[0]||r.missing[0]||'待校对';
+      const status=r.has_draft?'草稿待恢复':r.held?'已暂存':ok?'✓ 已确认':r.status==='需重核'?'需重核':r.error?'抠图失败':r.flags[0]||r.missing[0]||'待校对';
       meta.append(node('b',title(r)),node('small',status,ok?'good':issues(r)?'attention':''));
       btn.title=title(r)+' · '+status;
       btn.append(photo(r),meta);
@@ -154,7 +161,7 @@
     syncCounts();
   }
   function resetFilter(){
-    filterMode='all';$('search').value='';visible=filtered();
+    filterMode='all';$('riskFilter').value='全部风险';$('search').value='';visible=filtered();
     if(!visible.includes(current))current=visible[0]||null;
   }
   function updateDraft(){
@@ -167,17 +174,26 @@
     $('accept').classList.toggle('primary',!done);
   }
   function editField(key,value){
-    const label=node('label',key);
+    const label=node('div','','fieldLine');
+    const caption=node('label',key);
+    const header=node('div','','fieldHeading');header.append(caption);label.append(header);
+    caption.htmlFor='edit-'+key;
+    if(key!=='类别'){
+      const r=current;
+      const check=button(header,r.conflicts.includes(key)?'对照冲突':'看原文',()=>tools.inspect(r,key,el),'fieldSource');
+      check.dataset.source=key;check.setAttribute('aria-label','查看'+key+'原文');
+    }
     const long=['描述','科普','简介','效果','首次获得文案','获得途径'].includes(key);
     const el=node(key==='类别'?'select':long?'textarea':'input');
     if(key==='类别'){
       for(const k of ['','鱼','昆虫','海岸生物'])el.add(new Option(k||'请选择类别',k));
     }else if(long)el.rows=key==='科普'?5:3;
     else el.type='text';
-    el.value=draft[key]??value;el.dataset.field=key;
+    el.id=caption.htmlFor;el.value=draft[key]??value;el.dataset.field=key;
     el.placeholder='未填写';el.autocomplete='off';
     el.oninput=()=>{
       if(el.value===value)delete draft[key];else draft[key]=el.value;
+      tools.schedule(current);
       updateDraft();
     };
     label.append(el);fields.append(label);
@@ -192,6 +208,7 @@
     $('issueText').hidden=!hints;
     $('issueText').textContent=hints;$('issueText').title=hints;
     const data=textFields(r);
+    if(r.has_draft&&!dirty())button(fields,'查看未保存草稿',()=>tools.recover(r),'recoverDraft');
     editField(...data[0]);
     const lookup=node('div','','libraryActions');
     const match=button(lookup,'查相似图',()=>openLibrary('match'));
@@ -210,6 +227,8 @@
     }
     for(const pair of data.slice(1))editField(...pair);
     const other=node('div','','entryActions');
+    button(other,r.held?'取消暂存':'暂存本条',()=>afterSave(()=>tools.mark(current,'held')));
+    button(other,r.sampled?'撤销抽查标记':'标为已抽查',()=>afterSave(()=>tools.mark(current,'sampled')));
     if(layout==='grid'){
       $('entryPreview').replaceChildren(photo(r));
       $('entryPreview').disabled=!hasIcon(r);
@@ -302,7 +321,10 @@
     const changes={...draft};
     fields.inert=true;
     try{
+      await tools.flush(current);
       const updated=await call('/api/review/item',{...identity(current),fields:changes});
+      await tools.clean(updated);
+      if(updated.rev===current.rev)updated.audit_selected=current.audit_selected;
       replace(updated);draft={};
       updateDraft();syncCounts();
     }finally{fields.inert=false}
@@ -335,9 +357,10 @@
     if(!current||page>=current.pages.length)page=0;
     paint(true,true);
   }
-  async function confirmRows(rows){
+  async function confirmRows(rows,bulk=false){
     const versions=Object.fromEntries(rows.map(r=>[r.id,r.rev]));
-    const res=await call('/api/review/confirm',{versions});
+    const res=await call('/api/review/confirm',{versions,batch:rows[0].batch,bulk});
+    if(res.undo)tools.canUndo(res.undo,rows[0].batch);
     if(res.accepted!==rows.length)throw Error('确认条数有变化，请刷新后核对。');
     for(const r of rows){r.status=ACCEPTED;pick.delete(r.id)}
     latest=rows[0].id;
@@ -491,6 +514,9 @@
   resizeGallery();
   click('deskView',()=>setLayout('desk'));
   click('gridView',()=>setLayout('grid'));
+  click('reviewTools',()=>tools.menu());
+  click('undoBulk',()=>afterSave(()=>tools.undo()));
+  $('riskFilter').onchange=()=>perform(async()=>{await save();records.scrollTop=0;page=0;paint(true)});
   $('search').oninput=()=>{
     if(busy)return;
     perform(async()=>{
@@ -503,6 +529,7 @@
   click('saveItem',async()=>{await save();paint(false,true);message('修改已保存')});
   click('reloadItem',async()=>{
     if(dirty()&&!confirm('放弃当前未保存的修改，读取最新结果？'))return;
+    await tools.cancel(current);
     const live=await call('/api/review/item',{id:current.id});
     draft={};replace(live);paint(false,true);message('已重新载入');
   });
@@ -513,10 +540,14 @@
   }));
   click('clearPick',()=>{pick.clear();drawQueue()});
   click('batchConfirm',()=>afterSave(async()=>{
-    const rows=items.filter(chosen);
+    const rows=visible.filter(chosen);
     if(!rows.length)return;
-    if(rows.some(r=>!visible.includes(r))&&!confirm('当前筛选隐藏了部分勾选。确认全部 '+rows.length+' 条吗？'))return;
-    await confirmRows(rows);paint(true,true);message('已确认 '+rows.length+' 条');
+    const safe=rows.filter(r=>!r.risks.includes('身份冲突')&&!r.has_draft&&!r.held&&r.status!==ACCEPTED);
+    const skipped=rows.length-safe.length;
+    if(!safe.length)throw Error('选中项含冲突、暂存、草稿或已确认，请逐条核对。');
+    const names=safe.map(title).join('、');
+    if(!confirm('本次确认 '+safe.length+' 条，排除冲突、暂存或草稿 '+skipped+' 条，筛选外 '+(pick.size-rows.length)+' 条保持不变。\n需重核 '+safe.filter(r=>r.status==='需重核').length+' 条\n'+names+'\n已逐项核对并确认吗？'))return;
+    await confirmRows(safe,true);paint(true,true);message('已确认 '+safe.length+' 条，可以撤销本次确认。');
   }));
   click('reviewBtn',()=>afterSave(async()=>{
     const list=completed();

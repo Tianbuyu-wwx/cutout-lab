@@ -48,7 +48,12 @@ def card(row, data, flags):
     kind = row.get("类别","")
     museum = row.get("版式") == "万象馆图鉴"
     fields = ORDERS.get(kind, ORDERS["鱼"]) if museum else OTHER
+    if not museum and (row.get("标签") or "标签" in (row.get("字段来源") or {})):
+        fields = OTHER[:3]+("标签",)+OTHER[3:]
     reasons = list(flags)
+    if museum and row.get("学名"):
+        from field_evidence import latin_warnings
+        reasons.extend(latin_warnings(row["学名"]))
     if museum and kind not in ORDERS:
         reasons.append("请核实类别")
     if museum and not row.get("科普") and "科普" in row.get("标签页",""):

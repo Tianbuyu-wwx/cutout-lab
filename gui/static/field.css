@@ -1,0 +1,31 @@
+.reviewTools,.fieldHeading,.fieldBtns{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.reviewTools{padding:9px 10px;border-bottom:1px solid var(--bd)}
+.reviewTools select{flex:1 1 104px;min-width:92px}
+.reviewTools :is(select,button){padding:6px;font-size:12px}
+#undoBulk[hidden]{display:none}
+#fields .fieldLine{display:grid;gap:4px;min-width:0}
+.fieldHeading{justify-content:space-between}
+#fields .fieldHeading .fieldSource{background:transparent;color:var(--ac);font-size:12px;border:none;padding:2px 3px}
+#fields .fieldHeading .fieldSource:hover{background:var(--tint)}
+.fieldDialog{background:var(--panel);color:var(--fg);padding:0;border:none;border-radius:16px;width:min(940px,94vw);max-height:92vh;overflow:auto;box-shadow:0 16px 48px #0003;line-height:1.6;overflow-wrap:anywhere}
+.fieldDialog::backdrop{background:#10293873;backdrop-filter:blur(3px)}
+.fieldDialog header{position:sticky;top:0;z-index:2;padding:14px 22px;border-bottom:1px solid var(--bd);background:var(--panel)}
+.fieldDialog h2{margin:0;font-size:18px}
+.fieldDialog>section{padding:10px 22px 20px}
+.fieldDialog p,.fieldDialog pre{font:inherit;white-space:pre-wrap;margin:8px 0}
+.fieldDialog>div:not(:empty){margin:12px 22px}
+.fieldNotice{color:var(--warn)}
+.fieldPanes{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:15px;align-items:start}
+.fieldPanes>div{max-height:43vh;overflow:auto}
+.fieldOptions section,.fieldPreview{border:1px solid var(--bd);border-radius:10px;padding:12px;margin-top:6px}
+.fieldOptions section.activePage{border-color:var(--ac);background:var(--tint)}
+.fieldDialog mark{background:var(--warnbg);color:var(--warn)}
+.fieldPreview img{display:block;margin:10px 0;max-width:100%;min-width:min(100%,260px);height:auto}
+.fieldDialog :is(button,select){padding:6px 10px;font-size:13px;white-space:normal}
+.fieldDialog textarea{width:100%;margin:0 0 12px;resize:vertical}
+.fieldDialog small{display:block;color:var(--mut)}
+.fieldCompared img{width:100%;display:block;margin:6px 0}
+.fieldZoom{position:relative;overflow:hidden;width:170px;height:135px;margin:10px auto;background:var(--ghost)}
+.fieldZoom img{height:135px;max-width:none;min-width:0;width:auto;margin:0;position:absolute;left:50%}
+.fieldDialog .fieldBtns+.fieldBtns{margin-top:8px}
+@media(max-width:760px){.fieldPanes{grid-template-columns:minmax(0,1fr)}}

@@ -34,6 +34,7 @@ from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEM
                     cutout_image, cutout_images, scale_box)
 from ocr_desc import get_ocr, limit_ocr_cpu, parse as parse_desc, parse_category
 import ocr_museum
+from field_evidence import annotate
 
 TPL = TEMPLATES
 MUSEUM = LABELS["D"]
@@ -406,6 +407,8 @@ def main():
                     "源文件路径": str(p.resolve()),
                     "cls_conf": 1.0, "名称来源": md.get("名称来源", "OCR"),
                     "_raw": md.get("_lines", []), "desc_box": [0, 0],
+                    **annotate(md.get("_lines",[]), img.size),
+                    "疑点": [md["备注"]] if md.get("备注") else [],
                     "_ts": ts.isoformat() if ts else None,
                     "cutout": metrics, "首次获得文案": "", "匹配方式": "",
                 })
@@ -434,6 +437,8 @@ def main():
                    "name_suspect": desc.get("name_suspect", False),
                    "name_ratio": desc.get("name_ratio", 1.0),
                    "desc_box": desc_box,
+                   "原图摘要": sha256(p.read_bytes()).hexdigest(),
+                   **annotate(desc.get("raw",[]), img.size, desc_box or (0,0)),
                    "_raw": desc.get("raw", []),
                    "_ts": ts.isoformat() if ts else None}
             details.append(rec)

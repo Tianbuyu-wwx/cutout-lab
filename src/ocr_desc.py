@@ -144,8 +144,9 @@ def parse(img: Image.Image, box) -> dict:
     head = [ln for ln in lines if not junk_name(ln["text"])][:3]
     if not head:
         return {"name": "", "subtitle": "", "desc": "", "effect": "",
-                "sources": [], "raw": [ln["text"] for ln in lines]}
+                "sources": [], "raw": [dict(ln, h=ln["height"]) for ln in lines]}
     name_line = max(head, key=lambda x: x["height"])
+    name_line["field"] = "名称"
     name = re.sub(r"^[·•\-\s]+", "", name_line["text"]).strip()
     name = re.sub(r"[。，、·•\s]+$", "", name)      # 名称框偶尔会吃进下一个字的标点
 
@@ -160,6 +161,7 @@ def parse(img: Image.Image, box) -> dict:
             continue
         if len(re.sub(r"^[·•.\-\s]+", "", t)) <= 12 and not re.search(r"[。！？…]$", t):
             subtitle = t
+            ln["field"] = "副标题"
             break
 
     def junk_body(t: str) -> bool:
@@ -199,6 +201,14 @@ def parse(img: Image.Image, box) -> dict:
     effect = [t for t in desc_lines if is_stat(t) and not is_tag(t)]
     desc = "".join(t for t in desc_lines if not is_stat(t) and not is_tag(t)).strip()
     sources = [re.sub(r"^[·•.\-\s]+", "", s).strip() for s in src_lines if s.strip()]
+    for ln in body:
+        if sec_top is not None and ln["top"] >= sec_top:
+            if ln["top"] > sec_top:
+                ln["field"] = "获得途径"
+            continue
+        t = ln["text"]
+        field = "标签" if is_tag(t) else "效果" if is_stat(t) else "描述"
+        ln.setdefault("field",field)
 
     # 兜底：描述为空但副标题很长/带句号 → 那其实是描述
     if not desc and len(re.sub(r"^[·•.\-\s]+", "", subtitle)) > 12:
@@ -215,7 +225,8 @@ def parse(img: Image.Image, box) -> dict:
             "tag_prefix": tag_prefix, "tags": tag_list,
             "name_ratio": missing,
             "name_suspect": bool(missing > 1.65),
-            "raw": [{"text": ln["text"], "top": round(ln["top"]), "h": round(ln["height"]),
+            "raw": [{"text": ln["text"], "field":ln.get("field",""), "top": round(ln["top"]),
+                     "h": round(ln["bottom"])-round(ln["top"]),
                      "left": round(ln["left"]), "right": round(ln.get("right", ln["left"]))}
                     for ln in lines]}
 

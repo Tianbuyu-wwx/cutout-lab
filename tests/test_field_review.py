@@ -1,0 +1,204 @@
+"""Reviewing a proposal must never approve an entry, change an icon or provide new OCR evidence."""
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from PIL import Image
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from gui import app, field_api
+import dataset
+import field_evidence as fe
+import ocr_desc
+import ocr_museum
+import proofdata
+import review
+from pipeline import merge_museum_pages
+
+
+class ParsingTests(unittest.TestCase):
+    def test_absolute_coordinates_and_no_inference_by_order(self):
+        line=dict(field="学名",text="已修订",original="a.b",left=1.6,top=0,right=80.3,h=9.3)
+        out=fe.annotate([dict(line,field=""),line,dict(line,left=-100)],(1280,720),(100,600))
+        self.assertEqual(fe.fragments(out,"学名",(1280,720)),[
+            dict(raw="a.b",kind="OCR",box=[101,600,181,610])])
+        self.assertFalse(fe.fragments(out,"学名",(720,1280)))
+        self.assertFalse(fe.fragments({},"学名",(1280,720)))
+        out["字段来源"]["学名"][0]["box"][2]=1281
+        with self.assertRaises(ValueError):
+            fe.fragments(out,"学名",(1280,720))
+
+    def test_details_title_tag_and_description(self):
+        lines=[dict(text=t,top=i*34,bottom=i*34+h,left=10,right=180,height=h)
+               for i,(t,h) in enumerate([("原木",29),("家具含材料",15),("用于制作家具。",18),("来源",15),("商店",15)])]
+        with patch.object(ocr_desc,"_lines",return_value=lines):
+            result=ocr_desc.parse(Image.new("RGB",(600,400)),(10,5,300,200))
+        self.assertEqual(result["desc"],"用于制作家具。")
+        self.assertEqual(result["sources"],["商店"])
+        self.assertEqual(result["raw"][0]["field"],"名称")
+        self.assertEqual(result["raw"][-1]["field"],"获得途径")
+
+    def test_unknown_does_not_claim_collection(self):
+        with patch.object(ocr_museum,"_read_box",return_value=[]),patch.object(ocr_museum,"get_ocr",return_value=None):
+            row=ocr_museum.parse(Image.new("RGB",(1280,720)))
+        self.assertEqual(row["标签页"],"未知页")
+        self.assertFalse(row.get("科普"))
+
+    def test_latin_warnings_do_not_modify_symbols(self):
+        self.assertFalse(fe.latin_warnings('G. species × Test “Gold”'))
+        self.assertEqual(len(fe.latin_warnings('a  b中“')),3)
+
+    def test_join_identity_conflicts_and_ambiguous_seams(self):
+        base=dict(名称="鱼甲",类别="鱼",编号="018",版本="1",尺寸="1-2",科普="开头abcdefgh")
+        pages=[dict(base,id="a"),dict(base,id="b",尺寸="1-3",科普="abcdefgh末尾"),
+               dict(base,id="c",类别="昆虫"),dict(base,id="d",版本="2"),dict(base,id="e",变体="蓝")]
+        self.assertEqual(merge_museum_pages(pages),4)
+        merged=pages[0]
+        self.assertEqual(merged["字段冲突"]["尺寸"][1],{"值":"1-3","页":[1]})
+        self.assertEqual(merged["科普接缝"][0]["重叠"],8)
+        for part in ("完全不同的段落","z开头abcdefgh","abcdefgh开头abcdefgh","开头abcdefgh"):
+            rows=[dict(base,id="a"),dict(base,id="b",科普=part)]
+            merge_museum_pages(rows)
+            self.assertTrue(any("待核" in f for f in rows[0]["疑点"]))
+            self.assertEqual(rows[0]["证据页"][1]["科普"],part)
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root=Path(temp.name)
+        self.data=root/"out/wiki_data"
+        self.data.mkdir(parents=True)
+        for obj,name,value in [(app,"ROOT",root),(app,"log",lambda *_:None),(dataset,"DATA",self.data),
+                (dataset,"HIST",self.data/"history"),(proofdata,"DATA",self.data),
+                (proofdata,"CORR",self.data/"corrections.json")]:
+            ctx=patch.object(obj,name,value)
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        self.client=app.app.test_client()
+        self.rows=[]
+        self.paths=[]
+        for i in range(3):
+            p=root/str(i)/"同名.png"
+            p.parent.mkdir()
+            Image.new("RGB",(500,300),("white","pink","black")[i]).save(p)
+            self.paths.append(p)
+            icon=str(i)+".png"
+            Image.new("RGBA",(64,64),"red").save(self.data/icon)
+            box=fe.annotate([dict(text="原始",field="名称",left=12,right=100,top=20,h=21)],(500,300))
+            self.rows.append(dict(id=str(i),源文件=p.name,源文件路径=str(p),原图摘要=hashlib.sha256(p.read_bytes()).hexdigest(),
+                名称="原始",原始标题="原始",编号="001",类别="鱼",版本=str(i),尺寸="小",图标=icon,版式="万象馆图鉴",
+                cls_conf=1,学名="Test fish",科普="测试正文",地区="区域",**box))
+        self.write()
+
+    def write(self):
+        dataset.save(self.rows,[],import_id=uuid4().hex,backup_first=False)
+        app._proof_cache["rows"]=None
+        self.cards=self.get()
+        self.key={k:self.cards[0][k] for k in ("id","rev","batch")}
+
+    def get(self):
+        return self.client.get("/api/review").get_json()
+
+    def post(self,route,status=200,**args):
+        resp=self.client.post("/api/review/"+route,json={**self.key,**args})
+        self.assertEqual(resp.status_code,status,resp.data[:180])
+        return resp.get_json()
+
+    def test_draft_reopen_discard_and_isolation(self):
+        res=self.post("workspace",op="draft",owner="a",fields={"名称":"未保存"})
+        self.assertEqual(self.post("workspace",op="read")["draft"]["original"]["名称"],"原始")
+        self.assertEqual(self.get()[0]["fields"][0][1],"原始")
+        self.assertFalse(proofdata.load_corr())
+        self.post("workspace",409,op="draft",owner="b",fields={"名称":"另一个"})
+        self.post("workspace",409,op="discard",token="stale")
+        self.post("workspace",op="discard",token=res["token"])
+        self.assertFalse(self.get()[0]["has_draft"])
+        self.post("workspace",op="draft",owner="a",fields={"名称":"未保存"})
+        old=dict(self.key)
+        self.write()
+        self.assertFalse(self.get()[0]["has_draft"])
+        self.post("workspace",409,op="read",**old)
+        self.post("item",409,fields={"名称":"错误批次"},**old)
+
+    def test_discard_after_conflict_needs_current_revision(self):
+        res=self.post("workspace",op="draft",fields={"简介":"修改"})
+        self.post("item",fields={"简介":"其他人先保存"})
+        self.post("workspace",409,op="discard",token=res["token"])
+        self.key["rev"]=self.get()[0]["rev"]
+        self.assertEqual(self.post("workspace",op="read")["draft"]["fields"]["简介"],"修改")
+        self.post("workspace",op="discard",token=res["token"])
+
+    def test_same_basename_and_changed_source(self):
+        for i,p in enumerate(self.paths):
+            resp=self.client.get(f"/api/review/{i}/page/0?full=1")
+            self.assertEqual(resp.data,p.read_bytes())
+            resp.close()
+        data=self.post("field",field="名称")
+        self.assertEqual(data["raw"],"原始")
+        self.assertEqual(data["boxes"],[[12,20,100,41]])
+        self.paths[0].write_bytes(self.paths[1].read_bytes())
+        self.assertIn("notice",self.post("field",field="名称"))
+        self.post("field",400,field="名称",read=True)
+        self.assertEqual(self.client.get("/api/review/0/page/0").status_code,404)
+        self.post("field",400,field="名称",page=-1)
+        self.post("field",400,field="名称",page=True)
+
+    def test_reread_never_saves_and_rejects_late_result(self):
+        with patch.object(fe,"excerpt",return_value={"proposal":"新名称"}):
+            self.assertEqual(self.post("field",field="名称",read=True)["proposal"],"新名称")
+        self.assertEqual(self.cards,self.get())
+        def late(*_):
+            self.post("item",fields={"名称":"手工改正"})
+            return {"proposal":"晚到"}
+        with patch.object(fe,"excerpt",side_effect=late):
+            self.post("field",409,field="名称",read=True)
+        self.assertEqual(self.get()[0]["fields"][0][1],"手工改正")
+
+    def test_dictionary_is_explicit_versioned_and_removable(self):
+        self.post("terms",400,op="add",field="名称",page=0,value="原始")
+        self.post("terms",op="add",field="名称",page=0,value="核对后")
+        term=self.post("field",field="名称")["terms"][0]
+        self.assertEqual(term["value"],"核对后")
+        self.assertFalse(self.post("field",field="名称",id="1",rev=self.cards[1]["rev"])["terms"])
+        self.post("terms",op="toggle",term=term["id"])
+        self.assertFalse(self.post("terms",op="list")["terms"][0]["enabled"])
+        self.post("terms",op="remove",term=term["id"])
+        self.assertEqual(self.cards,self.get())
+
+    def test_bulk_undo_and_concurrent_update(self):
+        versions={c["id"]:c["rev"] for c in self.cards}
+        self.post("confirm",409,bulk=True,versions={**versions,"2":"expired"})
+        self.assertFalse(proofdata.load_corr())
+        res=self.post("confirm",bulk=True,versions=versions)
+        self.assertEqual(self.post("undo-bulk",token=res["undo"])["reverted"],3)
+        self.assertEqual(self.get(),self.cards)
+        res=self.post("confirm",bulk=True,versions=versions)
+        self.post("item",fields={"名称":"变化"})
+        self.post("undo-bulk",409,token=res["undo"])
+        self.assertEqual(self.get()[1]["status"],"已确认")
+
+    def test_bulk_conflict_blocks_whole_request(self):
+        self.rows[-1]["疑点"]=["同编号名称冲突"]
+        self.write()
+        self.assertIn("身份冲突",self.cards[-1]["risks"])
+        self.post("confirm",409,bulk=True,versions={r["id"]:r["rev"] for r in self.cards})
+        self.assertFalse(proofdata.load_corr())
+
+    def test_sample_selection_and_hold_are_not_confirmation(self):
+        self.post("workspace",op="sampled",enabled=True)
+        self.post("workspace",op="held",enabled=True)
+        card=self.get()[0]
+        self.assertTrue(card["held"] and card["sampled"])
+        self.assertEqual(card["status"],"待校对")
+        self.assertEqual(self.get(),self.get())
+        clean=[dict(id=str(i),status="待校对",flags=[],missing=[],kind=str(i%2),rev="a") for i in range(22)]
+        field_api.decorate(clean,full=True)
+        self.assertEqual(sum(bool(c.get("audit_selected")) for c in clean),4)
+        self.assertFalse(proofdata.load_corr())

@@ -177,6 +177,7 @@
 <script src="/static/gpu-budget.js" defer></script>
 <link rel="stylesheet" href="/static/studio.css">
 <link rel="stylesheet" href="/static/library.css">
+<link rel="stylesheet" href="/static/field.css">
 <link rel="icon" href="/static/cutout.ico">
 <script defer src="/static/studio.js"></script>
 <script defer src="/static/library.js"></script>
@@ -219,6 +220,11 @@
       </div>
     </div>
     <aside class="queue">
+      <div class="reviewTools">
+        <select id="riskFilter" aria-label="按风险筛选"></select>
+        <button type="button" id="reviewTools">校对工具</button>
+        <button type="button" id="undoBulk" hidden>撤销批量确认</button>
+      </div>
       <div id="records" aria-label="条目队列"></div>
       <div class="batch">
         <label class="tileScale" title="调整缩略图大小">
@@ -1169,6 +1175,7 @@ $('theme').onclick=()=>{
 };
 
 </script>
+<script defer src="/static/field.js"></script>
 <script defer src="/static/review.js"></script>
 </body>
 </html>

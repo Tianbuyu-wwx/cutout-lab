@@ -288,6 +288,7 @@ try {
         'gui/static/review.js', 'gui/static/cutout.ico', 'gui/review_api.py', 'src/hotkey.py', 'src/notify.py',
         'src/review.py', 'src/journal.py', 'src/capture_watch.py',
         'gui/library_api.py', 'gui/static/library.js', 'gui/static/library.css',
+        'gui/field_api.py', 'src/field_evidence.py', 'gui/static/field.js', 'gui/static/field.css',
         'src/library.py', 'src/library_import.py', 'src/image_features.py', 'src/library_match.py', 'src/delivery.py',
         'src/title_evidence.py', 'src/library_verify.py',
         'pipeline.py', 'src/classify.py', 'src/dataset.py', 'src/ocr_desc.py', 'src/ocr_museum.py', 'src/proofdata.py', 'src/cutout.py',

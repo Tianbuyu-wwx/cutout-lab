@@ -1,4 +1,4 @@
-﻿Cutout Lab v1.2.2 · 星布谷地图标抠图便携版
+﻿Cutout Lab v1.3.0 · 星布谷地图标抠图便携版
 软件贡献者  qqddcc  ·  https://github.com/qqddcc
 
 1. 在 64 位 Windows 上双击自解压 EXE，或完整解压 ZIP 到可写目录。以后双击 CutoutLab.exe。请保留旁边的 app 文件夹。已带 Python、依赖和模型，桌面窗口需要系统 WebView2 运行时。
