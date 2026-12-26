@@ -42,7 +42,7 @@ class PublicSourceTests(unittest.TestCase):
             self.assertEqual(parser.defaults[control], str(DEFAULT_OUTPUT_SIZE))
 
     def test_model_digests_match_maintenance(self):
-        source = (ROOT / "maintenance.ps1").read_text(encoding="utf-8-sig")
+        source = (ROOT / "tools" / "maintenance.ps1").read_text(encoding="utf-8-sig")
         for name, url, expected in weights.MODELS.values():
             self.assertIn(f"'models/{name}' = '{expected.upper()}'", source)
             self.assertTrue(url.startswith("https://"))

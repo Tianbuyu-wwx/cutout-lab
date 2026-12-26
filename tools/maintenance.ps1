@@ -1,13 +1,13 @@
 ﻿param(
     [ValidateSet('Check', 'Repair', 'Prepare', 'Install')][string]$Mode = 'Check',
-    [switch]$NoPause,
+    [switch]$Packaged,
     [string]$PythonExe
 )
 
 $ErrorActionPreference = 'Stop'
 $Utf8 = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Console]::OutputEncoding = $Utf8
-$Root = $PSScriptRoot
+$Root = Split-Path -Parent $PSScriptRoot
 $ModeLabel = @{ Check = '体检'; Repair = '修复'; Prepare = '启动'; Install = '安装' }[$Mode]
 $Report = [Collections.Generic.List[string]]::new()
 $script:Failures = 0
@@ -120,13 +120,13 @@ function Install-LocalEnvironment {
         & $base -I -B -X utf8 -m venv $venv
         if ($LASTEXITCODE -ne 0) { throw "创建 .venv 失败，退出码：$LASTEXITCODE" }
     } elseif (-not (Get-UsablePython $python)) {
-        throw '现有 .venv 的 Python 无法运行或版本不兼容。请先将 .venv 改名保留，再运行「安装.bat」。'
+        throw '现有 .venv 的 Python 无法运行或版本不兼容。请先将 .venv 改名保留，再按住 Shift 双击 CutoutLab.exe，选择「安装」。'
     }
     $requirements = Join-Path $Root 'requirements.txt'
     $pipOptions = @('--disable-pip-version-check', '--no-cache-dir')
     Write-Finding '说明' '正在安装 .venv 依赖。'
     & $python -I -B -X utf8 -m pip @pipOptions install --no-input -r $requirements
-    if ($LASTEXITCODE -ne 0) { throw "依赖安装失败，退出码：$LASTEXITCODE。请查看上方 pip 错误。" }
+    if ($LASTEXITCODE -ne 0) { throw "依赖安装失败，退出码：$LASTEXITCODE。请检查网络和 requirements.txt 中的依赖版本。" }
 
     # RapidOCR pulls in the CPU distribution, which shares the onnxruntime module name.
     & $python -I -B -X utf8 -c "import onnxruntime as ort; raise SystemExit(0 if 'DmlExecutionProvider' in ort.get_available_providers() else 1)"
@@ -147,9 +147,9 @@ function Test-PortableHome([switch]$Fix) {
     $settings = if ($exists) { [IO.File]::ReadAllText($path, $Utf8) } else { '' }
     $recordedHome = [regex]::Match($settings, '(?im)^home\s*=\s*([^\r\n]+)').Groups[1].Value.Trim()
     if ($recordedHome.TrimEnd('\', '/') -eq $homePath.TrimEnd('\', '/')) { return $true }
-    if (-not $Fix) {
-        if ($exists) { Write-Finding '错误' "便携环境未指向当前解压目录：$relative。请运行「修复.bat」。" }
-        else { Write-Finding '错误' "缺少文件：$relative。请运行「修复.bat」。" }
+    if (-not $Fix -and $recordedHome -ne '.\runtime\python') {
+        if ($exists) { Write-Finding '错误' "便携环境未指向当前解压目录：$relative。请按住 Shift 双击 CutoutLab.exe，选择「修复」。" }
+        else { Write-Finding '错误' "缺少文件：$relative。请按住 Shift 双击 CutoutLab.exe，选择「修复」。" }
         return $false
     }
     $base = Join-Path $homePath 'python.exe'
@@ -237,7 +237,7 @@ function Test-UserData {
                 [IO.File]::Copy($path, (Join-Path $Root $backup))
                 Write-TextAtomically $path "{}`r`n"
                 Write-Finding '已修复' "界面配置 JSON 损坏，已恢复默认设置。原文件备份为 $backup。"
-            } else { Write-Finding '错误' "界面配置 JSON 无法解析：$settings。请运行「修复.bat」。" }
+            } else { Write-Finding '错误' "界面配置 JSON 无法解析：$settings。请按住 Shift 双击 CutoutLab.exe，选择「修复」。" }
         }
     }
     foreach ($name in @('_raw.json', 'corrections.json')) {
@@ -261,8 +261,7 @@ function Test-UserData {
 
 try {
     if ($Mode -ne 'Prepare') { Write-Finding '说明' "cutout-lab $ModeLabel · $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" }
-    $portable = $Mode -eq 'Prepare' -or (Test-Path -LiteralPath (Join-Path $Root 'runtime')) -or
-        ($Mode -ne 'Install' -and -not (Test-Path -LiteralPath (Join-Path $Root '.venv')))
+    $portable = $Packaged -or (Test-Path -LiteralPath (Join-Path $Root 'runtime') -PathType Container)
     if ($Mode -eq 'Install') {
         if ($portable) { Write-Finding '说明' '检测到便携运行时，正在重定位并离线检查。' }
         else { Install-LocalEnvironment }
@@ -286,12 +285,13 @@ try {
     }
     $files = @('gui/app.py', 'gui/desktop.py', 'gui/one.py', 'gui/processes.py', 'gui/index.html', 'gui/proof.html',
         'gui/static/gpu-budget.css', 'gui/static/gpu-budget.js', 'gui/static/studio.css', 'gui/static/studio.js',
-        'gui/static/review.js', 'gui/static/cutout.ico', 'gui/review_api.py', 'review.py', 'journal.py', 'capture_watch.py',
-        'pipeline.py', 'classify.py', 'dataset.py', 'ocr_desc.py', 'ocr_museum.py', 'proofdata.py', 'src/cutout.py',
+        'gui/static/review.js', 'gui/static/cutout.ico', 'gui/review_api.py', 'src/hotkey.py', 'src/notify.py',
+        'src/review.py', 'src/journal.py', 'src/capture_watch.py',
+        'pipeline.py', 'src/classify.py', 'src/dataset.py', 'src/ocr_desc.py', 'src/ocr_museum.py', 'src/proofdata.py', 'src/cutout.py',
         'src/hardware.py', 'src/matting.py', 'templates/ui00.json', 'templates/ui01.json', 'templates/ui02.json',
         'templates/ui03.json')
+    if ($Packaged) { $files += '../CutoutLab.exe' } else { $files += 'CutoutLab.exe' }
     if ($portable) {
-        $files += @('CutoutLab.exe')
         $ort = "$prefix/Lib/site-packages/onnxruntime/capi"
         $ocr = "$prefix/Lib/site-packages/rapidocr_onnxruntime"
         $files += @('runtime/python/Lib/encodings/__init__.py', 'runtime/python/vcruntime140.dll',
@@ -334,11 +334,12 @@ try {
 Write-Finding '结果' "$script:Failures 项错误，$script:Warnings 项提醒。"
 $reportFile = @{ Check = 'checkup-report.txt'; Repair = 'repair-report.txt'; Install = 'install-report.txt' }[$Mode]
 try {
-    [IO.File]::WriteAllLines((Join-Path $Root $reportFile), $Report, [Text.UTF8Encoding]::new($true))
+    $reports = Join-Path $Root 'out/reports'
+    $null = [IO.Directory]::CreateDirectory($reports)
+    [IO.File]::WriteAllLines((Join-Path $reports $reportFile), $Report, [Text.UTF8Encoding]::new($true))
     Write-Host "报告已保存：$reportFile"
 } catch {
     Write-Finding '错误' "无法写入 $reportFile，请检查目录写入权限。"
 }
-if (-not $NoPause) { $null = Read-Host '按 Enter 关闭' }
 if ($script:Failures) { exit 1 }
 exit 0

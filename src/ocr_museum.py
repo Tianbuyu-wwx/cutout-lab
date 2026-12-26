@@ -20,12 +20,10 @@ import cv2
 import numpy as np
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
+from cutout import scale_box
+from ocr_desc import get_ocr
 
-from ocr_desc import get_ocr  # noqa: E402
-from cutout import scale_box  # noqa: E402
-
+ROOT = Path(__file__).resolve().parents[1]
 TPL = json.loads((ROOT / "templates/ui03.json").read_text(encoding="utf-8"))
 
 INFO_FIELDS = ["地区", "出没地", "活跃季节", "出没时间", "活跃天气"]

@@ -1,12 +1,13 @@
 """全局快捷键截图：Ctrl+Alt+S 截全屏 → 存 wiki截图/inbox/ → 立刻弹悬浮提示。
 
-提示窗是独立进程（notify.py），所以 GUI 没开也能看到。
+提示窗进程跟随热键监听进程退出。
 """
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.request import urlopen
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 INBOX = ROOT / "wiki截图" / "inbox"
 CFG = ROOT / "out" / "notify_config.json"
 NOTIFY_PORT = 7861
@@ -57,14 +58,14 @@ def notify(n: int = 1, tip="") -> None:
 
 
 def ensure_notify() -> None:
-    """提示窗进程没起来就拉一个（独立进程，关 GUI 不影响）。"""
+    """启动独立提示窗，使用当前监听进程的 PID 标识生命周期。"""
     try:
         with socket.create_connection(("127.0.0.1", NOTIFY_PORT), 0.4):
             return
     except OSError:
         pass
     try:
-        subprocess.Popen([sys.executable, str(ROOT / "notify.py")],
+        subprocess.Popen([sys.executable, "-B", str(ROOT / "src" / "notify.py"), str(os.getpid())],
                          cwd=str(ROOT), creationflags=0x08000000)  # CREATE_NO_WINDOW
     except Exception:
         pass

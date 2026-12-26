@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import zipfile
 from contextlib import contextmanager
@@ -10,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "out" / "wiki_data"
 HIST = DATA / "_history"
 KEEP = 5
@@ -27,25 +28,49 @@ def backup() -> str:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as bundle:
             bundle.write(src, "_raw.json")
             try:
-                rows = load()["details"]
+                index = load()
+                rows = index["details"]
             except (ValueError, AttributeError):
+                index = None
                 rows = []
             rows = rows if isinstance(rows, list) else []
-            names = {r["图标"] for r in rows if isinstance(r, dict) and is_icon_name(r.get("图标"))}
+            names = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                icon = row.get("图标")
+                if is_icon_name(icon):
+                    names.add(icon)
+                pages = row.get("证据页")
+                if isinstance(pages, list):
+                    for page in pages:
+                        icon = page.get("图标") if isinstance(page, dict) else None
+                        if is_icon_name(icon):
+                            names.add(icon)
             for name in sorted(names):
                 if (DATA / name).is_file():
                     bundle.write(DATA / name, name)
             corr = DATA / "corrections.json"
             try:
-                token = load()["meta"].get("import_id","")
+                token = index["meta"].get("import_id","") if index is not None else ""
                 if isinstance(token,str) and token.isalnum() and len(token)==32:
                     corr = DATA / ("corrections-"+token+".json")
             except (ValueError, AttributeError):
                 pass
             if corr.is_file():
                 bundle.write(corr, "corrections.json")
-    olds = sorted(p for p in HIST.glob("_raw_*") if p.suffix in {".json", ".zip"})
-    for old in olds[:-KEEP]:
+    olds = []
+    for p in HIST.glob("_raw_*"):
+        if p == dst or not re.fullmatch(r"_raw_[0-9]{8}_[0-9]{6}(?:_[a-fA-F0-9]{8})?\.(?:json|zip)", p.name):
+            continue
+        try:
+            if p.is_symlink() or not p.is_file():
+                continue
+            olds.append((p.stat().st_mtime_ns, p))
+        except OSError:
+            pass
+    olds.sort(key=lambda item: (-item[0], item[1].name))
+    for _, old in olds[max(0, KEEP - 1):]:
         try:
             old.unlink()
         except OSError:

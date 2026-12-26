@@ -5,24 +5,41 @@
 使用 64 位 Windows 与 Python 3.12 或 3.13。在独立环境中执行以下命令。自动化测试不需要真实截图和 ONNX 权重。
 
 ```powershell
+py -3.12 packaging\build.py
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests -v
 ```
 
-[Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时运行上述测试，并试编译启动器。CI 不收集真实图片，也不发布含模型的二进制包。
+[Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
-## 本地专项验收
+## 启动与维护回归
+
+源码目录先按 [README](../README.md#从源码运行) 构建 EXE 并准备环境。便携版按[打包规范](打包规范.md#从交付包验收)解压后测试，务必从交付包运行。分别验证双击启动、Shift 双击维护菜单和 `--tools`。以下 PowerShell 命令会在等待每项维护完成后检查退出码，适用于已首次启动过的完整便携包。
+
+```powershell
+foreach ($mode in '--check', '--repair', '--install') {
+    $process = Start-Process -FilePath .\CutoutLab.exe -ArgumentList $mode, '--quiet' -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne 0) { throw "$mode 失败，退出码 $($process.ExitCode)" }
+}
+```
+
+核对 `app/out/reports/` 下的 `checkup-report.txt`、`repair-report.txt` 和 `install-report.txt`，确认报告时间及提醒内容。源码版对应 `out/reports/`。损坏配置、缺文件和旧版迁移场景请在独立测试副本中验证。
+
+## EXE 版验收记录
+
+以下结果来自 Windows 开发机上的独立测试目录。便携包包含 7,369 个文件，顶层只有一个桌面入口。解压后逐项核对了启动器、源码和静态资源。
 
 | 范围 | 本次验证内容 |
 | --- | --- |
-| 自动测试 | 抠图、软边和孔洞保护、输入去重、显存调度、OCR 合并、校对版本与精修坐标 |
+| 自动测试 | 88 项通过，覆盖启动器参数、缺失便携环境、证据页备份、备份保留规则、通知设置、抠图、软边和孔洞保护、输入去重、显存调度、OCR 合并、校对版本与精修坐标 |
 | 实图边缘 | BEN2 在 18 个本地用例上运行，复读输出并核对蒙版、边缘指标和缩放结果 |
 | 七种推理路径 | 同一张万象馆样本上运行三个独立模型、三种融合和 CPU 半自动，检查 512 × 512 RGBA 输出和透明通道范围 |
 | 界面 | 深浅色、三栏与缩略图、五档缩略图、默认 512、精修放大、1:1 预览、快捷键和保存冲突 |
-| 便携版 | 解压当前 512 版，实测安装、体检、修复、启动和移动后重启。使用 WebView2 测试混合拖放，在连接同一服务的 Edge 中检查编辑、确认、复制、重跑、导出与导回 |
+| 便携版 | 实测离线安装、图形维护菜单、配置损坏时的备份与修复、跨目录启动和移动后重启。使用 WebView2 测试混合拖放，在连接同一服务的 Edge 中检查编辑、确认、复制、重跑、导出与导回 |
+| 旧数据迁移 | 通过便携包内的导入接口重复打开上一版的两条测试成果，核对图标字节、字段、重名处理和覆盖前的备份。 |
 
-实图测试覆盖功能路径，不能据此推算对所有截图的精度。测试机以外的 Windows 版本、显卡驱动和多显示器配置需单独验证。源码与便携版的完整构建条件见 [打包规范](../打包规范.md)。
+复制操作使用隔离的页面剪贴板，未覆盖 Windows 系统剪贴板。维护菜单通过 `--tools` 打开，未模拟用户按住 Shift 双击。实图测试覆盖功能路径，不能据此推算对所有截图的精度。测试机以外的 Windows 版本、显卡驱动和多显示器配置需单独验证。源码与便携版的完整构建条件见 [打包规范](打包规范.md)。
 
 ## 自备图片复测
 

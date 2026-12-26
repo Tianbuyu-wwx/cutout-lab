@@ -1,6 +1,6 @@
 """桌面版入口：内置浏览器窗口，不依赖外部浏览器。
 
-双击 CutoutLab.exe 或运行 python gui/desktop.py
+由 CutoutLab.exe 启动桌面窗口。
 """
 from __future__ import annotations
 
@@ -188,7 +188,6 @@ def main():
 
     # 全局快捷键截图（Ctrl+Alt+S），注册失败不影响主流程
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
         import hotkey
         hotkey.start()
     except Exception:

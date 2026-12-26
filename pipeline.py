@@ -24,8 +24,8 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "src"))
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
 
 from classify import LABELS, classify  # noqa: E402
 import dataset as dataset_mod  # noqa: E402
@@ -255,10 +255,9 @@ def main():
     import os
     # 同一批次的图片顺序可以改变。模型、模板或识别逻辑变更后应重新计算。
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
-    for dep in [Path(__file__), ROOT/"ocr_museum.py", ROOT/"ocr_desc.py", ROOT/"src"/"cutout.py",
-                ROOT/"src"/"matting.py", *sorted((ROOT/"templates").glob("*.json"))]:
-        if dep.is_file():
-            signature.update(dep.read_bytes())
+    for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
+                SRC / "cutout.py", SRC / "matting.py", *sorted((ROOT / "templates").glob("*.json"))]:
+        signature.update(dep.read_bytes())
     from cutout import MODELS
     relevant_models = set(MODES[args.model])
     if args.model=="single_u2":

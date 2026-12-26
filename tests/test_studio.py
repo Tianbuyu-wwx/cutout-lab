@@ -47,6 +47,32 @@ class StudioTest(unittest.TestCase):
     def confirm(self,row):
         return self.client.post('/api/review/confirm',json={'versions':{row['id']:row['rev']}})
 
+    def test_reset_toast_position_keeps_hotkey(self):
+        endpoint = "/api/settings"
+        self.client.post(endpoint, json={"x": 42, "y": 88, "hotkey": "ctrl+alt+z"})
+        reply = self.client.post(endpoint, json={"x": None, "y": None})
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(self.client.get(endpoint).json, {"x": None, "y": None, "hotkey": "ctrl+alt+z"})
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows desktop notifications")
+    def test_toast_uses_bundled_runtime_and_shared_paths(self):
+        import os
+        import hotkey
+        import notify
+
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(hotkey.CFG, root / "out" / "notify_config.json")
+        self.assertEqual(hotkey.CFG, notify.CFG)
+        self.assertEqual(hotkey.INBOX, proofdata.SRC_ROOT / "inbox")
+        with patch("hotkey.socket.create_connection", side_effect=OSError), patch("hotkey.subprocess.Popen") as start:
+            hotkey.ensure_notify()
+        start.assert_called_once()
+        command = start.call_args.args[0]
+        self.assertEqual(command[0], sys.executable)
+        self.assertIn(str(Path(notify.__file__).resolve()), command)
+        self.assertEqual(command[-1], str(os.getpid()))
+        self.assertEqual(start.call_args.kwargs["cwd"], str(root))
+
     def test_view_persists_without_clobbering_inputs(self):
         c=self.client
         app.save_cfg({'input_files':['甲.png'],'parallel3':False})

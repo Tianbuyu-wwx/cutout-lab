@@ -109,7 +109,7 @@ if __name__ == "__main__":
     import sys
     from pathlib import Path
 
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parents[1]
     folder = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "wiki截图"
     from collections import Counter
     cnt = Counter()

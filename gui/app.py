@@ -1,6 +1,6 @@
 """抠图工具本地界面（Flask + 浏览器）。
 
-启动：双击 启动.bat，或 python gui/app.py
+桌面服务由 CutoutLab.exe 启动。
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import re
 import sys
 import threading
 import time
-import webbrowser
 from functools import wraps
 from pathlib import Path
 from types import SimpleNamespace
@@ -1437,7 +1436,7 @@ def api_settings_set():
         watch_path=Path(d["watch_folder"])
         if not watch_path.is_absolute() or not watch_path.is_dir():
             return jsonify(error="请选择有效的本地图片目录"),400
-    cur.update({k: v for k, v in d.items() if v is not None})
+    cur.update({k: v for k, v in d.items() if v is not None or k in ("x", "y")})
     NCFG.parent.mkdir(parents=True, exist_ok=True)
     NCFG.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
     return jsonify({"ok": True, "config": cur})
@@ -1702,10 +1701,3 @@ def api_save():
         return jsonify({"error": "PNG 图像数据无效"}), 400
     (SAVED / f"{name}.png").write_bytes(png)
     return jsonify({"saved": str(SAVED / f'{name}.png')})
-
-
-if __name__ == "__main__":
-    from waitress import serve
-    print("界面地址 http://127.0.0.1:7860  （关闭此窗口即停止）", flush=True)
-    threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:7860")).start()
-    serve(app, host="127.0.0.1", port=7860, threads=8, channel_timeout=900)

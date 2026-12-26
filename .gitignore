@@ -7,14 +7,8 @@
 !/LICENSE
 !/CONTRIBUTING.md
 !/SECURITY.md
-!/使用手册.md
-!/更新说明.md
-!/打包规范.md
-!/先看我.txt
 !/docs/
 !/*.py
-!/*.bat
-!/maintenance.ps1
 !/requirements.txt
 !/src/
 !/gui/
@@ -43,3 +37,5 @@
 *.key
 **/.DS_Store
 **/Thumbs.db
+*.bat
+*.cmd

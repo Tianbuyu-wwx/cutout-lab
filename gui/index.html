@@ -841,7 +841,7 @@ $('setPreview').onclick=async()=>{
 $('setResetPos').onclick=async()=>{
   await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({x:null,y:null})});
-  $('setInboxPath').textContent='位置已重置，重启提示窗生效';
+  $('setInboxPath').textContent='位置已重置，下次显示时生效';
 };
 $('setOpenInbox').onclick=async()=>{
   const r=await (await fetch('/api/inbox/open',{method:'POST'})).json();

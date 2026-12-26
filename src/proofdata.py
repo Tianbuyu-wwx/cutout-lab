@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "out" / "wiki_data"
 SRC_ROOT = ROOT / "wiki截图"
 CORR = DATA / "corrections.json"

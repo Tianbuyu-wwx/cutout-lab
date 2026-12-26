@@ -19,7 +19,7 @@ py -3.12 tools\fetch_models.py
 py -3.12 tools\fetch_models.py --check
 ```
 
-网络不稳定时，可以使用浏览器打开表中的上游页面手动下载，按左列名称保存。也可以从自己已有的完整便携目录复制 `models`，随后只运行 `--check`。需要单独重试时加 `--only ben2`、`--only lite` 或 `--only u2`。完整体检会核对全部三个文件。
+网络不稳定时，可以使用浏览器打开表中的上游页面手动下载，按左列名称保存。也可以将已有完整便携包的 `app/models/` 中的三个权重文件复制到源码目录的 `models/`，随后只运行 `--check`。需要单独重试时加 `--only ben2`、`--only lite` 或 `--only u2`。按住 Shift 双击 `CutoutLab.exe`，选择「体检」可校验全部三个文件。详细步骤见[维护与故障排查](使用手册.md#维护与故障排查)。
 
 ## 参考 SHA-256
 

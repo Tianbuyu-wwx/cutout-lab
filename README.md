@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-[源码运行](#从源码运行) · [模型来源](docs/models.md) · [使用手册](使用手册.md) · [回归测试](docs/testing.md) · [反馈问题](https://github.com/Tianbuyu-wwx/cutout-lab/issues/new/choose)
+[便携版启动](#便携版启动) · [源码运行](#从源码运行) · [模型来源](docs/models.md) · [使用手册](docs/使用手册.md) · [回归测试](docs/testing.md) · [反馈问题](https://github.com/Tianbuyu-wwx/cutout-lab/issues/new/choose)
 
 ![Cutout Lab 缩略图工作台，左侧浏览整批成品，右侧核对字段和精修](docs/assets/workbench.png)
 
@@ -27,27 +27,29 @@
 
 万象馆截图中，背景平稳时会利用原图颜色校正轮廓附近的透明度。建议优先使用未经二次压缩的原图，尤其是鱼鳍、触须和翅膀等细节较多的图鉴。放大预览不会改变输出尺寸。
 
+## 便携版启动
+
+1. 在 64 位 Windows 上完整解压便携版 ZIP 到可写目录。解压后可见 `CutoutLab.exe`、`先看我.txt` 和 `app` 文件夹。
+2. 双击 **CutoutLab.exe**。包内已有 Python、依赖和模型，桌面窗口需要系统的 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+3. 升级前导出成果包，保留原始截图。把新版解压到新目录，从首页「打开成果包」恢复工作。详见[旧版数据迁移](docs/使用手册.md#旧版数据迁移)。
+
+移动时先退出软件，连同 `app` 一起移动整个目录。按住 **Shift** 双击 `CutoutLab.exe` 可打开[维护菜单](docs/使用手册.md#维护与故障排查)。
+
 ## 从源码运行
 
-适用于 64 位 Windows、标准版 CPython 3.12 或 3.13 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。建议使用 Python 3.12，在可写目录中运行。首次安装需要网络。
+GitHub 的源码 ZIP 不包含 EXE、便携 Python、ONNX 权重或游戏数据。请在 64 位 Windows 可写目录准备标准版 CPython 3.12 或 3.13、系统的 .NET Framework 64 位 C# 编译器和 WebView2 运行时。以下示例使用 Python 3.12 和 PowerShell。
 
-> GitHub 的源码 ZIP 不包含 EXE、便携 Python、ONNX 权重或游戏数据。已有完整便携包的用户可直接解压并双击 `CutoutLab.exe`，请保留整个目录。源码使用范围见 [LICENSE](LICENSE)。
-
-在 PowerShell 中进入项目目录，先阅读[模型说明](docs/models.md)，再按需获取权重。已有相同权重时，把三个文件放进 `models\`，下载步骤可改用 `--check` 离线校验。
+先阅读[模型来源及使用条款](docs/models.md)。首次安装依赖和下载权重需要联网。已有模型时，将三个权重文件放入 `models\`，把下载命令换成 `py -3.12 tools\fetch_models.py --check` 即可离线校验权重。
 
 ```powershell
 git clone https://github.com/Tianbuyu-wwx/cutout-lab.git
 cd cutout-lab
+py -3.12 packaging\build.py
 py -3.12 tools\fetch_models.py
-.\install.bat -NoPause
-.\start.bat
+.\CutoutLab.exe --install
 ```
 
-未安装 Python 启动器时，可用本机 64 位 Python 的完整路径替代 `py -3.12`。安装脚本会创建项目专用的 `.venv`，安装锁定的依赖并检查模型。若找不到受支持的解释器，脚本会尝试下载安装 Python。已有环境可以直接启动桌面入口。
-
-```powershell
-.\.venv\Scripts\python.exe -B -X utf8 gui\desktop.py
-```
+编译启动器无需预装 Pillow。若没有 Python 启动器，可用本机 64 位 Python 的完整路径替代 `py -3.12`。源码版安装会创建项目专用的 `.venv`，安装依赖并检查模型。等安装完成后，双击项目根目录的 **CutoutLab.exe**。之后无需重复构建和安装，更新启动器代码时重新编译即可。
 
 ### 命令行批处理
 
@@ -72,7 +74,7 @@ py -3.12 tools\fetch_models.py
 
 **为什么导入成果包后找不到原图？** 成果包保存清单和图标，原截图仍在原始位置。请保留原图，尤其是不同目录的同名图片。分享成果包前检查文件路径和识别内容，详见 [隐私说明](SECURITY.md)。
 
-**怎样排查启动失败？** 先运行 `体检.bat`，查看 `checkup-report.txt`。检查 Python 环境、WebView2 和模型摘要。完整便携包移动后可运行 `修复.bat` 再试。请勿直接在压缩软件内启动程序。
+**怎样排查启动失败？** 按住 Shift 双击 `CutoutLab.exe`，选「体检」。检查报告中的 Python 环境、WebView2 和模型校验结果，按提示选择「修复」。便携版报告存入 `app/out/reports/`，源码版存入 `out/reports/`。
 
 ## 开发与验证
 
@@ -80,12 +82,13 @@ py -3.12 tools\fetch_models.py
 | --- | --- |
 | `gui/` | Windows 桌面入口、本地服务、校对界面与后台任务 |
 | `src/` | 分割模型、边缘处理、设备检测与显存调度 |
-| `pipeline.py`、`ocr_*.py`、`templates/` | 批处理、OCR 解析与截图模板 |
-| `dataset.py`、`proofdata.py`、`review.py` | 成果包、原图回查、字段修订与确认记录 |
+| `pipeline.py`、`src/ocr_*.py`、`templates/` | 批处理、OCR 解析与截图模板 |
+| `src/dataset.py`、`src/proofdata.py`、`src/review.py` | 成果包、原图回查、字段修订与确认记录 |
+| `tools/` | 模型获取与校验、EXE 调用的安装和维护逻辑 |
 | `tests/`、`packaging/` | 自动测试、边缘验证脚本与 Windows 启动器构建 |
 | `out/wiki_data/` | 本机生成的图标和清单，不纳入 Git |
 
-[测试方法与覆盖范围](docs/testing.md) · [打包规范](打包规范.md) · [更新说明](更新说明.md) · [反馈与协作](CONTRIBUTING.md)
+[测试方法与覆盖范围](docs/testing.md) · [打包规范](docs/打包规范.md) · [更新说明](docs/更新说明.md) · [反馈与协作](CONTRIBUTING.md)
 
 ## 权利声明
 
