@@ -81,7 +81,7 @@ def workbook(records):
     return out.getvalue()
 
 
-def create(rows, kind, naming, dest: Path):
+def prepare(rows, kind, naming, *, exemptions=frozenset()):
     if kind not in ("icons", "wiki") or naming not in ("name", "sequence") or not rows:
         raise ValueError("请选择交付格式、命名方式和已确认条目")
     files, records, used = [], [], set()
@@ -106,32 +106,55 @@ def create(rows, kind, naming, dest: Path):
             museum = row.get("版式") == "万象馆图鉴"
             record.update({k: text_value(row.get(k)) for k in (MUSEUM_FIELDS if museum else OTHER_FIELDS)})
             required = ("类别", *review.BASIC, "学名", "科普") if museum else ("描述",)
+            if museum and record["类别"] and record["类别"] not in review.ORDERS:
+                raise ValueError("万象馆类别待核对")
+            if museum and rid in exemptions:
+                if record.get("科普") or record.get("学名"):
+                    raise ValueError("科普入口与已有内容冲突")
+                required=tuple(k for k in required if k not in ("科普","学名"))
+                record["科普入口"]="人工核准无入口"
             missing = [k for k in required if not record.get(k)]
             if missing:
                 raise ValueError(f"{name} 还需补全{'、'.join(missing)}，仅交图片可使用纯图标包")
         files.append(dataset.DATA / icon)
         records.append(record)
+    ids = [r["条目标识"] for r in records if "条目标识" in r]
+    if len(ids)!=len(set(ids)):
+        raise ValueError("条目的匿名标识重复")
+    return files,records
+
+
+def clean_png(source):
+    with Image.open(source) as image:
+        if image.format!="PNG":
+            raise ValueError("成品必须为 PNG")
+        rgba=image.convert("RGBA")
+        lo,hi=rgba.getchannel("A").getextrema()
+        if not hi or lo==255:
+            raise ValueError("空白图标或没有透明背景")
+        rgba.info.clear()
+        buf=io.BytesIO()
+        rgba.save(buf, format="PNG")
+        return buf.getvalue()
+
+
+def create(rows, kind, naming, dest: Path, *, exemptions=frozenset()):
+    files,records=prepare(rows,kind,naming,exemptions=exemptions)
     path = dest / (("Wiki交付" if kind=="wiki" else "纯图标") +
                    time.strftime("_%Y%m%d_%H%M%S_") + uuid4().hex[:8] + ".zip")
     with dataset.atomic_path(path) as tmp:
         with zipfile.ZipFile(tmp,"w",compression=zipfile.ZIP_DEFLATED) as z:
             for record, source in zip(records, files):
-                with Image.open(source) as image:
-                    if image.format != "PNG":
-                        raise ValueError("成品必须为 PNG")
-                    rgba = image.convert("RGBA")
-                    lo, hi = rgba.getchannel("A").getextrema()
-                    if not hi or lo == 255:
-                        raise ValueError("存在空白图标或没有透明背景，请重核")
-                    # Drop private comments, EXIF, filenames and other ancillary chunks.
-                    rgba.info.clear()
-                    buf = io.BytesIO()
-                    rgba.save(buf, format="PNG")
-                    z.writestr(record["图标"], buf.getvalue())
+                png=clean_png(source)
+                z.writestr(record["图标"],png)
             z.writestr("manifest.json", json.dumps(records, ensure_ascii=False, indent=2))
             if kind == "wiki":
                 z.writestr("Wiki资料.xlsx", workbook(records))
         with zipfile.ZipFile(tmp) as check:
-            if check.testzip() is not None:
+            expected={"manifest.json",*(r["图标"] for r in records)}
+            if kind=="wiki":
+                expected.add("Wiki资料.xlsx")
+            if (check.testzip() is not None or set(check.namelist())!=expected or
+                    len(expected)!=len(check.namelist()) or json.loads(check.read("manifest.json"))!=records):
                 raise ValueError("压缩包校验失败")
     return path

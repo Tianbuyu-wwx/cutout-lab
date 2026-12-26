@@ -251,6 +251,10 @@ function ReviewTools({call,identity,message,current,changes,items,refresh,apply}
         ['已确认',rows.filter(r=>r.status==='已确认')]])host.append(el('p',label+'　'+list.length+' / '+rows.length));
     host.append(el('p','按类别固定抽取至少一条、约 10% 无疑点记录。抽查标记与确认分开保存。'));
     if(r)action(host,'管理更正词典',()=>dictionary(r));
+    action(host,'素材整理与录入记录',async()=>{
+      if(Object.keys(changes()).length)throw Error('请先保存当前修改');
+      dialog.close();await openAssets({items,refresh,call});
+    });
     action(host,'打开项目库',()=>{
       if(Object.keys(changes()).length)throw Error('请先保存当前修改，再归档批次。');
       dialog.close();window.openProjectArchive();

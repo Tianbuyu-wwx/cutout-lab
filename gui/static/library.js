@@ -753,6 +753,7 @@
     const top=row(),kind=select([['icons','纯图标包'],['wiki','Wiki 交付包'],['work','工作包']],'导出内容','deliveryKind');
     const naming=select([['name','以已核名称命名'],['sequence','以序号命名']],'图标命名','deliveryNaming');
     const why=note(''),info=note(''),list=div('libDeliveryList'),count=make('span','','libSummary','deliveryCount');
+    let checkToken='',serial=0;
     const all=button(top,'全选可交付项',()=>{for(const x of each)if(!x.box.disabled)x.box.checked=true;totals()});
     const clear=button(top,'清空选择',()=>{for(const x of each)x.box.checked=false;totals()});
     top.prepend(kind,naming);body.append(top,why,info,list);
@@ -771,7 +772,8 @@
         if(!confirm('将导出整批 '+rows.length+' 条，包含未确认记录及可能的本地路径。继续吗？'))return;
       }else if(!chosen.length||!confirm('导出所选的 '+chosen.length+' 个已确认条目？'))return;
       const result=workMode?await api('/api/bundle/export',{save:true}):
-        await api('/api/delivery',{kind:kind.value,naming:naming.value,rows:chosen.map(x=>identify(x.r))});
+        await api('/api/delivery',{kind:kind.value,naming:naming.value,rows:chosen.map(x=>identify(x.r)),token:checkToken});
+      if(result.warning)alertMessage(result.warning,true);
       const previous=body.querySelector('.libSaved');previous?.remove();
       const saved=row();saved.classList.add('libSaved');saved.append(note('已保存 '+(workMode?rows.length:result.count)+' 项　'+result.path));
       button(saved,'定位文件',()=>api('/api/reveal',{path:result.path}));
@@ -788,7 +790,8 @@
       submit.textContent=workMode?'导出工作包':'导出所选 · '+n;
       submit.disabled=n===0;clear.disabled=n===0;
     }
-    function draw(){
+    async function draw(){
+      const stamp=++serial;
       const workMode=kind.value==='work',wiki=kind.value==='wiki';
       naming.hidden=kind.value!=='icons';
       if(wiki)naming.value='name';
@@ -796,15 +799,26 @@
       why.textContent=workMode?'整批校对进度，含未确认条目和引用的图标。请另行保存原图和素材库，分享前检查本地路径。':
         wiki?'已核准的 PNG、Excel 资料表和 JSON 清单。缺失的必填字段请先在校对页补齐。':
         '导出透明 PNG 和 JSON 清单。名称尚未核实的图标可改用序号。';
-      for(const {box,tile,r,reason} of each){
-        const values=Object.fromEntries(r.fields.map(([k,v])=>[k,v]));
-        const missing=wiki?(r.museum?['地区','出没地','活跃季节','出没时间','活跃天气','学名','科普']:['描述'])
-          .filter(k=>!String(values[k]||'').trim()):[];
-        if(wiki&&r.museum&&!r.kind)missing.push('类别');
-        if(naming.value==='name'&&(!values.名称?.trim()||/^(未命名|屏幕截图[\s_-]*\d|screenshot[\s_-]*\d|[0-9a-f]{24,64}$)/i.test(values.名称.trim())))missing.push('标准名称');
-        if(r.binding?.stale&&wiki)missing.push('有效关联或解除关联');
-        reason.textContent=missing.length?'请核对 '+missing.join('、'):'可导出';
-        box.checked=false;box.disabled=missing.length>0;tile.classList.toggle('libBlocked',box.disabled);
+      all.disabled=true;
+      for(const {box,tile,reason} of each){
+        box.checked=false;box.disabled=true;reason.textContent='正在复核成品…';tile.classList.add('libBlocked');
+      }
+      totals();
+      if(!workMode&&each.length){
+        info.textContent='正在核对确认修订、图片和字段…';
+        try{
+          const report=await api('/api/delivery',{preview:true,kind:kind.value,naming:naming.value,rows:each.map(x=>identify(x.r))});
+          if(serial!==stamp||!list.isConnected)return;
+          checkToken=report.token;
+          const by=new Map(report.items.map(r=>[r.id,r]));
+          for(const {r,box,tile,reason} of each){
+            const result=by.get(r.id);
+            box.disabled=!result?.ready;
+            reason.textContent=result?.note||'未核实';
+            tile.classList.toggle('libBlocked',box.disabled);
+          }
+          if(wiki)why.textContent+=' 参考模板 '+report.template+'，请按网页核实选项。';
+        }catch(e){if(serial===stamp&&list.isConnected)info.textContent=e.message;return}
       }
       const ready=each.filter(x=>!x.box.disabled).length;
       all.disabled=!ready;

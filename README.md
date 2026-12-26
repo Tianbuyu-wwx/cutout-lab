@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**v1.6.1** 万象馆基础页和科普页尺寸不一致时，可单独核对主图。保留两页尺寸和版本提醒，交付前仍需人工选值。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。下方链接指向已公开发行的版本，请以发行页版本号为准。
+**v1.7.0** 校对工具新增名称配对、近似分组和多规格输出。复制面板支持连续复制、手动登记和返工检查。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。下方链接指向已公开发行的版本，请以发行页版本号为准。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

@@ -463,8 +463,54 @@
       }
       right.replaceChildren(list);draw();
     });
+    const keyOf=field=>JSON.stringify([r.batch,r.id,r.rev,'local-1',r.kind,field]);
+    const queue=pairs.filter(([,value,type])=>value&&type!=='上传');
+    let cursor=queue.findIndex(([name])=>!copied.has(keyOf(name)));
+    if(cursor<0)cursor=queue.length;
+    const progress=node('div','','wikiProgress'),next=node('span'),history=node('p');
+    left.append(node('p','参考模板 local-1 · 未实测在线选项，提交由你完成。'),progress,history);
+    const lines=new Map();
+    function position(){
+      for(const [name,line] of lines)line.toggleAttribute('data-next',name===queue[cursor]?.[0]);
+      next.textContent=queue[cursor]?'下一项　'+queue[cursor][0]:'已到末尾 · 未复制 '+queue.filter(([k])=>!copied.has(keyOf(k))).length;
+    }
+    async function performCopy(field,value){
+      await ensureCurrent(r);
+      if(!board.open||!progress.isConnected)throw Error('已切换条目，请重新选择');
+      await copy(value);
+      copied.add(keyOf(field));
+      try{localStorage.setItem('localCopiedFields',JSON.stringify([...copied].slice(-3000)))}catch(_){}
+      if(!progress.isConnected)return;
+      lines.get(field).querySelector('button').textContent='已复制 · 重复制';
+      if(queue[cursor]?.[0]===field)cursor++;
+      position();message('已复制'+field);
+    }
+    progress.append(next);
+    button(progress,'复制下一项',async()=>{
+      if(!queue[cursor])throw Error('可用上一项回看。跳过的字段仍需手动核对。');
+      await performCopy(...queue[cursor]);
+    },'primary');
+    button(progress,'上一项',()=>{cursor=Math.max(0,cursor-1);position()});
+    button(progress,'跳过',()=>{if(queue[cursor]){message('已跳过'+queue[cursor][0]+'，尚未复制');cursor++;position()}});
+    let receiptToken;
+    const receipt=async(action,extra={})=>{
+      if(action!=='receipt'&&receiptToken===undefined)throw Error('请等待读取本机记录');
+      const res=await call('/api/assets',{action,...identity(r),event_token:receiptToken,...extra});
+      receiptToken=res.token;return res;
+    };
+    const show=res=>{history.textContent='本机记录　'+res.status+(res.no_edu?' · 已核无科普入口':'')};
+    receipt('receipt').then(show).catch(e=>{history.textContent=e.message});
+    button(progress,'我已录入',async()=>{if(confirm('仅在本机标记已录入，不会向网站提交。继续吗？'))show(await receipt('mark',{status:'已录入'}))});
+    button(progress,'撤回标记',async()=>show(await receipt('mark',{status:'待录入'})));
+    if(r.museum&&!pairs.some(([k,v])=>['科普','学名'].includes(k)&&v)){
+      button(progress,'核对科普入口',async()=>{
+        const old=await receipt('receipt');
+        if(confirm(old.no_edu?'恢复为入口待核？':'已对照此版本原图，确认没有科普入口？此选择允许本修订免填学名和科普。'))
+          show(await receipt('no_edu',{value:!old.no_edu}));
+      });
+    }
     for(const [field,value,type] of pairs){
-      const line=node('div','','pair'),key=JSON.stringify([r.rev,field]);
+      const line=node('div','','pair'),key=keyOf(field);lines.set(field,line);
       line.append(node('b',field),node('span',value||'未提供，需核对'));
       if(type==='上传'&&value){
         const group=node('div','','entryActions');
@@ -473,13 +519,12 @@
         line.append(group);
       }else if(value){
         button(line,copied.has(key)?'重复制':type==='手选'?'复制参考值':'复制',async btn=>{
-          await ensureCurrent(r);await copy(value);copied.add(key);
-          try{localStorage.setItem('localCopiedFields',JSON.stringify([...copied].slice(-3000)))}catch(_){}
-          btn.textContent='已复制 · 重复制';message('已复制'+field);
+          await performCopy(field,value);
         });
       }
       right.append(line);
     }
+    position();
   }
   function click(id,fn){$(id).onclick=()=>perform(fn)}
   function openLibrary(mode){

@@ -1,0 +1,22 @@
+.assetsBox .libHead{flex-wrap:wrap}
+.assetsBox .libBody{overflow:auto;padding:16px}
+.assetsBox textarea{width:100%;resize:vertical;min-height:64px;margin-bottom:12px}
+.assetsBox .libRow{flex-wrap:wrap;margin:8px 0}
+.assetsBox label{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}
+.assetsBox input[type=number]{width:96px;min-width:60px}
+.assetsBox .assetSplit{display:grid;grid-template-columns:minmax(150px,26%) 1fr;gap:14px}
+.assetsBox .assetSplit>div{overflow:auto;max-height:52vh;align-content:start}
+.assetsBox .assetLine{display:block;width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.assetsBox .assetLine[aria-pressed=true]{color:white;background:#176858}
+.assetsBox .assetGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
+.assetsBox .assetCell{border:1px solid var(--line,#ccd7d3);border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px;overflow-wrap:anywhere;min-width:0}
+.assetsBox .assetCell>*{max-width:100%}
+.assetsBox img{width:96px;height:96px;object-fit:contain;background:#e6ecea;border-radius:8px}
+.assetsBox .assetCell img{cursor:zoom-in}
+.assetsBox .assetPlan{max-height:180px;overflow:auto;border-left:3px solid #8bbfb5;padding-left:12px}
+.assetsBox .assetPlan p{margin:4px 0;overflow-wrap:anywhere}
+.assetsBox .libStatus{overflow-wrap:anywhere;max-height:13vh;overflow:auto}
+.assetsBox[aria-busy=true] .libBody{opacity:.7;pointer-events:none}
+#copyDesk .wikiProgress{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0}
+#copyDesk .pair[data-next]{outline:2px solid #21836f;outline-offset:-2px}
+.assetsBox .assetCell button{white-space:normal;overflow-wrap:anywhere;height:auto;min-height:32px}

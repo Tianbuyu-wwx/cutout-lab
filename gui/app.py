@@ -751,6 +751,8 @@ def exclusive_inference(view):
 
 library_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 project_api.register(app, exclusive_inference)
+from gui import asset_api
+asset_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 mask_api.register(app, compute, tpl_key_of, exclusive_inference, lambda: _proof_cache.update(rows=None))
 
 

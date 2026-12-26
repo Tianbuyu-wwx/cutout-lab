@@ -675,14 +675,10 @@ def register(app, exclusive, invalidate):
         data = request_body()
         with LOCK:
             rows = selected(data.get("rows"), confirmed=True)
-            if data.get("kind") == "wiki":
-                saved=proofdata.load_corr()
-                if any("尺寸" in (r.get("字段冲突") or {}) and not str(saved.get(proofdata.record_id(r),{}).get("尺寸","")).strip()
-                       for r in rows):
-                    raise ValueError("主副页尺寸有冲突，请先在校对页核准尺寸再交付")
+            if data.get("kind") == "wiki" and not data.get("preview"):
                 cards = [dict(id=r["id"], rev=r["rev"]) for r in data["rows"]]
                 add_bindings(cards, proofdata.load_corr())
                 if any(r.get("binding", {}).get("stale") for r in cards):
                     raise library.StaleRevision("有关联已失效，请重新核对或解除关联")
-            path = delivery.create(rows, data.get("kind"), data.get("naming","name"), downloads())
-        return jsonify(path=str(path), count=len(rows))
+            from gui.asset_api import dispatch_delivery
+            return jsonify(dispatch_delivery(data,rows,downloads()))
