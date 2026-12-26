@@ -57,7 +57,11 @@
     items:()=>items,refresh,apply:(k,v)=>{
       const input=fields.querySelector('[data-field="'+CSS.escape(k)+'"]');
       if(!input)throw Error('当前页没有此字段');
-      input.value=v;input.dispatchEvent(new Event('input'));input.focus();
+      input.value=v;input.dispatchEvent(new Event('input'));
+      if(current.conflicts.includes(k)&&v.trim()){
+        draft[k]=v;tools.schedule(current);updateDraft();
+      }
+      input.focus();
     }});
   const dirty=()=>Object.keys(draft).length>0;
   const issues=r=>r.flags.length>0||r.missing.length>0||r.status==='需重核'||!!r.binding?.stale||

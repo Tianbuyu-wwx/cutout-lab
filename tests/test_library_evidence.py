@@ -101,6 +101,33 @@ class MuseumEvidenceTests(unittest.TestCase):
                   reading(category="昆虫"),reading(number="026"),reading(size="2-5")):
             self.reject(h)
 
+    @patch("title_evidence.can_verify_characters",return_value=True)
+    def test_two_real_page_readings_allow_only_a_strong_primary(self,_font):
+        a=dict(self.r,图标="one.png",标签页="基础信息",原始标题="彩虹鱥",原图摘要="a"*64)
+        b=dict(a,id="p2",图标="two.png",标签页="万象科普",尺寸="3-6",源文件="b.png",原图摘要="b"*64)
+        changes={"尺寸":[{"值":"2-4","页":[0]},{"值":"3-6","页":[1]}]}
+        row=dict(a,证据页=[a,b],疑点=["尺寸有冲突"],字段冲突=changes)
+        idx=lm.prepare_references(self.refs)
+        def scan(r,secondary=None,image=None,edited=False):
+            verify=lv.Verifier([r],idx,lambda p:self.fail("副图不应投票"))
+            verify.originals.inspect=lambda page: reading() if page.get("id")=="q" else reading(
+                **{"size":"3-6","sha":"b"*64,**(secondary or {})})
+            ft=image or self.query
+            return verify.verify(r,ft,lm.match(ft,idx,r),edited=edited)
+        out=scan(row)
+        self.assertEqual(out["status"],"candidate",out)
+        self.assertTrue(out["primary_only"])
+        self.assertIn("尺寸不同",out["issues"][0])
+        for alt in (dict(title=""),dict(title="彩虹鲷"),dict(sha="a"*64),dict(size="2-4"),
+                    dict(category="昆虫"),dict(number="002")):
+            self.assertNotEqual(scan(row,alt)["status"],"candidate")
+        for invalid in (dict(row,证据页=[a]),dict(row,字段冲突={}),dict(row,图标="other.png"),
+                        dict(row,疑点=["尺寸有冲突","同编号名称冲突"]),dict(row,名称来源="OCR 字库补全"),
+                        dict(row,证据页=[a,dict(b,名称="假名")]),dict(row,证据页=[a,dict(b,版本="新")])):
+            self.assertNotEqual(scan(invalid)["status"],"candidate")
+        self.assertNotEqual(scan(row,image=self.other)["status"],"candidate")
+        self.assertNotEqual(scan(row,edited=True)["status"],"candidate")
+
     def test_revision_or_metadata_veto(self):
         self.reject(reading(),edited=True)
         for change in (dict(名称来源="文件名"),dict(名称来源="OCR 字库补全"),dict(原始标题="彩虹鲷"),

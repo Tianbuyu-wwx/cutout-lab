@@ -153,6 +153,51 @@ class Verifier:
             return result,kind
         return None
 
+    def _primary_only(self, row, ft, result, key):
+        """A secondary size disagreement is never a supporting vote."""
+        pages=row.get("证据页")
+        if (not isinstance(pages,list) or len(pages)!=2 or not all(isinstance(p,dict) for p in pages)
+                or row.get("名称来源")!="OCR" or result.get("status")!="insufficient"
+                or not result.get("candidates") or result["candidates"][0]["item_id"]!=key):
+            return result
+        primary=[p for p in pages if p.get("id")==row.get("id")]
+        if len(primary)!=1 or not row.get("id") or any(
+                primary[0].get(k)!=row.get(k) for k in ("尺寸","原图摘要","源文件","图标","原始标题")):
+            return result
+        if {p.get("标签页") for p in pages}!={"基础信息","万象科普"}:
+            return result
+        sizes=[p.get("尺寸") for p in pages]
+        if not all(isinstance(v,str) and v for v in sizes) or _same_range(*sizes):
+            return result
+        if row.get("字段冲突")!={"尺寸":[{"值":v,"页":[i]} for i,v in enumerate(sizes)]}:
+            return result
+        seen=set()
+        title=lm._text(row["名称"])
+        for p in pages:
+            if (not p.get("id") or p.get("疑点") or p.get("处理错误") or p.get("身份字段已修订")
+                    or p.get("name_suspect") or lm._text(p.get("原始标题"))!=title
+                    or any(p.get(k)!=row.get(k) for k in ("名称","编号","类别","版式","名称来源","version","版本","变体","游戏"))):
+                return result
+            h=self.originals.inspect(p)
+            if (not h or not _complete(p,h) or not h.get("sha") or h["sha"]!=p.get("原图摘要")
+                    or h["sha"] in seen or lm._text(h["title"])!=title or
+                    (h["glyph"] and not title_evidence.usable(h["glyph"],title))):
+                return result
+            seen.add(h["sha"])
+            glyph=self.titles.identify(h)
+            if (glyph and glyph!=key) or (not glyph and title_evidence.contradicts(h,title)):
+                return result
+        # Require the ordinary direct match first. No voting, fallback or runner-up promotion.
+        single={**row,"疑点":[],"字段冲突":{},"证据页":[]}
+        direct=lm.match(ft,self.index,single)
+        if direct["status"]!="candidate" or direct["candidates"][0]["item_id"]!=key:
+            return result
+        checked=self.verify(single,ft,direct)
+        if checked["status"]=="candidate":
+            return {**checked,"issues":["主副页尺寸不同，仅按主图推荐，请核对版本"],
+                    "reason":"主图独立复核通过，尺寸冲突待人工核对","primary_only":True}
+        return checked
+
     def verify(self, row, ft, original_result, edited=False):
         if row.get("版式")!=MUSEUM or not self.index.rows:
             return original_result
@@ -171,6 +216,8 @@ class Verifier:
         if self._shared(ft,result):
             return _block(result,"共用图标，需另查版本或变体","ambiguous")
         flags=set(row.get("疑点") or [])
+        if flags=={"尺寸有冲突"}:
+            return self._primary_only(row,ft,result,key)
         if flags-{NUMBER_FLAG,TEXT_FLAG} or len(result["candidates"])<2:
             return result
         h=self.originals.inspect(row)
