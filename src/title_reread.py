@@ -1,0 +1,222 @@
+"""Read suspicious museum titles from pixels only. Never establish item identity."""
+from functools import lru_cache
+from itertools import combinations
+import os
+from pathlib import Path
+import re
+
+import cv2
+import numpy as np
+from PIL import ImageFont
+
+import title_evidence as te
+
+FONTS = ("msyhbd.ttc", "simhei.ttf", "msyh.ttc")
+METHOD = "OCR 字形复读"
+
+
+@lru_cache(maxsize=4)
+def _face(font, size):
+    return ImageFont.truetype(str(Path(os.environ["WINDIR"]) / "Fonts" / font), size)
+
+
+def _mask(font, size, char):
+    glyph = _face(font, size).getmask(char, mode="L")
+    return np.asarray(glyph, np.float32).reshape(glyph.size[::-1]) / 255
+
+
+@lru_cache(maxsize=1024)
+def _primary(char):
+    return te._vector(_mask(FONTS[0], 42, char))
+
+
+def _feature(mask):
+    y, x = np.where(mask > .4)
+    if not len(x):
+        return np.zeros((36, 36), np.float32)
+    crop = mask[y.min():y.max()+1, x.min():x.max()+1]
+    tile = cv2.resize(crop, (36, 36), interpolation=cv2.INTER_AREA)
+    a = cv2.GaussianBlur(tile, (5, 5), 1)
+    return (a - a.mean()) / (a.std() + .00001)
+
+
+@lru_cache(maxsize=3072)
+def _template(font, char):
+    return _feature(_mask(font, 54, char))
+
+
+def _rank(mask, scores):
+    """Rerank the 24 closest CJK shapes. Permit one pixel's drift per 9x9 block."""
+    indices = np.argpartition(-scores, 23)[:24]
+    chars = [chr(0x4e00 + int(i)) for i in indices]
+    refs = np.stack([_template(f, c) for f in FONTS for c in chars])
+    base = _feature(mask)
+    shifts = [(0, 0), (0, 1), (0, -1), (-1, 0), (1, 0)]
+    field = np.stack([refs * np.roll(base, shift, (0, 1)) for shift in shifts])
+    blocks = field.reshape(5, len(refs), 4, 9, 4, 9).mean((3, 5))
+    blocks[1:] -= .055
+    results = blocks.max(0).reshape(len(FONTS), len(chars), 4, 4).mean((2, 3))
+    mean = results.mean(0)
+    first, second = np.argsort(-mean)[:2]
+    return dict(char=chars[first], score=float(mean[first]), margin=float(mean[first]-mean[second]),
+                votes=int((results.argmax(1) == first).sum()))
+
+
+def _split(mask, n):
+    # Cut at the nearest low-ink column, without letting a wide gap eat a cell.
+    step = mask.shape[1] / n
+    edges = []
+    for i in range(1, n):
+        k = round(i*step)
+        radius = max(1, round(.11*step))
+        edges.append(min(range(k-radius, k+radius+1),
+                         key=lambda j: mask[:, j-1:j+1].sum() + .28*abs(k-j)))
+    return np.split(mask, edges, axis=1)
+
+
+def _select(prior, cells, scores):
+    """Accept at most two changed cells and only one possible alignment."""
+    word = "".join(c["char"] for c in cells)
+    if (word == prior or not 0 <= len(word)-len(prior) <= 2
+            or any(c["score"] < .65 for c in cells)):
+        return None
+    def aligned(pos):
+        # Do not drop a well-supported original just because two local fits tie.
+        chars = list(word)
+        for ch, j in zip(prior, pos):
+            support = scores[j, ord(ch)-0x4e00]
+            if cells[j]["margin"] < .02 and support >= .80 and support == scores[j].max():
+                chars[j] = ch
+        return sum(ch != chars[j] for ch, j in zip(prior, pos)), pos, "".join(chars)
+
+    alignments = sorted(aligned(pos) for pos in combinations(range(len(word)), len(prior)))
+    errors, best, word = alignments[0]
+    missing = len(word) - len(prior)
+    if (errors > 1 or errors + missing > 2
+            or (len(alignments) > 1 and errors == alignments[1][0])):
+        return None
+    changes = []
+    before = dict(zip(best, prior))
+    for j, c in enumerate(cells):
+        old = before.get(j, "")
+        if old == word[j]:
+            continue
+        s, gap, votes = c["score"], c["margin"], c["votes"]
+        if old:
+            # A substitution needs both a weak original and a clear alternative.
+            deficit = scores[j].max() - scores[j, ord(old)-0x4e00]
+            accept = deficit >= .14 and votes == 3 and s >= .80 and gap >= (.10 if missing else .025)
+        elif missing == 2:
+            accept = s >= .80 and votes == 3 and gap >= .035
+        else:
+            accept = (s >= .80 and gap >= .02 and votes >= 2) or (s >= .70 and gap >= .08 and votes == 3)
+        if not accept:
+            return None
+        changes.append(dict(position=j+1, old=old, char=c["char"], score=round(s, 4),
+                            margin=round(gap, 4), votes=votes))
+    return dict(读数=word, 字位=changes) if changes else None
+
+
+def _region(im, page):
+    region = te.title_region(im)
+    if region is None:
+        return None
+    fields = page.get("字段来源") or {}
+    lines, numbers = fields.get("名称", []), fields.get("编号", [])
+    if len(lines) != 1 or len(numbers) != 1:
+        return region
+    # A window bar can push the number into the fixed band. Only use a second
+    # box if the detected number and title occupy two distinct, ordered rows.
+    x, y, u, v = lines[0]["box"]
+    l, t, r, b = numbers[0]["box"]
+    left, top, right, bottom = region[2]
+    if not (l <= (left+right)/2 < r and t <= (top+bottom)/2 < b <= y
+            and x < r and u > l and v-y > b-t and v <= im.height*.22 and u < im.width*.32):
+        return region
+    pad = max(2, round(.1*(v-y)))
+    x, y = max(x-pad, 0), max(y-pad, 0)
+    a = np.asarray(im.crop((x, y, u+pad, v+pad)).convert("RGB")).min(2)
+    yy, xx = np.where(a >= 150)
+    if not len(xx):
+        return None
+    x0, y0, x1, y1 = int(xx.min()), int(yy.min()), int(xx.max()+1), int(yy.max()+1)
+    mask = np.clip((a[y0:y1, x0:x1].astype(np.float32)-125)/100, 0, 1)
+    if not .06 < mask.mean() < .85:
+        return None
+    return mask, mask.shape[1]/mask.shape[0], [x+x0, y+y0, x+x1, y+y1]
+
+
+def _read(im, page):
+    prior = page["名称"]
+    if prior == "未命名" + page["编号"]:
+        prior = ""
+    elif not re.fullmatch(r"[\u4e00-\u9fff]{1,9}", prior):
+        return None
+    region = _region(im, page)
+    if region is None:
+        return None
+    mask, ratio, box = region
+    width = ratio / 1.05
+    n = round(width)
+    if (not 2 <= n <= 9 or abs(n-width) > .25 or not 0 <= n-len(prior) <= 2
+            or mask.shape[0] < 18 or mask.shape[1] < n*14):
+        return None
+    parts = _split(mask, n)
+    vectors = np.stack([te._vector(p) for p in parts])
+    if n == len(prior) and all(v @ _primary(c) >= .70 for c, v in zip(prior, vectors)):
+        return None
+    alphabet = te._alphabet()
+    if alphabet is None:
+        return None
+    scores = vectors @ alphabet.T
+    cells = [_rank(p, s) for p, s in zip(parts, scores)]
+    result = _select(prior, cells, scores)
+    if result:
+        result.update(初读=page["名称"], box=box)
+    return result
+
+
+def inspect(im, page):
+    """Fail closed on missing fonts, weak layout or malformed pixels."""
+    if (page.get("版式") != "万象馆图鉴" or page.get("名称来源") != "OCR"
+            or not page.get("名称") or page.get("处理错误") or page.get("身份字段已修订")
+            or not re.fullmatch(r"[0-9]{3}", page.get("编号") or "")
+            or not page.get("类别") or not page.get("尺寸") or not page.get("原图摘要")):
+        return None
+    try:
+        return _read(im, page)
+    except (KeyError, OSError, ValueError, MemoryError, cv2.error):
+        return None
+
+
+def prefill(groups, other_names=()):
+    """Run only after page joining. Never use a second reading as a join key."""
+    from collections import Counter
+    reserved = set(other_names)
+    occupied = reserved | {r.get("名称") for r in groups}
+    targets = Counter()
+    eligible = []
+    for row in groups:
+        pages = row.get("证据页") or [row]
+        readings = [p.get("字形复读") for p in pages]
+        if not any(readings):
+            continue
+        for target in {r["读数"] for r in readings if r}:
+            targets[target] += 1
+        if row.get("名称") in reserved or any(p.get("首次获得文案") for p in pages):
+            continue
+        if any(not r or r["初读"] != row.get("名称") for r in readings):
+            continue
+        words = {r["读数"] for r in readings}
+        if len(words) != 1:
+            continue
+        word = words.pop()
+        if any(any(t in f for t in ("冲突", "版本", "变体", "身份", "类别", "拆分"))
+               for f in row.get("疑点", [])):
+            continue
+        if any(p.get("名称来源") != "OCR" or p.get("身份字段已修订") for p in pages):
+            continue
+        eligible.append((row, word))
+    for row, word in eligible:
+        if targets[word] == 1 and word not in occupied:
+            row.update(名称=word, 名称来源=METHOD)

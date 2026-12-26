@@ -55,6 +55,18 @@ class LibraryMatchTests(unittest.TestCase):
         self.refs = [item("红果", self.red), item("蓝果", icon("blue"))]
         self.ev = {"名称": "红果", "名称来源": "OCR", "版式": "万象馆图鉴"}
 
+    def test_reread_never_authenticates_even_an_exact_icon(self):
+        from library_verify import Verifier
+        original = match(self.red, self.refs, self.ev)
+        self.assertEqual(original["status"], "candidate")
+        for fields in (dict(名称来源="OCR 字形复读"), dict(字形复读={"读数":"红果"}),
+                       dict(证据页=[{}, {"字形复读":True}])):
+            evidence = {**self.ev, **fields}
+            self.assertEqual(match(self.red, self.refs, evidence, verified_title="红果")["status"],
+                             "insufficient")
+            self.assertEqual(Verifier.verify(None, evidence, {}, original)["status"], "insufficient")
+            self.assertEqual(original["status"], "candidate")
+
     def test_roundtrip_and_untrusted_cache(self):
         output = io.BytesIO()
         self.red.save(output, format="PNG")

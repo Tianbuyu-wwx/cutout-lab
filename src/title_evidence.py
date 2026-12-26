@@ -34,8 +34,8 @@ def raw_fields(lines):
                 number=number[1] if number else "", size="-".join(size.groups()) if size else "")
 
 
-def glyph(im):
-    """Fixed title band only. Store a small 2-bit mask, without the screenshot or its path."""
+def title_region(im):
+    """Return the uncompressed title mask, aspect ratio and half-open pixel box."""
     w, h = im.size
     if min(w, h) < 360 or not 1.2 <= w/h <= 2.6:
         return None
@@ -67,6 +67,17 @@ def glyph(im):
     ratio = mask.shape[1]/mask.shape[0]*((16/9)/(w/h) if w/h < 1.49 else 1)
     if not 1.3 < ratio < 11 or not .06 < mask.mean() < .85:
         return None
+    x = round(w*146/2560) + int(cols[0])
+    top = round(sy*94) + y0 + int(y[0])
+    return mask, ratio, [x, top, x+mask.shape[1], top+mask.shape[0]]
+
+
+def glyph(im):
+    """Fixed title band only. Store a small 2-bit mask, without the screenshot or its path."""
+    region = title_region(im)
+    if region is None:
+        return None
+    mask, ratio, _ = region
     raw = cv2.resize(mask, (192,32), interpolation=cv2.INTER_AREA)
     values = np.rint(raw*3).astype(np.uint8).reshape(-1,4)
     packed = (values[:,0]<<6) | (values[:,1]<<4) | (values[:,2]<<2) | values[:,3]

@@ -177,7 +177,16 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       if(data.notice)source.append(el('p',data.notice,'fieldNotice'));
       source.append(el('p','原始读数　'+(data.raw||data.source||'未留存')),
                     el('small',[...new Set([data.title_method,data.method].filter(Boolean))].join(' · ')));
-      if(key==='名称'&&data.possible_gap&&data.source===initial){
+      if(key==='名称'&&data.second){
+        const {初读:first,读数:word,字位:edits}=data.second;
+        const panel=el('section','','gapHint'),line=el('div','','fieldBtns');
+        const diff=edits.map(x=>'第 '+x.position+' 字 '+(x.old?x.old+' → ':'补 ')+x.char).join('，');
+        panel.append(el('b','字形复读　'+word),el('small',diff),line,
+                     el('small','请对照原图。选用后仍需写入草稿，复读不参与素材推荐。'));
+        action(line,'采用复读',()=>set(word)).id='fieldSecond';
+        action(line,'采用初读',()=>set(first)).id='fieldFirst';
+        source.append(panel);
+      }else if(key==='名称'&&data.possible_gap&&data.source===initial){
         const gap=el('section','','gapHint');
         gap.append(el('b','标题可能少了一个字'),el('small','按截图字宽估计，请对照原图。候选不参与推荐。'));
         source.append(gap);

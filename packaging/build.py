@@ -24,7 +24,7 @@ src/capture_scope.py
 src/version_store.py gui/static/versions.js gui/static/versions.css
 gui/asset_api.py src/asset_tools.py gui/static/assets.js gui/static/assets.css
 src/library.py src/library_import.py src/image_features.py src/library_match.py src/delivery.py
-src/title_evidence.py src/library_verify.py
+src/title_evidence.py src/title_reread.py src/library_verify.py
 gui/static/review.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico
 src/classify.py src/dataset.py src/capture_watch.py src/hotkey.py src/notify.py src/journal.py
 src/ocr_desc.py src/ocr_museum.py pipeline.py src/proofdata.py src/review.py

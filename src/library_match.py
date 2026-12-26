@@ -135,8 +135,13 @@ def _conflicts(evidence, row):
     return problems
 
 
+def has_reread(row):
+    return bool(row.get("字形复读") or row.get("名称来源") == "OCR 字形复读"
+                or any(p.get("字形复读") for p in row.get("证据页") or []))
+
+
 def _title(evidence):
-    if (evidence.get("名称来源") != "OCR"
+    if (evidence.get("名称来源") != "OCR" or has_reread(evidence)
             or evidence.get("版式") not in ("万象馆图鉴", "圆形图标详情", "大图标图鉴")
             or evidence.get("name_suspect") or evidence.get("处理错误")):
         return ""
@@ -198,6 +203,8 @@ def match(query, references, evidence=None, *, verified_title=""):
         problems.append("轮廓不符")
     if first["texture"] > MAX_TEXTURE:
         problems.append("局部花纹或配色不符")
+    if has_reread(evidence):
+        return result("insufficient", "字形复读仅供校对，请按原图确认身份")
     title = _title(evidence) or _text(verified_title)
     if title and title not in _names(winner):
         problems.append("原始标题不符")

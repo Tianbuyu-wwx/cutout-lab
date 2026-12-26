@@ -178,7 +178,9 @@ def flags_of(r) -> list:
         if (r.get("学名") and " " not in r["学名"] and not any("\u4e00" <= ch <= "\u9fff" for ch in r["学名"])):
             f.append("学名分词待核")
 
-    if r.get("名称来源","OCR") not in ("OCR", "人工修订", "文件名"):
+    if r.get("名称来源") == "OCR 字形复读" or any(p.get("字形复读") for p in r.get("证据页") or [r]):
+        f.append("标题字形复读待确认")
+    elif r.get("名称来源","OCR") not in ("OCR", "人工修订", "文件名"):
         f.append("标题经过补字")
     if not r.get("名称"):
         f.append("无名称")

@@ -43,6 +43,9 @@ def read_bytes(page, rows):
 
 def fragments(page, field, size):
     lines = page.get("字段来源", {}).get(field, [])
+    second = page.get("字形复读")
+    if field == "名称" and isinstance(second, dict):
+        lines = [dict(box=second.get("box"), raw=second.get("初读", ""), kind="原图标题区")]
     if not lines or tuple(page.get("原图尺寸", ())) != size:
         return []
     w, h = size
@@ -90,7 +93,7 @@ def excerpt(page, rows, field, reread=False):
             if not proposal:
                 raise ValueError("未读到文字，请查看原图")
             return dict(proposal=proposal, boxes=boxes)
-        gap=(field=="名称" and page.get("版式")=="万象馆图鉴" and bool(page.get("原图摘要"))
+        gap=(field=="名称" and not page.get("字形复读") and page.get("版式")=="万象馆图鉴" and bool(page.get("原图摘要"))
              and page.get("名称来源","OCR")=="OCR" and page.get("原始标题")==page.get("名称")
              and possible_gap(im,page.get("原始标题")) is not None)
         draw = ImageDraw.Draw(crop)

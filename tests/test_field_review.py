@@ -191,6 +191,36 @@ class ReviewTests(unittest.TestCase):
         self.post("confirm",409,bulk=True,versions={r["id"]:r["rev"] for r in self.cards})
         self.assertFalse(proofdata.load_corr())
 
+    def test_reread_preserves_raw_and_requires_individual_review(self):
+        row = self.rows[0]
+        row.update(名称="原初始", 名称来源="OCR 字形复读", 字段来源={},
+                   字形复读=dict(初读="原始",读数="原初始",box=[12,20,100,41],
+                                字位=[dict(position=2,old="",char="初")]))
+        self.write()
+        evidence = self.post("field",field="名称")
+        self.assertEqual(evidence["second"], row["字形复读"])
+        self.assertEqual(evidence["boxes"], [[12,20,100,41]])
+        self.assertEqual(evidence["source"], "原始")
+        self.assertIn("身份冲突",self.cards[0]["risks"])
+        versions = {r["id"]:r["rev"] for r in self.cards}
+        for bulk in (True, False):
+            self.post("confirm",409,bulk=bulk,versions=versions)
+        self.assertFalse(proofdata.load_corr())
+        self.post("confirm",versions={row["id"]:self.key["rev"]})
+        self.assertEqual(self.get()[0]["status"],"已确认")
+
+    def test_reread_requires_valid_original_coordinates_and_digest(self):
+        row = self.rows[0]
+        row["字形复读"] = dict(初读="原始",读数="原初始",box=[12,20,800,41],字位=[])
+        self.write()
+        result = self.post("field",field="名称")
+        self.assertIn("超出原图",result["notice"])
+        self.assertNotIn("second",result)
+        row["字形复读"]["box"] = [12,20,100,41]
+        self.write()
+        self.paths[0].write_bytes(self.paths[1].read_bytes())
+        self.assertNotIn("second",self.post("field",field="名称"))
+
     def test_sample_selection_and_hold_are_not_confirmation(self):
         self.post("workspace",op="sampled",enabled=True)
         self.post("workspace",op="held",enabled=True)

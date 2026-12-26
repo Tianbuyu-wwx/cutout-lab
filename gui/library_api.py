@@ -267,7 +267,9 @@ def _search(data, evidence_icons):
         source = before[rid]
         evidence = {k:source.get(k) for k in ("版式","名称来源","编号","尺寸","类别","学名","疑点",
                                                 "name_suspect","处理错误","version")}
-        if (source.get("名称来源") == "OCR" and source.get("版式") != "独立素材"
+        if library_match.has_reread(source):
+            evidence["字形复读"] = True
+        elif (source.get("名称来源") == "OCR" and source.get("版式") != "独立素材"
                 and "名称" not in edits.get(rid, {}) and not str(source.get("名称","")).startswith("未命名")):
             evidence["名称"] = source.get("名称")
         result = library_match.match(feature, index, evidence)

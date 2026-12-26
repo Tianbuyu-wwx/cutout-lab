@@ -152,6 +152,8 @@ def register(app, send_original, invalidate):
                     return jsonify(error="内容已变化，请重新核对"), 409
                 if row.get("版式")=="万象馆图鉴" and row.get("类别") not in review.ORDERS:
                     return jsonify(error="请先核对类别"), 409
+                if len(selection)>1 and "标题字形复读待确认" in proofdata.flags_of(row):
+                    return jsonify(error="字形复读的名称需要逐项核对"),409
                 if bulk:
                     card=card_for(row,versions)
                     workspace=info.get(rid,{})

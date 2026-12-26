@@ -160,7 +160,8 @@ def register(app):
                 raise ValueError("来源页无效")
             page=pages[index]
             options=[dict(index=i,name=p.get("标签页",""),value=as_text(p.get(field)),
-                          has_box=bool(p.get("字段来源",{}).get(field))) for i,p in enumerate(pages)]
+                          has_box=bool(p.get("字段来源",{}).get(field) or
+                                       (field=="名称" and p.get("字形复读")))) for i,p in enumerate(pages)]
             source=as_text(page.get("原始标题") if field=="名称" else page.get(field))
             key=scope(row,field)
             terms=[t for t in state().get("terms",[]) if t["scope"]==key and t["from"]==source]
@@ -178,6 +179,8 @@ def register(app):
         else:
             try:
                 result.update(field_evidence.excerpt(page,rows,field))
+                if field=="名称" and result.get("boxes") and isinstance(page.get("字形复读"),dict):
+                    result["second"]=page["字形复读"]
             except (OSError,ValueError,SyntaxError) as exc:
                 result["notice"]=str(exc) if isinstance(exc,ValueError) else "无法读取原图"
         with LOCK:
