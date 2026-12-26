@@ -292,6 +292,7 @@ try {
         'gui/mask_api.py', 'src/mask_edit.py', 'gui/static/mask.js', 'gui/static/mask.css',
         'gui/project_api.py', 'src/project_store.py', 'gui/static/projects.js', 'gui/static/projects.css',
         'src/capture_scope.py',
+        'src/version_store.py', 'gui/static/versions.js', 'gui/static/versions.css',
         'gui/asset_api.py', 'src/asset_tools.py', 'gui/static/assets.js', 'gui/static/assets.css',
         'src/library.py', 'src/library_import.py', 'src/image_features.py', 'src/library_match.py', 'src/delivery.py',
         'src/title_evidence.py', 'src/library_verify.py',

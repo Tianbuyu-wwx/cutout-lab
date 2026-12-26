@@ -1,6 +1,12 @@
 """The project archive is opt-in. It cannot confirm or modify the working batch."""
 import io
 import sqlite3
+import subprocess
+import zipfile
+from uuid import uuid4
+import version_store as versions
+
+_IMPORT = {}
 from flask import jsonify,request,send_file
 import dataset
 import proofdata
@@ -75,7 +81,7 @@ def register(app,exclusive):
                 return jsonify(handle(data))
         except RuntimeError as exc:
             return jsonify(error=str(exc)),409
-        except (ValueError,sqlite3.Error,KeyError,TypeError,AttributeError,OSError) as exc:
+        except (ValueError,sqlite3.Error,KeyError,TypeError,AttributeError,OSError,zipfile.BadZipFile,subprocess.SubprocessError,OverflowError,RecursionError) as exc:
             return jsonify(error=str(exc) if isinstance(exc,ValueError) else "项目或备份不可用，原数据已保留"),400
 
 
@@ -87,6 +93,31 @@ def handle(data):
     if action=="create":
         return dict(project=s.create(data["name"]))
     pid=data["project"]
+    if action in ("freeze","switch"):
+        return versions.save_version(s,pid,data["rev"],data)
+    if action in ("difference","package"):
+        start,end=data.get("base",""),data["target"]
+        if action=="package":
+            return versions.make_package(s,pid,data["rev"],start,end,library_api.downloads(),data.get("selection"))
+        with s.connect(pid) as db:
+            body=versions.require_current(db,data["rev"])
+            old=versions.snapshot(body,start)
+            new=versions.snapshot(body,end)
+            return dict(changes=versions.changes(old,new))
+    if action=="preview_update":
+        path=library_api.picker("update")
+        if not path:
+            return dict(cancelled=True)
+        result=versions.load_package(s,pid,data["rev"],path)
+        ticket=uuid4().hex
+        _IMPORT.clear()
+        _IMPORT[ticket]=pid,data["rev"],path,result.pop("token")
+        return dict(ticket=ticket,**result)
+    if action=="apply_update":
+        key,rev,path,token=_IMPORT.pop(data["ticket"],(None,)*4)
+        if pid!=key or rev!=data["rev"]:
+            raise RuntimeError("导入预览已失效，请重新选择")
+        return versions.load_package(s,pid,rev,path,True,token)
     if action=="backups":
         return dict(backups=s.backups(pid))
     if action=="restore":

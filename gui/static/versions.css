@@ -1,0 +1,8 @@
+.versionForm,.versionResults article,.versionSummary{padding:12px 16px;border:1px solid var(--line,#bdd3ca);border-radius:10px;margin:10px 0}
+.versionForm label{display:flex;align-items:center;gap:5px;max-width:100%;overflow-wrap:anywhere}
+.versionSummary details[open]{max-height:40vh;overflow:auto}
+.versionColumns{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.versionColumns section{min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.versionColumns mark{background:#fae59a;color:#312a16;border-radius:2px}
+.versionResults .projectThumb,.versionSummary .projectThumb{display:block;width:88px;height:88px;object-fit:contain}
+.versionSummary .projectThumb{width:56px;height:56px}

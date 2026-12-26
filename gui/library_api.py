@@ -53,8 +53,10 @@ def picker(kind):
         dialog = ("$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
                   f"$d.Description='{prompt}';$d.ShowNewFolderButton=$false;")
         field = "SelectedPath"
-    elif kind in ("file", "restore", "title"):
+    elif kind in ("file", "restore", "title","update"):
         filters = "素材库备份|*.zip" if kind == "restore" else "透明图片、工作包或素材库备份|*.png;*.zip"
+        if kind == "update":
+            filters = "项目版本包|*.zip"
         if kind == "title":
             filters = "万象馆截图|*.png;*.jpg;*.jpeg;*.webp;*.bmp"
         dialog = ("$d=New-Object System.Windows.Forms.OpenFileDialog;"

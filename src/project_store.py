@@ -92,12 +92,18 @@ def validate(db):
             raise ValueError("资产校验失败")
     expected=None
     assets={d for d, in db.execute("SELECT digest FROM assets")}
+    from version_store import validate_snapshot
     for rev, in db.execute("SELECT rev FROM events ORDER BY seq"):
         event=_read(db,rev)
         if event["previous"]!=expected:
             raise ValueError("修订链不完整")
         expected=rev
-        for record in event["body"]["records"].values():
+        body=event["body"]
+        if body.get("head") and body["head"] not in body["snapshots"]:
+            raise ValueError("缺少当前版本")
+        for key,snap in body["snapshots"].items():
+            validate_snapshot(key,snap,assets)
+        for record in body["records"].values():
             if any(record.get(k) and record[k] not in assets for k in ("icon","reference","official")):
                 raise ValueError("缺少历史图标")
     return _read(db)
@@ -330,7 +336,7 @@ class Store:
             log=[]
             affected=[]
             if action=="undo":
-                if not current["previous"] or current["action"].startswith(("归档","从备份","已撤销","冻结")):
+                if not current["previous"] or current["action"].startswith(("归档","从备份","已撤销","冻结","切换版本","应用版本包")):
                     raise ValueError("当前操作不支持撤销")
                 prev=_read(db,current["previous"])
                 body=prev["body"]

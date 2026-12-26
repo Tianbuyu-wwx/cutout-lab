@@ -226,6 +226,7 @@
       button(header,'归档当前批次',archive,'projectArchive','primary');
       button(header,'撤销',()=>change('undo'),'projectUndo');
       button(header,'校验',async()=>{const r=await api('check');say('项目结构和 '+r.assets+' 个资产校验通过。')},'projectCheck');
+      button(header,'版本对照',()=>versionPanel({current,setup,load,header,main,api,say,button,el,line,select,input,note,png,close,run}),'projectVersions');
       button(header,'备份',async()=>{const r=await api('backup');say('已校验本地备份　out/projects/backups/'+r.backup+'.sqlite3')},'projectBackup');
       button(header,'恢复副本',backups,'projectBackups');
     }
