@@ -83,9 +83,10 @@ def _pose(feature, target):
 
 
 class Verifier:
-    def __init__(self, records, index, icon):
+    def __init__(self, records, index, icon, extract=None):
         self.index=index
         self.icon=icon
+        self.extract=extract or image_features.extract
         self.originals=title_evidence.Originals(records)
         self.titles=title_evidence.Titles(index)
         self.by_item={r["item_id"]:r for r in index.rows}
@@ -274,7 +275,7 @@ class Verifier:
             if not completed and lm._text(ph["title"])!=title:
                 return _block(result,"副页原图标题不一致","conflict")
             try:
-                pf=image_features.extract(self.icon(p))
+                pf=self.extract(self.icon(p))
             except (ValueError,SyntaxError,OSError):
                 return result
             if pf["digest"] in pixels or self.index.digest_owners.get(pf["digest"]):

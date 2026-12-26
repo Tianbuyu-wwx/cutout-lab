@@ -269,10 +269,10 @@ class Library:
             raise ValueError("样图缺失或损坏")
         return row[0]
 
-    def references(self):
+    def references(self, *, revision=None):
         """Never include disabled samples or suggestions in the search index."""
         records = []
-        with self._connect(write=True) as db:
+        with self._connect(write=True, revision=revision) as db:
             query = """SELECT s.id,s.item_id,i.data,p.digest,p.feature FROM sample s
                        JOIN item i ON i.id=s.item_id JOIN image p ON p.digest=s.digest
                        WHERE s.active ORDER BY s.rowid"""

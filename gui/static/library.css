@@ -32,6 +32,10 @@
 .libraryDialog button.libTile{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;min-width:0;width:100%;height:100%;border-radius:12px;text-align:left;padding:10px;gap:5px;white-space:normal;overflow-wrap:anywhere;background:var(--panel)}
 .libraryDialog .libTile[aria-pressed=true],.libraryDialog .libChoice:is(.isCurrent,:has(:checked)) .libTile{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac);background:var(--tint)}
 .libTile b{font-size:14px}.libTile small{font-size:12px;white-space:normal;line-height:1.5;color:var(--mut)}
+.libTile .libReason{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.libHint{background:var(--tint);color:var(--fg);padding:12px 14px;border-radius:9px;line-height:1.6;font-size:14px}
+#libTiming summary{cursor:pointer}
+#libTiming[open]{flex-basis:100%}
 .libTile small.libWarn,.libraryDialog button.danger{color:var(--warn)}
 .libChoice{position:relative;min-width:0}.libChoice input[type=checkbox]{position:absolute;top:9px;left:9px;z-index:1;box-shadow:0 0 0 3px var(--panel);border-radius:4px}
 .libImage{display:block;object-fit:contain;width:100%;height:auto;aspect-ratio:1;background:var(--soft);border-radius:9px;max-height:245px}

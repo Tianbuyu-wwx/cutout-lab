@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+from collections import OrderedDict
 from pathlib import Path
 
 import cv2
@@ -14,6 +15,32 @@ from PIL import Image
 FEATURE_VERSION = 1
 PATCH_SIZE = 16
 MAX_PIXELS = 4096 * 4096
+
+
+class QueryCache:
+    """Bounded cache of icon descriptors, used under the review lock. No PNGs or decisions."""
+
+    def __init__(self, limit=512):
+        self.limit = limit
+        self.clear()
+
+    def clear(self):
+        self._entries = OrderedDict()
+        self.hits = self.misses = 0
+
+    def extract(self, png):
+        key = (FEATURE_VERSION, hashlib.sha256(png).digest())
+        value = self._entries.get(key)
+        if value is None:
+            value = extract(png)
+            self.misses += 1
+            self._entries[key] = value
+            if len(self._entries) > self.limit:
+                self._entries.popitem(last=False)
+        else:
+            self.hits += 1
+            self._entries.move_to_end(key)
+        return {**value, "issues": list(value["issues"]), "hist": list(value["hist"])}
 
 
 def _rgba(image: Image.Image) -> Image.Image:

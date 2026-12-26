@@ -32,6 +32,42 @@ def stamp(code):
 
 
 class MuseumEvidenceTests(unittest.TestCase):
+    def test_feature_cache_content_eviction_and_copy(self):
+        import io
+        def icon(c):
+            data = io.BytesIO()
+            Image.new("RGBA",(36,36),c).save(data,"PNG")
+            return data.getvalue()
+        a,b=icon("red"),icon("blue")
+        cache=image_features.QueryCache(limit=1)
+        result=cache.extract(a)
+        result["issues"].clear()
+        result["hist"][0]=88
+        self.assertEqual(cache.extract(a),image_features.extract(a))
+        self.assertEqual(cache.extract(b),image_features.extract(b))
+        cache.extract(a)
+        self.assertEqual((cache.hits,cache.misses),(1,3))
+        with patch.object(image_features,"FEATURE_VERSION",999):
+            self.assertEqual(cache.extract(a)["version"],999)
+        self.assertEqual(cache.misses,4)
+
+    def test_same_size_and_timestamp_never_hide_screenshot_change(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"原图.bmp"
+            Image.new("RGB",(72,72),"blue").save(p)
+            before=p.stat()
+            digest=hashlib.sha256(p.read_bytes()).hexdigest()
+            with patch.dict(te._CACHE, {digest:reading()}):
+                self.assertEqual(te.read(p,digest),reading())
+                Image.new("RGB",(72,72),"red").save(p)
+                os.utime(p,ns=(before.st_atime_ns,before.st_mtime_ns))
+                self.assertEqual(p.stat().st_size,before.st_size)
+                with self.assertRaisesRegex(ValueError,"内容已变化"):
+                    te.read(p,digest)
+                with patch.object(te,"MAX_FILE",100), self.assertRaises(ValueError):
+                    te.file_bytes(p)
+
     def setUp(self):
         self.red = feature((222,44,29))
         self.query = feature((219,46,28))

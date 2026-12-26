@@ -432,6 +432,11 @@
       if(res.cancelled)return;
       work=null;await load();if(ctx)await ctx.refresh();manage();alertMessage('图库已恢复，请核对有效样图与旧关联。');
     },'danger','libRestore');
+    aside.append(title('本次检索缓存'),note('仅清除内存中的图标特征和原图复读结果。保留图库、关联与校对内容。'));
+    button(aside,'清除检索缓存',async()=>{
+      await api('/clear-cache',{});
+      alertMessage('检索缓存已清除，下次查找会重新计算。');
+    },'','libClearCache');
   }
   const states={candidate:'可供核对',ambiguous:'多项相似',unknown:'暂无匹配',conflict:'信息冲突',poor:'图片待修',empty:'暂无参考',insufficient:'证据不足'};
   const labelFor=res=>states[res.status]||'待核实';
@@ -521,19 +526,39 @@
     if(mode==='add')newReference(r,result);
     else compare(r,result);
   }
-  function compare(r,result,fromScan=false){
-    screen('match');
+  function compare(r,result,scanView=null){
+    screen(scanView?'scan':'match');
     const [main,aside]=split(),state=row();
     state.append(title(labelFor(result)));
-    if(fromScan)button(state,'返回本批结果',drawScan);
+    if(scanView){
+      const i=scanView.ids.indexOf(r.id);
+      button(state,'返回本批结果',()=>drawScan(scanView.filter,r.id),'','libBackToScan');
+      const move=delta=>{
+        const id=scanView.ids[i+delta];
+        compare(scanView.lookup.get(id),scanView.data.get(id),scanView);
+      };
+      button(state,'上一张',()=>move(-1),'','libPrevious').disabled=i<=0;
+      state.append(make('span',(i+1)+' / '+scanView.ids.length,'libNote'));
+      button(state,'下一张',()=>move(1),'','libNext').disabled=i+1>=scanView.ids.length;
+    }
     main.append(state,note(result.reason));
     if(result.issues?.length&&!result.issues.every(s=>result.reason.includes(s)))
       main.append(make('p',result.issues.join(' · '),'libWarn'));
     queryAside(aside,r,result);
+    const hints={
+      ambiguous:'先比对标题字形、编号和版本。不同物品可能共用同一张图。',
+      insufficient:'请核实原始截图和标题。没有独立证据时可保留原值。',
+      conflict:'请对照当前主图和来源页，检查名称、类别和尺寸是否一致。',
+      unknown:'可暂存或手动命名。如果是新物品，核对后再单独入库。',
+      poor:'请在校对页查看透明成品和蒙版，必要时重新抠图或补拍。'
+    };
+    if(hints[result.status])main.append(make('p',hints[result.status],'libHint'));
     const candidates=result.candidates||[];
     if(!candidates.length){
-      empty(main,'没有可供比较的样图','可以先核准参考图，也可以返回工作台手动命名。');
-      button(main,'导入建库',()=>imports());return;
+      empty(main,'没有可供比较的样图','可以返回工作台核对图片或手动命名。');
+      if(result.status==='empty')button(main,'导入建库',()=>imports());
+      button(main,'回到工作台',close);
+      return;
     }
     const list=make('details','','libCandidates');
     list.open=result.status==='candidate'||result.status==='ambiguous';
@@ -563,7 +588,7 @@
     const rows=ctx.items().filter(ctx.hasIcon);
     work=await search(rows);drawScan();
   }
-  function drawScan(){
+  function drawScan(filterKey='all',focusId=null){
     screen('scan');
     const [main,aside]=split(),tools=row(),lookup=new Map(ctx.items().map(r=>[r.id,r]));
     const data=new Map(work.results.map(x=>[x.id,x]));
@@ -578,8 +603,17 @@
     const match=(id,k)=>k==='all'||(k==='new'&&!lookup.get(id).binding&&data.get(id).status!=='candidate')||
       (k==='group'&&tagged.has(id))||data.get(id).status===k;
     const filter=select(filters.map(([key,label])=>[key,label+' · '+work.results.filter(x=>match(x.id,key)).length]),'按匹配结果筛选','libScanFilter');
+    filter.value=filterKey;
     tools.append(filter);
     button(tools,'重新检索',()=>{if(canDiscard())return scan()});
+    if(work.metrics){
+      const m=work.metrics;
+      const timing=make('details','','libNote','libTiming');
+      timing.append(make('summary','检索用时 '+(m.elapsed_ms/1000).toFixed(2)+' 秒'),
+        note('建立索引 '+m.index_ms+' ms · 主图特征 '+m.feature_ms+' ms · 原图复核 '+m.verify_ms+
+          ' ms · 分组 '+m.group_ms+' ms · 复用图标特征 '+m.feature_hits+' 次，新计算 '+m.feature_misses+' 次'));
+      tools.append(timing);
+    }
     const gallery=div('libGroups');main.append(tools,note('按外观分组，仅供核对。点图片看详情，逐张勾选确认是同一物品的图。'),gallery);
     const picks=new Set(),name=input('填写统一名称','','libGroupName'),count=note('');
     name.oninput=totals;
@@ -600,6 +634,8 @@
     }
     function draw(){
       gallery.replaceChildren();
+      const view={filter:filter.value,ids:[],lookup,data};
+      let focus;
       blocks.forEach((group,index)=>{
         const shown=group.filter(id=>match(id,filter.value));
         if(!shown.length)return;
@@ -607,14 +643,20 @@
         const grid=div('libTiles');
         for(const id of shown){
           const tile=div('libChoice'),r=lookup.get(id),result=data.get(id);
-          const btn=button(tile,'',()=>{if(canDiscard())compare(r,result,true)},'libTile');
+          view.ids.push(id);
+          const btn=button(tile,'',()=>{if(canDiscard())compare(r,result,view)},'libTile');
+          if(id===focusId)focus=btn;
           btn.append(image(ctx.iconURL(r),ctx.title(r)),make('b',ctx.title(r)),make('small',labelFor(result)));
+          if(result.status!=='candidate'){
+            const why=make('small',result.reason,'libReason');why.title=result.reason;btn.append(why);
+          }
           tile.append(checkbox('选择 '+ctx.title(r),checked=>{if(checked)picks.add(id);else picks.delete(id);totals()}));
           grid.append(tile);
         }
         gallery.append(grid);
       });
       totals();
+      if(focus){focus.focus({preventScroll:true});focus.scrollIntoView({block:'nearest'});focusId=null}
       if(!gallery.children.length)gallery.append(note('当前筛选下没有图片。'));
     }
     filter.onchange=()=>{picks.clear();draw()};draw();

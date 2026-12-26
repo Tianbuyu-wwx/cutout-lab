@@ -101,12 +101,16 @@ def checked_template(template, name):
 
 
 def file_bytes(path):
-    if path.suffix.lower() not in SUFFIXES or path.is_symlink() or path.stat().st_size > MAX_FILE:
+    if path.suffix.lower() not in SUFFIXES or path.is_symlink():
         raise ValueError("请使用本地静态截图")
     with path.open("rb") as f:
-        blob = f.read(MAX_FILE+1)
-    if len(blob) > MAX_FILE:
-        raise ValueError("原图超过 64 MiB")
+        size = os.fstat(f.fileno()).st_size
+        if size > MAX_FILE:
+            raise ValueError("原图超过 64 MiB")
+        # Do not allocate a 64 MiB read buffer for each small screenshot on Windows.
+        blob = f.read(size + 1)
+        if len(blob) != size:
+            raise ValueError("原图正在写入，请稍后重试")
     return blob
 
 
@@ -217,10 +221,15 @@ def read_characters(reading):
     length = round(g["width"])
     if abs(g["width"]-length) > .34:
         return ""
-    alphabet = _alphabet()
-    if alphabet is None:
+    if _alphabet() is None:
         return ""
-    mask = unpack(g)
+    return _recognize(g["bits"], g["width"], length)
+
+
+@lru_cache(maxsize=512)
+def _recognize(bits, width, length):
+    alphabet = _alphabet()
+    mask = unpack(dict(bits=bits, width=width))
     parts = [_vector(x) for x in np.array_split(mask,length,axis=1)]
     scores = np.stack(parts) @ alphabet.T
     two = np.partition(scores,-2,axis=1)[:,-2:]
@@ -251,10 +260,15 @@ def contradicts(reading, name):
         return False
     if abs(g["width"]-len(name)) > .65:
         return True
-    alphabet = _alphabet()
-    if alphabet is None:
+    if _alphabet() is None:
         return False
-    mask = unpack(g)
+    return _disagrees(g["bits"], g["width"], name)
+
+
+@lru_cache(maxsize=512)
+def _disagrees(bits, width, name):
+    alphabet = _alphabet()
+    mask = unpack(dict(bits=bits, width=width))
     slices=np.array_split(mask,len(name),axis=1)
     for c,part in zip(name,slices):
         y = np.where(part>.4)[0]
@@ -269,6 +283,13 @@ def contradicts(reading, name):
         if min(costs) > .17 and (min(costs)>.30 or scores.max()>.7):
             return True
     return False
+
+
+def clear_cache():
+    """Discard screenshot-derived readings only. The alphabet is a system font."""
+    _CACHE.clear()
+    _recognize.cache_clear()
+    _disagrees.cache_clear()
 
 
 class Titles:

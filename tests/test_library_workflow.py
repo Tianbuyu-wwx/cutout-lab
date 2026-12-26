@@ -83,6 +83,39 @@ class LibraryFlow(unittest.TestCase):
     def scan(self):
         return self.post("library/search", ids=list("abc"))
 
+    @patch("title_evidence.Originals.inspect",return_value=dict(title="鱼甲",number="001",
+            category="鱼",size="2-4",glyph=None,sha="fixture"))
+    def test_cache_never_reuses_decisions_or_skips_source_checks(self, header):
+        self.setup_gallery()
+        self.post("library/clear-cache")
+        original = self.snapshot()
+        cold = self.scan()
+        hot = self.scan()
+        self.assertEqual(cold["results"], hot["results"])
+        self.assertEqual(cold["metrics"]["feature_misses"], 1)
+        self.assertEqual(hot["metrics"]["feature_hits"], 3)
+        self.assertEqual(hot["results"][0]["status"], "candidate")
+        self.assertEqual(self.snapshot(), original)
+        header.return_value = None
+        self.assertNotEqual(self.scan()["results"][0]["status"], "candidate")
+        self.post("library/clear-cache")
+        self.assertEqual(self.scan()["metrics"]["feature_misses"], 1)
+        (self.data/"a.png").write_bytes(b"broken")
+        self.assertEqual(self.scan()["results"][0]["status"], "poor")
+        self.assertFalse(proofdata.load_corr())
+
+    def test_cache_cannot_hide_new_conflicting_reference(self):
+        self.setup_gallery()
+        prior = self.scan()
+        store = api.db()
+        store.apply("new",dict(name="共图变体",png=(self.data/"a.png").read_bytes()),prior["revision"])
+        with self.assertRaises(api.library.StaleRevision):
+            store.references(revision=prior["revision"])
+        after = self.scan()
+        self.assertNotEqual(after["revision"], prior["revision"])
+        self.assertEqual(after["results"][0]["status"], "ambiguous")
+        self.assertEqual(after["metrics"]["feature_misses"], 0)
+
     def decide(self, op, keys, status=200, scan=None, **data):
         result = scan or self.scan()
         return self.post("library/decision",status,op=op,rows=self.select(keys),

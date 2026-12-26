@@ -9,6 +9,7 @@ import io
 import sqlite3
 import subprocess
 import time
+from time import perf_counter
 import zipfile
 from uuid import uuid4
 
@@ -29,6 +30,7 @@ from gui import review_api
 LOCK = review_api.LOCK
 # A preview is a snapshot. Don't reread a possibly changed file on approval.
 _PENDING = {}
+_FEATURES = image_features.QueryCache()
 _FIELDS = ("name", "category", "number", "size", "latin", "version")
 
 
@@ -156,6 +158,8 @@ def icon(row):
 
 
 def search(data):
+    started = perf_counter()
+    hits, misses = _FEATURES.hits, _FEATURES.misses
     requested = data.get("ids")
     if not isinstance(requested, list) or not requested or not all(isinstance(s, str) for s in requested):
         raise ValueError("请先选择要查找的图片")
@@ -163,20 +167,24 @@ def search(data):
     cat = data.get("category")
     store = db()
     snap = store.snapshot()
-    refs = store.references()
+    refs = store.references(revision=snap["revision"])
     index = library_match.prepare_references(refs)
+    indexed = perf_counter()
     edits = proofdata.load_corr()
     original = dataset.load()
-    verifier = library_verify.Verifier(original["details"], index, icon)
+    verifier = library_verify.Verifier(original["details"], index, icon, _FEATURES.extract)
     before = {proofdata.record_id(r):r for r in original["details"]}
     results, unassigned = [], []
+    feature_time = verify_time = 0.
     for row in review_api.current_rows():
         rid = proofdata.record_id(row)
         if rid not in ids:
             continue
         rev = review.revision(row, dataset.DATA)
         try:
-            feature = image_features.extract(icon(row))
+            tick = perf_counter()
+            feature = _FEATURES.extract(icon(row))
+            feature_time += perf_counter() - tick
         except (OSError, SyntaxError, ValueError):
             results.append(dict(id=rid, rev=rev, status="poor", reason="图标缺失或损坏，请重抠",
                                 candidates=[], ratio=None, issues=["图标不可用"]))
@@ -191,7 +199,9 @@ def search(data):
         # An edit may rule a match out, but can never serve as its original evidence.
         edited = (source.get("身份字段已修订") or "名称" in edits.get(rid,{}) or any(
                   row.get(k) != source.get(k) for k in library_verify.IDENTITY))
+        tick = perf_counter()
         result = verifier.verify(source, feature, result, edited=edited)
+        verify_time += perf_counter() - tick
         if result["status"] == "candidate" and edited:
             result.update(status="insufficient", reason="身份字段已修订，请对照原图和修订内容")
         # Filtering must never remove a competitor from the veto checks.
@@ -216,8 +226,15 @@ def search(data):
     if len(results)!=len(ids):
         raise library.StaleRevision("待查条目已变化，请重新打开工作台")
     add_bindings(results, edits)
+    tick = perf_counter()
+    groups = library_match.group_queries(unassigned)
+    end = perf_counter()
+    metrics = dict(elapsed_ms=round((end-started)*1000), index_ms=round((indexed-started)*1000),
+                   feature_ms=round(feature_time*1000), verify_ms=round(verify_time*1000),
+                   group_ms=round((end-tick)*1000), feature_hits=_FEATURES.hits-hits,
+                   feature_misses=_FEATURES.misses-misses)
     return dict(revision=snap["revision"], batch_id=batch_id(), results=results,
-                groups=library_match.group_queries(unassigned))
+                groups=groups, metrics=metrics)
 
 
 def title_rows(path, snap, item_id=None):
@@ -511,6 +528,15 @@ def register(app, exclusive, invalidate):
     def library_search():
         with LOCK:
             return jsonify(search(request_body()))
+
+    @app.post("/api/library/clear-cache")
+    @exclusive
+    @guarded
+    def clear_search_cache():
+        with LOCK:
+            _FEATURES.clear()
+            title_evidence.clear_cache()
+            return jsonify(ok=True)
 
     @app.post("/api/library/decision")
     @exclusive
