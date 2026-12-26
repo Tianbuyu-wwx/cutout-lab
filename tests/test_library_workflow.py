@@ -1,5 +1,6 @@
 """Use the real Flask endpoints, with disposable review, library and delivery roots."""
 import base64
+import hashlib
 import io
 import json
 import sys
@@ -83,6 +84,50 @@ class LibraryFlow(unittest.TestCase):
     def scan(self):
         return self.post("library/search", ids=list("abc"))
 
+    def test_panel_preview_dark_border_and_obstruction(self):
+        from title_evidence import panel_preview
+        screen = Image.new("RGB",(1000,600))
+        buf = io.BytesIO()
+        screen.save(buf,"PNG")
+        with self.assertRaises(ValueError):
+            panel_preview(buf.getvalue())
+        draw = ImageDraw.Draw(screen)
+        draw.rectangle((100,60,899,539),fill=(38,38,38))
+        draw.rectangle((143,90,245,120),fill=(59,59,59))
+        buf = io.BytesIO()
+        screen.save(buf,"PNG")
+        result = panel_preview(buf.getvalue())
+        self.assertTrue(result["low_contrast"])
+        self.assertIn("enhanced",result)
+        self.assertAlmostEqual(result["box"][0],100,delta=4)
+        self.assertAlmostEqual(result["box"][1],60,delta=4)
+        with self.assertRaises(ValueError):
+            panel_preview(buf.getvalue(),"wrong")
+
+    @patch("title_evidence.Originals.inspect",return_value=None)
+    def test_page_preview_identity_and_fallback_never_change_results(self, _):
+        self.setup_gallery()
+        p = self.base/"screen.png"
+        Image.new("RGB",(600,400),"orange").save(p)
+        page = dict(源文件=p.name,源文件路径=str(p),原始标题="原文",标签页="科普",
+                    原图摘要=hashlib.sha256(p.read_bytes()).hexdigest())
+        self.rows[0]["证据页"] = [dict(page,原图摘要="changed"),page]
+        dataset.save(self.rows, [], backup_first=False, import_id=uuid4().hex)
+        before = self.scan()
+        params = dict(self.select("a")[0],batch_id=before["batch_id"])
+        route = "library/evidence"
+        self.assertIn("unavailable",self.post(route,**params))
+        data = self.post(route,page=1,**params)
+        self.assertEqual((data["count"],data["number"],data["fields"]["原始标题"]),(2,2,"原文"))
+        self.assertNotIn(str(self.base),json.dumps(data))
+        with Image.open(io.BytesIO(base64.b64decode(data["original"]))) as im:
+            self.assertEqual(im.getpixel((1,1)),(255,165,0))
+        for i in (-1,True,2,"1"):
+            self.post(route,400,page=i,**params)
+        for k in ("batch_id","rev"):
+            self.post(route,409,**{**params,k:"stale"})
+        self.assertEqual(before["results"],self.scan()["results"])
+
     @patch("title_evidence.Originals.inspect",return_value=dict(title="鱼甲",number="001",
             category="鱼",size="2-4",glyph=None,sha="fixture"))
     def test_cache_never_reuses_decisions_or_skips_source_checks(self, header):
@@ -115,6 +160,52 @@ class LibraryFlow(unittest.TestCase):
         self.assertNotEqual(after["revision"], prior["revision"])
         self.assertEqual(after["results"][0]["status"], "ambiguous")
         self.assertEqual(after["metrics"]["feature_misses"], 0)
+
+    def test_impact_undo_is_read_only_and_a_stale_preview_cannot_apply(self):
+        item = self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        before = self.snapshot()
+        original = proofdata.load_corr()
+        op = dict(op="toggle", revision=before["revision"], active=False,
+                  item_id=item["item_id"], sample_id=item["sample_id"])
+        d = self.post("library/diagnostics",revision=before["revision"])
+        self.assertTrue(d["samples"][item["sample_id"]]["selected"])
+        self.post("library/impact",409,**dict(op,item_id="other"))
+        preview = self.post("library/impact",**op)
+        self.assertEqual((preview["active_before"],preview["active_after"]),(2,1))
+        self.assertEqual([i["id"] for i in preview["affected"] if i["stale"]],["a"])
+        self.assertEqual(self.snapshot(),before)
+        self.assertEqual(proofdata.load_corr(),original)
+        changed = self.post("library/action",**op)
+        self.post("library/action",409,**op)
+        self.post("library/diagnostics",409,revision=before["revision"])
+        self.assertTrue(self.cards()["a"]["binding"]["stale"])
+        current = self.snapshot()
+        undo = dict(op="undo",revision=changed["revision"])
+        back = self.post("library/impact",**undo)
+        self.assertFalse(back["affected"][0]["stale"])
+        self.assertEqual(self.snapshot(),current)
+        self.post("library/action",**undo)
+        self.assertEqual(self.snapshot()["items"],before["items"])
+        self.assertFalse(self.cards()["a"]["binding"]["stale"])
+        self.assertEqual(proofdata.load_corr(),original)
+
+    def test_binding_cannot_silently_change_version(self):
+        item = self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        op = dict(op="edit", item_id=item["item_id"], version="2", revision=self.snapshot()["revision"])
+        self.assertTrue(self.post("library/impact",**op)["affected"][0]["stale"])
+        self.post("library/action",**op)
+        self.assertTrue(self.cards()["a"]["binding"]["stale"])
+
+    def test_undo_preview_of_bulk_insert_leaves_image_bytes(self):
+        self.setup_gallery()
+        before=self.snapshot()
+        preview=self.post("library/impact",op="undo",revision=before["revision"])
+        self.assertEqual(preview["active_after"],0)
+        self.assertEqual(self.snapshot(),before)
+        for item in before["items"]:
+            self.assertTrue(api.db().png(item["samples"][0]["id"]))
 
     def decide(self, op, keys, status=200, scan=None, **data):
         result = scan or self.scan()

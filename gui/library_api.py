@@ -132,6 +132,16 @@ def selected(spec, *, confirmed=False):
     return [rows[key] for key in wanted]
 
 
+def _identity(item):
+    return {k: item.get(k, "") for k in (*_FIELDS, "game")}
+
+
+def _stale(link, rev, item):
+    return (rev != link["rev"] or not item or item["name"] != link["name"]
+            or ("identity" in link and link["identity"] != _identity(item))
+            or not any(s["active"] and s["id"] in link.get("samples", []) for s in item["samples"]))
+
+
 def add_bindings(cards, edits):
     links = edits.get("__links", {})
     if not links:
@@ -144,10 +154,31 @@ def add_bindings(cards, edits):
         link = links.get(card["id"])
         if link:
             item = current.get(link["item_id"])
-            stale = (card["rev"] != link["rev"] or not item or item["name"] != link["name"]
-                     or not any(s["active"] and s["id"] in link.get("samples", [])
-                                for s in item["samples"]))
-            card["binding"] = {**link, "stale": bool(stale)}
+            card["binding"] = {**link, "stale": bool(_stale(link,card["rev"],item))}
+
+
+def action_impact(data):
+    before, after, action, detail = db().preview_action(data.get("op"), data, data.get("revision"))
+    old, new = ({i["id"]:i for i in s["items"]} for s in (before, after))
+    changed = {iid for iid in old.keys() | new.keys() if old.get(iid) != new.get(iid)}
+    links = proofdata.load_corr().get("__links", {})
+    affected = []
+    if links:
+        for r in review_api.current_rows():
+            rid = proofdata.record_id(r)
+            link = links.get(rid)
+            if not link or link["item_id"] not in changed:
+                continue
+            iid = link["item_id"]
+            rev = review.revision(r, dataset.DATA)
+            was, will = (_stale(link, rev, items.get(iid)) for items in (old, new))
+            affected.append(dict(id=rid, name=r.get("名称") or "未命名", was_stale=was, stale=will))
+    def count(items):
+        return sum(s["active"] for i in items.values() for s in i["samples"])
+    return dict(action=action, detail=detail, revision=before["revision"],
+                affected=affected, items=len(changed), active_before=count(old), active_after=count(new),
+                titles_removed=sum(bool(old[i].get("title_sample") and not new.get(i,{}).get("title_sample"))
+                                   for i in old))
 
 
 def icon(row):
@@ -404,7 +435,7 @@ def decision(data, invalidate):
         if not samples:
             raise ValueError("该物品没有启用的样图")
         edits.setdefault("__links", {})[rid] = dict(item_id=item["id"], name=item["name"],
-                                                  rev=rev, samples=samples)
+                                                  rev=rev, samples=samples, identity=_identity(item))
     else:
         raise ValueError("未知操作")
     event = {"op":op,"at":int(time.time()), "library":snap["revision"],
@@ -441,6 +472,52 @@ def register(app, exclusive, invalidate):
         if not sample:
             return "",404
         return send_file(io.BytesIO(title_evidence.preview(sample)), mimetype="image/png")
+
+    @app.post("/api/library/diagnostics")
+    @guarded
+    def library_diagnostics():
+        with LOCK:
+            store = db()
+            data = request_body()
+            snap = store.snapshot()
+            check_revision(snap, data)
+            refs = store.references(revision=snap["revision"])
+            return jsonify(revision=snap["revision"], samples=library_match.inspect_references(refs),
+                           limit=library_match.MAX_POSES)
+
+    @app.post("/api/library/evidence")
+    @guarded
+    def library_evidence():
+        data = request_body()
+        with LOCK:
+            if not data.get("batch_id") or data["batch_id"] != batch_id():
+                raise library.StaleRevision("批次已变化，请重新检索")
+            rid = proofdata.record_id(selected([data])[0])
+            records = dataset.load()["details"]
+            source = next(r for r in records if proofdata.record_id(r) == rid)
+            if source.get("版式") != library_verify.MUSEUM:
+                raise ValueError("仅支持万象馆原图")
+            pages = source.get("证据页") or [source]
+            i = data.get("page",0)
+            if type(i) is not int or not 0 <= i < len(pages):
+                raise ValueError("无效的证据页")
+            page = pages[i]
+            try:
+                original = title_evidence.Originals(records).find(page)
+                if not original:
+                    raise ValueError("未找到可核实的原图，请检查原始截图路径")
+                result = title_evidence.panel_preview(title_evidence.file_bytes(original), page.get("原图摘要",""))
+            except (ValueError, OSError, SyntaxError) as exc:
+                # Other pages and the recorded transcript remain accessible.
+                result = dict(unavailable=str(exc) if isinstance(exc, ValueError) else "原图读取失败")
+            values = {k:page.get(k,"") for k in ("标签页","原始标题","名称","名称来源","类别","编号","尺寸","version")}
+            return jsonify(**result,fields=values,number=i+1,count=len(pages))
+
+    @app.post("/api/library/impact")
+    @guarded
+    def library_impact():
+        with LOCK:
+            return jsonify(action_impact(request_body()))
 
     @app.post("/api/library/action")
     @guarded

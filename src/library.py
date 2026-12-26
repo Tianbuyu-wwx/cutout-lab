@@ -140,6 +140,8 @@ def _operation(db, op, data):
         if not row or not isinstance(active, bool):
             raise ValueError("未找到该样图或状态无效")
         iid, old = row
+        if data.get("item_id", iid) != iid:
+            raise StaleRevision("样图与物品不对应，请重新核对")
         if bool(old) == active:
             raise ValueError("该样图已是所选状态")
         db.execute("UPDATE sample SET active=? WHERE id=?", (active, sid))
@@ -260,6 +262,21 @@ class Library:
     def snapshot(self):
         with self._connect() as db:
             return _snapshot(db)
+
+    def preview_action(self, op, data, revision):
+        """Run the very same edit in a savepoint; expose neither the inverse nor PNG data."""
+        if op not in ("toggle", "edit", "alias", "clear_title", "undo") or not isinstance(revision, str):
+            raise ValueError("请指定操作和图库版本")
+        with self._connect(write=True, revision=revision) as db:
+            before = _snapshot(db)
+            db.execute("SAVEPOINT preview")
+            try:
+                _, action, detail, _ = _undo(db) if op == "undo" else _operation(db, op, data)
+                after = _snapshot(db)
+            finally:
+                db.execute("ROLLBACK TO preview")
+                db.execute("RELEASE preview")
+        return before, after, action, detail
 
     def png(self, sample_id):
         with self._connect() as db:

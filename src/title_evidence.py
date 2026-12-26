@@ -114,6 +114,41 @@ def file_bytes(path):
     return blob
 
 
+def panel_preview(blob, expected=""):
+    """Manual inspection only. Never supply this enhanced crop to OCR or the matcher."""
+    if expected and hashlib.sha256(blob).hexdigest() != expected:
+        raise ValueError("原图内容已变化")
+    with Image.open(io.BytesIO(blob)) as im:
+        if im.width * im.height > 32*1024*1024 or getattr(im, "is_animated", False):
+            raise ValueError("截图尺寸或帧数无效")
+        # Estimate the active frame on a small preview. Only remove contiguous dark
+        # borders, and always leave room for a window caption and shifted panels.
+        small = np.asarray(im.convert("L").resize((320, 180), Image.Resampling.BOX))
+        rows, cols = np.where(small > 16)
+        if not len(rows) or np.ptp(rows) < 110 or np.ptp(cols) < 195:
+            raise ValueError("画面过暗或遮挡，请查看完整原图")
+        x = int(cols.min()) * im.width // 320
+        y = int(rows.min()) * im.height // 180
+        w = (int(np.ptp(cols)) + 1) * im.width / 320
+        h = (int(np.ptp(rows)) + 1) * im.height / 180
+        box = (x, y, min(im.width, x+round(.37*w)), min(im.height,y+round(.32*h)))
+        if box[2]-x < 96 or box[3]-y < 48:
+            raise ValueError("截图太小，请查看完整原图")
+        crop = im.crop(box).convert("RGB")
+    crop.thumbnail((760, 410), Image.Resampling.LANCZOS)
+    gray = np.asarray(crop.convert("L"))
+    lo, hi = np.percentile(gray, (.5,99.5))
+    def encode(img):
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        return base64.b64encode(out.getvalue()).decode("ascii")
+    result = dict(original=encode(crop), box=box, low_contrast=bool(hi-lo < 48))
+    if hi-lo >= 5:
+        stretch = np.clip((gray.astype(np.float32)-lo)*255/(hi-lo),0,255).astype(np.uint8)
+        result["enhanced"] = encode(Image.fromarray(stretch))
+    return result
+
+
 def read(path, expected=""):
     """Read the actual title panel again. This intentionally bypasses rule completions."""
     blob = file_bytes(path)

@@ -81,6 +81,46 @@ def prepare_references(references):
     return _Index(rows, np.asarray(hists), patches, dict(owners), dict(names))
 
 
+def inspect_references(references):
+    """Explain what the normal index uses. Diversity suggestions never change its ranking."""
+    index = prepare_references(references)
+    selected = {r["sample_id"] for r in index.rows}
+    groups = defaultdict(list)
+    result = {}
+    for r in references:
+        sid, ft = r["sample_id"], r["feature"]
+        issues = list(ft["issues"])
+        if len(index.digest_owners.get(ft["digest"], ())) > 1:
+            issues.append("多个物品共图")
+        if any(len(index.name_owners.get(n, ())) > 1 for n in _names(r)):
+            issues.append("名称或别名冲突")
+        result[sid] = dict(selected=sid in selected, issues=issues, representative=False)
+        if not issues and not ft["empty"] and not ft["opaque"]:
+            groups[r["item_id"]].append((sid, unpack(ft)[1]))
+
+    for poses in groups.values():
+        # Farthest-first from the first approved clean pose. Compare each remaining
+        # image against all retained poses, never promote a chain of near copies.
+        nearest = {sid: float("inf") for sid, _ in poses}
+        for _ in range(MAX_POSES):
+            if not nearest:
+                break
+            chosen = max(nearest, key=nearest.get)
+            result[chosen]["representative"] = True
+            nearest.pop(chosen)
+            patch = next(p for sid, p in poses if sid == chosen)
+            for sid, other in poses:
+                if sid not in nearest:
+                    continue
+                shape, texture = _compare(patch, other)
+                if shape >= .97 and texture <= .015:
+                    result[sid]["similar_to"] = chosen
+                    nearest.pop(sid)
+                else:
+                    nearest[sid] = min(nearest[sid], 1-shape+2*texture)
+    return result
+
+
 def _conflicts(evidence, row):
     problems = []
     for key, label in (("category", "类别"), ("number", "编号"), ("size", "尺寸"),

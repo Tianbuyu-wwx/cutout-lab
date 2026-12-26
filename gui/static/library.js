@@ -146,7 +146,24 @@
     return select([['','请选择已有物品'],...snapshot.items.map(x=>[x.id,[x.name,detail(x)].filter(Boolean).join(' · ')])],'选择已有物品');
   }
   async function change(op,params,after,message){
-    await api('/action',{op,revision:snapshot.revision,...params});
+    const request={op,revision:snapshot.revision,...params};
+    const info=await api('/impact',request);
+    const affected=info.affected;
+    const warnings=affected.filter(r=>r.stale&&!r.was_stale);
+    const restored=affected.filter(r=>!r.stale&&r.was_stale);
+    if(op!=='alias'||affected.length){
+      const lines=[info.action+' · '+info.detail,
+        '涉及 '+info.items+' 个物品，有效样图 '+info.active_before+' → '+info.active_after+' 张。'];
+      if(info.titles_removed)lines.push('将移除 '+info.titles_removed+' 份标题样本。');
+      for(const [records,label] of [[warnings,'将失效'],[restored,'将恢复']]){
+        if(records.length)lines.push('本批 '+records.length+' 条关联'+label+'　'+
+          records.slice(0,5).map(x=>x.name).join('、')+(records.length>5?' 等':''));
+      }
+      if(!warnings.length&&!restored.length)lines.push('本批没有关联状态变化。');
+      lines.push('仅检查当前批次。不会更改成品或自动换绑。继续吗？');
+      if(!confirm(lines.join('\n')))return;
+    }
+    await api('/action',request);
     dirty=false;work=null;
     await load();
     if(ctx)await ctx.refresh();
@@ -159,6 +176,26 @@
     const categories=['',...new Set(snapshot.items.map(x=>x.category).filter(Boolean))];
     const filter=select(categories.map(c=>[c,c||'全部类别']),'按类别筛选');
     tools.append(search,filter);
+    let diagnostics=null,selectedId=focusId;
+    const pending=checkbox('仅看待排查',()=>draw());
+    const check=button(tools,'检查样图',async()=>{
+      if(!canDiscard())return;
+      const res=await api('/diagnostics',{revision:snapshot.revision});
+      dirty=false;diagnostics=res.samples;
+      const reviews=snapshot.items.filter(needsReview).length;
+      pending.disabled=false;
+      alertMessage('每个物品最多比较 '+res.limit+' 张样图，'+reviews+' 个物品待排查。代表姿态仅供参考，不会自动换图。');
+      draw(selectedId);
+    },'','libDiagnostics');
+    check.disabled=!snapshot.items.length;
+    pending.disabled=true;pending.id='libOnlyIssues';
+    const toggle=make('label','仅看待排查','libRow');toggle.prepend(pending);tools.append(toggle);
+    function needsReview(item){
+      return !item.samples.some(s=>s.active)||item.samples.some(s=>{
+        const d=diagnostics?.[s.id];
+        return d&&(d.issues.length||d.similar_to||!d.selected);
+      });
+    }
     button(tools,'导入 PNG / ZIP',()=>{if(canDiscard())imports()},'primary');
     main.append(tools,grid);
     if(!snapshot.items.length){
@@ -172,6 +209,7 @@
     function inspect(item,tile){
       if(active===tile||!canDiscard())return;
       dirty=false;
+      selectedId=item.id;
       active?.setAttribute('aria-pressed','false');active=tile;tile.setAttribute('aria-pressed','true');
       aside.replaceChildren();aside.scrollTop=0;
       const start=row(),saveAfter=()=>catalog(item.id);
@@ -198,7 +236,7 @@
         aside.append(titleImage('/api/library/title/'+uri(item.id)+'?v='+uri(snapshot.revision),item.name,sample.width),
           note([sample.category,sample.number,sample.size].join(' · ')+'。修改物品资料会移除此样本。'));
         button(heading,'移除',async()=>{
-          if(canDiscard()&&confirm('移除标题样本？物品和图标都会保留。'))
+          if(canDiscard())
             await change('clear_title',{item_id:item.id},saveAfter,'已移除标题样本。');
         },'danger','libTitleClear');
       }else aside.append(note('可选。用另一张万象馆原图帮助核对生僻字。'));
@@ -208,21 +246,29 @@
         const src=s.source||{};
         const provenance=src.file||[src.origin,src.title].filter(Boolean).join(' · ')||'校对主图';
         const label=note((s.active?'已启用':'已停用')+(s.shared?' · 共图':'')+' · '+provenance);
+        const d=diagnostics?.[s.id];
+        if(d){
+          const details=[d.selected?'参与检索':'未参与检索',...d.issues];
+          if(d.representative)details.push('代表姿态');
+          if(d.similar_to)details.push('与第 '+(1+item.samples.findIndex(x=>x.id===d.similar_to))+' 张近似');
+          label.append(make('span',details.join(' · '),'libDiagnostic'));
+        }
         label.title=[src.batch,src.record,s.at].filter(Boolean).join(' / ');
         sample.append(image(sampleURL(s.id),item.name),label);
         button(sample,s.active?'停用':'启用',async()=>{
-          if(!canDiscard()||!confirm((s.active?'停用':'启用')+'这张参考图？请核对图片和物品名称是否匹配。'))return;
+          if(!canDiscard())return;
           await change('toggle',{item_id:item.id,sample_id:s.id,active:!s.active},saveAfter,s.active?'已停用该样图。':'已启用该样图。');
         },s.active?'danger':'');
         aside.append(sample);
       }
     }
     function draw(preferred){
-      if(!canDiscard()){search.value=search.dataset.last;filter.value=filter.dataset.last;return}
+      if(!canDiscard()){search.value=search.dataset.last;filter.value=filter.dataset.last;pending.checked=pending.dataset.last==='true';return}
+      pending.dataset.last=String(pending.checked);
       search.dataset.last=search.value;filter.dataset.last=filter.value;
       dirty=false;active=null;aside.replaceChildren();grid.replaceChildren();
       const term=search.value.trim().toLowerCase();
-      const list=snapshot.items.filter(x=>(!filter.value||x.category===filter.value)
+      const list=snapshot.items.filter(x=>(!pending.checked||needsReview(x))&&(!filter.value||x.category===filter.value)
         &&[x.name,x.number,x.latin,...(x.aliases||[])].some(v=>String(v||'').toLowerCase().includes(term)));
       let first,sel;
       for(const item of list){
@@ -231,6 +277,7 @@
         tile.setAttribute('aria-pressed','false');tile.title=[item.name,detail(item)].filter(Boolean).join(' / ');
         if(sample)tile.append(image(sampleURL(sample.id),item.name));
         tile.append(make('b',item.name),make('small',sample?.active?(item.category||'未分类')+' · '+item.samples.filter(s=>s.active).length+' 张':'无有效样图'));
+        if(diagnostics&&needsReview(item))tile.append(make('small','样图待排查','libWarn'));
         if(!first)first=[item,tile];
         if(preferred===item.id)sel=[item,tile];
       }
@@ -409,7 +456,6 @@
     const [main,aside]=split(),tools=row();
     tools.append(title('图库操作记录'));
     const undo=button(tools,'撤销最近一次',async()=>{
-      if(!confirm('撤销最近一次可撤销的图库更改？请另行核对已关联的条目。'))return;
       await change('undo',{},manage,'已撤销最近一次更改。');
     },'','libUndo');
     undo.disabled=!snapshot.can_undo;
@@ -526,6 +572,43 @@
     if(mode==='add')newReference(r,result);
     else compare(r,result);
   }
+  function evidenceViewer(main,state,r){
+    const panel=div('libEvidence');
+    panel.hidden=true;main.append(panel);
+    const toggle=button(state,'核对原图',async()=>{
+      if(panel.hidden)await show(0);
+      else{panel.hidden=true;panel.replaceChildren();toggle.textContent='核对原图'}
+    },'','libEvidence');
+    async function show(page){
+      const data=await api('/evidence',{...identify(r),batch_id:work.batch_id,page});
+      const controls=row(),f=data.fields;
+      controls.append(make('b',(f['标签页']||'来源页')+' · '+data.number+' / '+data.count));
+      if(data.count>1){
+        button(controls,'上一页',()=>show(page-1),'','libEvidencePrev').disabled=page===0;
+        button(controls,'下一页',()=>show(page+1),'','libEvidenceNext').disabled=data.number===data.count;
+      }
+      panel.replaceChildren(controls);
+      const fields=[f['类别'],f['编号'],f['尺寸'],f.version].filter(Boolean);
+      panel.append(note('原始标题 '+(f['原始标题']||'未留存')+' · 记录名称 '+(f['名称']||'未读到')+
+        '（'+(f['名称来源']||'来源不详')+'）'),note(fields.join(' · ')));
+      if(data.unavailable)panel.append(make('p',data.unavailable,'libWarn'));
+      else{
+        const src=b64=>'data:image/png;base64,'+b64;
+        const crop=image(src(data.original),'来源页左上角原图');
+        panel.append(crop,note((data.low_contrast?'标题区域对比度低。':'')+'仅供人工核对，不作为推荐或入库依据。'));
+        if(data.enhanced){
+          let enhanced=false;
+          const contrast=button(controls,'增强对比度',()=>{
+            enhanced=!enhanced;
+            crop.src=src(enhanced?data.enhanced:data.original);
+            crop.alt=enhanced?'已增强的灰度预览':'来源页左上角原图';
+            contrast.textContent=enhanced?'恢复原图':'增强对比度';
+          },'','libContrast');
+        }
+      }
+      panel.hidden=false;toggle.textContent='收起原图';
+    }
+  }
   function compare(r,result,scanView=null){
     screen(scanView?'scan':'match');
     const [main,aside]=split(),state=row();
@@ -542,6 +625,7 @@
       button(state,'下一张',()=>move(1),'','libNext').disabled=i+1>=scanView.ids.length;
     }
     main.append(state,note(result.reason));
+    if(r.museum)evidenceViewer(main,state,r);
     if(result.issues?.length&&!result.issues.every(s=>result.reason.includes(s)))
       main.append(make('p',result.issues.join(' · '),'libWarn'));
     queryAside(aside,r,result);

@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from image_features import extract, unpack
-from library_match import group_queries, match, prepare_references
+from library_match import group_queries, inspect_references, match, prepare_references
 
 
 def icon(colour, *, box=(16, 16, 79, 79), half=None, background=(0, 0, 0, 0)):
@@ -29,6 +29,27 @@ def item(name, im, **fields):
 
 
 class LibraryMatchTests(unittest.TestCase):
+    def test_diagnostics_are_advisory_and_cover_excess_poses(self):
+        data = [dict(item("A", icon(c)),sample_id=str(i)) for i,c in
+                enumerate(("red","#fe0000","blue","green","yellow","magenta","cyan"))]
+        before = copy.deepcopy(data)
+        report = inspect_references(data)
+        self.assertEqual(data, before)
+        self.assertEqual(report["1"]["similar_to"],"0")
+        self.assertEqual(sum(v["representative"] for v in report.values()),5)
+        self.assertEqual({s for s,v in report.items() if v["selected"]},
+                         {r["sample_id"] for r in prepare_references(data).rows})
+        self.assertFalse(report["6"]["selected"])
+
+    def test_shared_and_alias_conflicts_outside_display_limit(self):
+        data = [dict(item("A", icon(c)),sample_id=str(i)) for i,c in
+                enumerate(("red","blue","green","yellow","magenta","cyan"))]
+        data.append(item("B",icon("cyan"),aliases=["A"]))
+        report = inspect_references(data)
+        self.assertIn("多个物品共图",report["5"]["issues"])
+        self.assertIn("名称或别名冲突",report["sB"]["issues"])
+        self.assertFalse(any(v["representative"] for v in report.values()))
+
     def setUp(self):
         self.red = icon("#ec2013")
         self.refs = [item("红果", self.red), item("蓝果", icon("blue"))]
