@@ -13,9 +13,9 @@
 
 [便携版启动](#便携版启动) · [源码运行](#从源码运行) · [模型来源](docs/models.md) · [使用手册](docs/使用手册.md) · [回归测试](docs/testing.md) · [反馈问题](https://github.com/Tianbuyu-wwx/cutout-lab/issues/new/choose)
 
-![Cutout Lab 缩略图工作台，左侧浏览整批成品，右侧核对字段和精修](docs/assets/workbench.png)
+![Cutout Lab 缩略图工作台，左侧为鱼类、昆虫和海岸生物的抠图成品，右侧为蓝斑条尾的校对信息](docs/assets/workbench.png)
 
-*缩略图模式的实际界面。示例采用自绘图标与模拟字段，默认进入三栏校对。*
+*缩略图校对界面实拍。左侧展示从《星布谷地》图鉴截图中抠出的 12 个图标，右侧可核对所选条目的名称、学名和出没地。*
 
 ## 处理一批截图
 
