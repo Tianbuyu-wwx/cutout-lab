@@ -204,6 +204,56 @@ def _consensus(readings):
     return output
 
 
+def missing_character(first, pair):
+    """A single, unambiguous insertion. A proposal is not a correction."""
+    if len(pair) != 2 or not 8 <= len(first) <= 96:
+        return None
+    (a, ca), (b, cb) = pair
+    a, b = "".join(a.split()), "".join(b.split())
+    if a != b or not (.90 <= ca <= 1 and .90 <= cb <= 1) or len(a) != len(first)+1:
+        return None
+    matches = [i for i, char in enumerate(a) if "一" <= char <= "鿿" and a[:i]+a[i+1:] == first]
+    if len(matches) == 1 and 0 < matches[0] < len(first):
+        return matches[0], a[matches[0]]
+
+
+def extra_reading(image, reading):
+    """Look for a dropped character on a temporary page. Never edit OCR or the batch."""
+    lines = [line for line in reading.get("_lines", []) if isinstance(line, dict) and line.get("field") == "科普"]
+    if not 1 <= len(lines) <= 10:
+        return None
+    initial = ["".join(line["text"].split()) for line in lines]
+    if "".join(initial) != reading["科普"]:
+        return None
+    crops = []
+    for line, text in zip(lines, initial):
+        x, y, r, h = [round(line[k]) for k in ("left", "top", "right", "h")]
+        if not (0 <= x < r <= image.width and r-x <= 4000 and 10 <= h <= 96
+                and .55*image.height <= y <= image.height-h and 0 < len(text) <= 96):
+            return None
+        # Vary height as well as width. The third crop can veto the other two.
+        for horizontal, vertical in ((1/3, .10), (.45, .20), (.50, .10)):
+            dx, dy = round(horizontal*h), round(vertical*h)
+            box = (max(0,x-dx), max(0,y-dy), min(image.width,r+dx), min(image.height,y+h+dy))
+            crops.append(np.asarray(image.crop(box))[:,:,::-1].copy())
+    results, _ = ocr_desc.get_ocr().text_recognizer(crops)
+    if len(results) != len(crops):
+        return None
+    additions, offset = [], 0
+    for i, text in enumerate(initial):
+        votes = results[3*i:3*i+3]
+        if len({t for t, _ in votes}) != 1 or not all(.85 <= c <= 1 for _, c in votes):
+            offset += len(text)
+            continue
+        addition = missing_character(text, sorted(votes, key=lambda r: r[1], reverse=True)[:2])
+        if addition:
+            at, char = addition
+            additions.append(dict(at=offset+at, char=char))
+        offset += len(text)
+    if len(additions) == 1:
+        return additions[0]
+
+
 def inspect(row):
     """All reads must come from current, digest-verified originals. Preserve all vetoes."""
     seams = row.get("科普接缝")

@@ -55,6 +55,8 @@ def local_only():
         return jsonify(error="只接受本机访问"), 403
     if request.headers.get("Origin") not in (None, request.host_url.rstrip("/")) or request.headers.get("Sec-Fetch-Site") == "cross-site":
         return jsonify(error="请在当前本机窗口操作"), 403
+    if request.endpoint == "extra_page" and (not request.content_length or request.content_length > 17 * 1024 * 1024):
+        return jsonify(error="请选择不超过 12 MiB 的完整截图"), 413
     if request.is_json and not isinstance(request.get_json(silent=True), dict):
         return jsonify(error="请求内容应为对象"), 400
 

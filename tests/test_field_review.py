@@ -1,5 +1,7 @@
 """Reviewing a proposal must never approve an entry, change an icon or provide new OCR evidence."""
+import base64
 import hashlib
+from io import BytesIO
 import json
 import sys
 import tempfile
@@ -110,6 +112,92 @@ class ReviewTests(unittest.TestCase):
         resp=self.client.post("/api/review/"+route,json={**self.key,**args})
         self.assertEqual(resp.status_code,status,resp.data[:180])
         return resp.get_json()
+
+    def extra_page(self):
+        self.rows[0]["标签页"]="万象科普"
+        self.write()
+        buf=BytesIO()
+        Image.new("RGB",(960,540),"skyblue").save(buf,"PNG")
+        image=base64.b64encode(buf.getvalue()).decode()
+        return image,dict(标签页="万象科普",类别="鱼",名称="原始",编号="001",学名="Test fish",
+                          尺寸="小",科普="只来自新增图的段落",名称来源="OCR",原始标题="原始")
+
+    def test_extra_page_suggestion_does_not_edit_confirm_or_leak(self):
+        image,reading=self.extra_page()
+        self.post("item",fields={"科普":"人工修订必须保留"})
+        self.key["rev"]=self.get()[0]["rev"]
+        before={p:p.read_bytes() for p in self.data.rglob("*") if p.is_file()}
+        field=self.post("field",field="科普")
+        self.assertTrue(field["assembly"]["allowed"])
+        self.assertEqual(field["options"][0]["value"],"测试正文")
+        with patch.object(ocr_museum,"parse",return_value={**reading,"源文件路径":"PRIVATE","_lines":["PRIVATE"]}):
+            result=self.post("edu-page",sameEdition=True,image=image)
+        self.assertEqual(result,{"text":reading["科普"],"digest":hashlib.sha256(base64.b64decode(image)).hexdigest()})
+        self.assertEqual({p:p.read_bytes() for p in self.data.rglob("*") if p.is_file()},before)
+        self.assertEqual(self.get()[0]["rev"],self.key["rev"])
+        self.assertEqual(proofdata.load_corr()["0"]["科普"],"人工修订必须保留")
+        self.assertNotIn("0",proofdata.load_corr().get("__review",{}))
+
+    def test_extra_page_rejects_unknown_cross_identity_and_edited_fields(self):
+        image,reading=self.extra_page()
+        for change in [dict(名称="相似"),dict(原始标题="未知"),dict(编号="002"),dict(类别="昆虫"),
+                       dict(类别=""),dict(尺寸="大"),dict(学名="Other fish"),dict(标签页="基础信息"),
+                       dict(名称来源="编号与学名复核"),dict(版本="1"),dict(科普="  "),dict(处理错误="坏图")]:
+            with self.subTest(change=change),patch.object(ocr_museum,"parse",return_value=reading|change):
+                self.post("edu-page",400,sameEdition=True,image=image)
+        self.post("item",fields={"名称":"人工改名"})
+        self.key["rev"]=self.get()[0]["rev"]
+        self.assertFalse(self.post("field",field="科普")["assembly"]["allowed"])
+        with patch.object(ocr_museum,"parse") as parse:
+            self.post("edu-page",400,sameEdition=True,image=image)
+            parse.assert_not_called()
+
+    def test_extra_page_rejects_ambiguous_source_and_mixed_versions(self):
+        image,reading=self.extra_page()
+        row=self.rows[0]
+        original={**row,"标签页":"万象科普"}
+        for change in [dict(类别=""),dict(编号=""),dict(名称="未命名001"),dict(版本="1"),dict(变体="变体"),
+                       dict(version="B"),dict(标签页="未知页"),dict(标签页=""),dict(尺寸=5),
+                       dict(尺寸="大"),dict(学名="Other fish"),dict(处理错误="坏图"),dict(身份字段已修订=True)]:
+            row["证据页"]=[original,original|change]
+            self.write()
+            with self.subTest(change=change):
+                self.assertFalse(self.post("field",field="科普")["assembly"]["allowed"])
+                self.post("edu-page",400,sameEdition=True,image=image)
+
+    def test_extra_page_invalid_bytes_duplicate_source_and_stale_request(self):
+        image,reading=self.extra_page()
+        with patch.object(ocr_museum,"parse") as parse:
+            self.post("edu-page",400,image=image)
+            for val in (None,[],{},True,"?","YWJj",base64.b64encode(self.paths[0].read_bytes()).decode()):
+                self.post("edu-page",400,sameEdition=True,image=val)
+            self.post("edu-page",409,sameEdition=True,image=image,rev="old")
+            self.post("edu-page",409,sameEdition=True,image=image,batch="old")
+            parse.assert_not_called()
+        def change(_):
+            self.post("item",fields={"科普":"另一窗口的修订"})
+            return reading
+        with patch.object(ocr_museum,"parse",side_effect=change):
+            self.post("edu-page",409,sameEdition=True,image=image)
+
+    def test_extra_page_backend_failure_is_safe(self):
+        image,_=self.extra_page()
+        with patch.object(ocr_museum,"parse",side_effect=RuntimeError("PRIVATE")):
+            self.assertNotIn("PRIVATE",str(self.post("edu-page",400,sameEdition=True,image=image)))
+        self.assertNotIn("assembly",self.post("field",field="学名"))
+
+    def test_extra_page_limits_run_before_ocr(self):
+        image,reading=self.extra_page()
+        with patch.object(ocr_museum,"parse",return_value=reading) as parse:
+            self.post("edu-page",413,sameEdition=True,image="a"*(17*1024*1024))
+            self.post("edu-page",400,sameEdition=True,image="a"*(16*1024*1024+4))
+            response=self.client.post("/api/review/edu-page",json={**self.key,"image":image,"sameEdition":True},
+                                      headers={"Origin":"https://example.invalid"})
+            self.assertEqual(response.status_code,403)
+            self.rows[0]["证据页"]=[self.rows[0].copy()]*24
+            self.write()
+            self.post("edu-page",400,sameEdition=True,image=image)
+            parse.assert_not_called()
 
     def test_draft_reopen_discard_and_isolation(self):
         res=self.post("workspace",op="draft",owner="a",fields={"名称":"未保存"})

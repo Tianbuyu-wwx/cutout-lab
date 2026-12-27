@@ -13,6 +13,18 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.8.13 科普补页
+
+`test_edu_pages.py` 通过 Node.js 执行真实前端页序逻辑，检查短重叠、反序、歧义、标点差异、重复段、中页被吃掉以及补页前后的重新比较次数。没有 Node.js 时这部分会跳过。另用 `test_field_review.py` 和 `test_edu_review.py` 检查身份冲突、失效修订、坏图、数据隔离和漏字建议。
+
+已安装 Playwright、Edge、Pillow 和微软雅黑的 Windows 电脑可运行以下独立测试。控制程序使用外部 Python，临时服务使用指定交付目录内的解释器、静态页面和 OCR。测试会建立隔离示例，退出时清理。
+
+```powershell
+py -3.12 tests/verify_edu_ui.py --app ./CutoutLab-1.8.13/app
+```
+
+该测试用同号且标题只差一字的合成页、可对照的缺段及旧人工修订，检查错页拒绝、正确补页、重复提示、预览回退、显式保存和旧窗口保护。结果只说明这些画面与流程的表现，不能推算真实长文正确率、库外误推率或真人用时。
+
 ## v1.8.12 设置与异常恢复
 
 - 运行 `python -B -X utf8 -m unittest discover -s tests -p test_settings_io.py -v`。独立临时目录覆盖配置写入、原子替换失败、输入队列恢复、窗口尺寸、端口选择、过期设置、损坏备份、诊断导出和通知窗口写入。

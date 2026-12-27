@@ -28,6 +28,35 @@ def group():
 
 
 class OverlapTests(unittest.TestCase):
+    def test_extra_reading_is_optional_and_rejects_a_dissenting_crop(self):
+        from PIL import Image
+        image = Image.new("RGB",(1000,600))
+        text = "清晨开始落雨泥地上留下了一串脚印"
+        more = text.replace("泥地","湿泥地")
+        lines = [dict(field="科普",text=text,left=10,right=950,top=500,h=38)]
+        reading = dict(科普=text,_lines=lines)
+        with patch.object(er.ocr_desc,"get_ocr") as ocr:
+            def run(vote):
+                ocr.return_value.text_recognizer.return_value=([(more,.93),(more,.92),vote],0)
+                return er.extra_reading(image,reading)
+            self.assertEqual(run((more,.87)),dict(at=text.index("泥"),char="湿"))
+            for vote in [(text,.97),(more,.70),(more.replace("湿","干"),.94)]:
+                self.assertIsNone(run(vote))
+            self.assertIsNone(er.extra_reading(image,dict(reading,科普=more)))
+        self.assertEqual(reading["科普"],text)
+
+    def test_missing_char_requires_two_strong_equal_unambiguous_readings(self):
+        original = "潮水漫过平坦的沙地晚它们喜欢在浅水中游动"
+        proposed = original.replace("晚", "傍晚")
+        self.assertEqual(er.missing_character(original, [(proposed, .91), (proposed, .96)]),
+                         (original.index("晚"), "傍"))
+        for other in (original, original.replace("晚", "磅晚"), proposed+"啊"):
+            self.assertIsNone(er.missing_character(original, [(proposed, .96), (other, .95)]))
+        self.assertIsNone(er.missing_character(original, [(proposed, .89), (proposed, .95)]))
+        for other in (original.replace("晚","晚晚"), "鱼"+original, original+"鱼",
+                      original.replace("晚","3晚"),original.replace("晚","晚啊啊"),original.replace("晚","春")):
+            self.assertIsNone(er.missing_character(original, [(other,.99)]*2))
+
     def test_longest_covering_page_in_either_order(self):
         short, full = page(A, B), page(A, B, C, top=.45)
         for ordered in ((short, full), (full, short), (short, full, full)):

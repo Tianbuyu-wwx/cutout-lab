@@ -1,13 +1,16 @@
 """Field inspection and review-only state. No draft participates in delivery or recognition."""
+import base64
 from collections import defaultdict
 from functools import wraps
 import hashlib
+from io import BytesIO
 import json
 import math
 import threading
 from uuid import uuid4
 
 from flask import request, jsonify
+from PIL import Image
 import dataset
 import field_evidence
 import proofdata
@@ -15,6 +18,92 @@ import review
 from gui.review_api import LOCK, current_rows
 
 OCR_LOCK = threading.Lock()
+MAX_PAGE_BYTES = 12 * 1024 * 1024
+
+
+def assembly_context(row, pages):
+    """Only compare original pages. An edit or dictionary hint never supplies identity."""
+    def deny(reason):
+        return dict(allowed=False, reason=reason)
+
+    if not 1 <= len(pages) <= 24 or row.get("版式") != "万象馆图鉴":
+        return deny("仅支持同一条目内的万象馆页面，最多 24 页。")
+    group = [row, *pages]
+    for page in group:
+        name = page.get("名称")
+        if any(not isinstance(page.get(k, ""), str) for k in
+               ("类别", "学名", "尺寸", "游戏", "game", "版本", "version", "变体", "variant", "科普")):
+            return deny("来源记录格式不完整，请逐页检查。")
+        if (page.get("处理错误") or page.get("身份字段已修订")
+                or not isinstance(name, str) or not name.strip() or name.startswith("未命名")
+                or page.get("类别") not in review.ORDERS
+                or not isinstance(page.get("编号"), str) or not page["编号"].isdigit()
+                or len(page["编号"]) != 3 or page.get("名称来源", "OCR") != "OCR"
+                or page.get("原始标题", name) != name):
+            return deny("原始名称、类别或编号待核实，请逐页查看。")
+    for key, alt in (("名称", ""), ("编号", ""), ("类别", ""), ("游戏", "game"),
+                     ("版本", "version"), ("变体", "variant")):
+        if (len({p.get(key) or (alt and p.get(alt)) or "" for p in group}) > 1
+                or alt and any(p.get(key) and p.get(alt) and p[key] != p[alt] for p in group)):
+            return deny("各页的" + key + "不一致，请先检查归属。")
+    for key in ("学名", "尺寸"):
+        if len({"".join(p[key].split()) for p in group if p.get(key)}) > 1:
+            return deny("各页的" + key + "有冲突，请逐页核对。")
+    if any(p.get("科普") and p.get("标签页") != "万象科普" for p in pages):
+        return deny("存在未核实的科普页签，请逐页查看。")
+    if any(len(p.get("科普","")) > 12000 for p in pages):
+        return deny("单页文字过长，请逐页查看。")
+    names = [row[k] for k in ("类别", "编号", "名称")]
+    names.extend(row.get(k) or row.get(alt) for k,alt in (("游戏","game"), ("版本","version"), ("变体","variant")))
+    return dict(allowed=True, title=" · ".join(n for n in names if n), remaining=24-len(pages))
+
+
+def read_extra_page(encoded, row, pages):
+    """Decode a user-selected screenshot in memory, never as a local path or a new source."""
+    import ocr_museum
+
+    if not isinstance(encoded, str) or not 0 < len(encoded) <= MAX_PAGE_BYTES * 4 // 3:
+        raise ValueError("请选取不超过 12 MiB 的完整截图")
+    try:
+        blob = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise ValueError("无法解码补页图片") from None
+    digest = hashlib.sha256(blob).hexdigest()
+    if any(p.get("原图摘要") == digest for p in pages):
+        raise ValueError("这张截图已在本条来源页中")
+    try:
+        with Image.open(BytesIO(blob), formats=("PNG", "JPEG", "WEBP")) as im:
+            if im.width * im.height > 16777216 or im.width < 640 or im.height < 360 or getattr(im, "is_animated", False):
+                raise ValueError
+            picture = im.convert("RGB")
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, AttributeError):
+        raise ValueError("请选取 640×360 以上、最多 1677 万像素的单张 PNG、JPEG 或 WebP 截图") from None
+    try:
+        reading = ocr_museum.parse(picture)
+    except Exception:
+        raise ValueError("补页识别失败，请检查截图或使用原文对照") from None
+    text = reading.get("科普")
+    if (reading.get("标签页") != "万象科普" or not isinstance(text, str)
+            or not text.strip() or len(text) > 12000):
+        raise ValueError("未识别到万象科普正文，请选择清晰完整的科普页")
+    # OCR cannot read the game version. The user verifies that context explicitly
+    # before choosing a file. Never fill a conflicting value, even in the preview.
+    for key, alt in (("游戏", "game"), ("版本", "version"), ("变体", "variant")):
+        if not (reading.get(key) or reading.get(alt)):
+            reading[key] = row.get(key) or row.get(alt, "")
+    match = assembly_context(row, [*pages, reading])
+    if not match["allowed"]:
+        raise ValueError("补页未加入。" + match["reason"])
+    result = dict(text=text.strip(), digest=digest)
+    try:
+        import edu_review
+        candidate = edu_review.extra_reading(picture, reading)
+    except Exception:
+        # Optional recognizer support must never discard the visible first reading.
+        candidate = None
+    if candidate:
+        result["addition"] = candidate
+    return result
 
 
 def batch():
@@ -151,6 +240,24 @@ def register(app):
             store(saved)
             return dict(ok=True, token=info.get("draft",{}).get("token"))
 
+    @route("edu-page")
+    def extra_page(data):
+        with LOCK:
+            row = active(data)
+            _, pages = pages_for(data["id"])
+            context = assembly_context(row, pages)
+            if not context["allowed"]:
+                raise ValueError(context["reason"])
+            if not context["remaining"]:
+                raise ValueError("同一条目最多 24 页")
+            if data.get("sameEdition") is not True:
+                raise ValueError("请先核对补页的游戏版本和变体")
+        with OCR_LOCK:
+            result = read_extra_page(data.get("image"), row, pages)
+        with LOCK:
+            active(data)
+        return result
+
     @route("field")
     def review_field(data):
         with LOCK:
@@ -174,6 +281,8 @@ def register(app):
             terms=[t for t in state().get("terms",[]) if t["scope"]==key and t["from"]==source]
             result=dict(page=index, options=options, source=source, terms=terms,
                         title_method=page.get("名称来源","") if field=="名称" else "",scope=key)
+            if field=="科普":
+                result["assembly"]=assembly_context(row,pages)
             if field=="科普" and isinstance(row.get("科普复核"),dict):
                 reading=row["科普复核"]
                 raw,checked=reading.get("初读"),reading.get("读数")

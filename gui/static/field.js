@@ -125,7 +125,14 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     panes.append(source,options);
     host.append(el('p','当前值　'+(initial||'未填')),panes,el('p','建议值 · 仅写入本条草稿'),draft,buttons);
     function set(value){draft.value=value;draft.focus()}
-    function adopt(){
+    const verify=()=>call('/api/review/item',identity(r));
+    function checkIdentity(){
+      if(['名称','类别','编号','尺寸','学名'].some(k=>Object.hasOwn(changes(),k)))
+        throw Error('请先处理标识字段的未保存修改，再核对拼接');
+    }
+    async function adopt(){
+      if(key==='科普')await verify();
+      if(!modal.open)return;
       if(current()!==r||input.value!==initial)throw Error('当前记录已变，请重新核对');
       modal.close();apply(key,draft.value);
     }
@@ -141,6 +148,15 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       const data=await request(page);
       if(!live(n))return;
       selected=data.page;
+      if(key==='科普'&&data.assembly&&!host.querySelector('#eduPanel')){
+        eduPanel({host,modal,el,action,data,show,draft,set,
+          check:()=>{checkIdentity();return verify()},
+          read:image=>{
+            checkIdentity();
+            return call('/api/review/edu-page',{...identity(r),sameEdition:true,image});
+          }
+        });
+      }
       modal.classList.toggle('infoRowDialog',!!data.row);
       source.replaceChildren();options.replaceChildren();
       const bar=el('div','','fieldBtns');source.append(bar);
