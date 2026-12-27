@@ -84,6 +84,36 @@ class LibraryFlow(unittest.TestCase):
     def scan(self):
         return self.post("library/search", ids=list("abc"))
 
+    def test_manual_source_recovery_cannot_promote_unlisted_same_icon_or_ocr_collision(self):
+        import originals
+        self.setup_gallery()
+        folder = (self.base/"找回").resolve()
+        folder.mkdir()
+        # The final two simulated OCR errors are exact registered titles.
+        names = ["草魚", "早鱼", "艹鱼", "草鱼苗", "青草鱼", "鱼申", "魚甲", "甲鱼",
+                 "鱼甲乙", "鱼乙甲", "鱼甲", "草鱼"]
+        rows = []
+        for i, name in enumerate(names):
+            png = folder/f"改名-{i}.png"
+            Image.new("RGB", (160, 90), (i, 150, 180)).save(png)
+            rows.append(dict(self.rows[0], id=f"new{i}", 名称=name, 原始标题=name,
+                             源文件="同名.png", 源文件路径=str(self.base/str(i)/"同名.png"),
+                             原图摘要=hashlib.sha256(png.read_bytes()).hexdigest()))
+        dataset.save(rows, [], backup_first=False, import_id=uuid4().hex)
+        ids = [r["id"] for r in rows]
+        before = self.post("library/search", ids=ids)["results"]
+        self.assertEqual(len(before), len(names))
+        self.assertNotIn("candidate", [r["status"] for r in before])
+        revision = self.snapshot()["revision"]
+        with patch.object(originals, "_links", {}):
+            self.assertEqual(self.post("proof/locate", folder=str(folder))["matched"], len(names))
+            for i, row in enumerate(rows):
+                with self.client.get(f"/api/proof/source/new{i}?full=1") as image:
+                    self.assertEqual(hashlib.sha256(image.data).hexdigest(), row["原图摘要"])
+            self.assertEqual(before, self.post("library/search", ids=ids)["results"])
+        self.assertEqual(revision, self.snapshot()["revision"])
+        self.assertEqual(proofdata.load_corr(), {})
+
     def test_panel_preview_dark_border_and_obstruction(self):
         from title_evidence import panel_preview
         screen = Image.new("RGB",(1000,600))

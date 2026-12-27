@@ -20,7 +20,7 @@ gui/library_api.py gui/library_impact.py gui/static/library.css gui/static/libra
 gui/field_api.py src/field_evidence.py src/info_row.py gui/static/field.js gui/static/field.css gui/static/review-timing.js gui/static/edu-pages.js
 gui/mask_api.py src/mask_edit.py gui/static/mask.js gui/static/mask.css
 gui/project_api.py src/project_store.py gui/static/projects.js gui/static/projects.css
-src/capture_scope.py src/config_io.py
+src/capture_scope.py src/config_io.py src/originals.py
 src/version_store.py gui/static/versions.js gui/static/versions.css
 gui/asset_api.py src/asset_tools.py gui/static/assets.js gui/static/assets.css
 src/library.py src/library_import.py src/image_features.py src/library_match.py src/delivery.py

@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**[v1.8.14](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.14)** 修复命令行遗漏路径中带“快速测试”的图片，以及重复路径占用处理名额的问题。查看[输入规则](docs/使用手册.md#导入与处理)、[科普补页](docs/使用手册.md#调整科普页序与补页)或[建立本地素材库](docs/使用手册.md#建立本地素材库)。[历史版本](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
+**[v1.8.15](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.15)** 修复原图丢失时误用同名截图的问题。截图改名或移动后，可在校对页[按内容找回原图](docs/使用手册.md#找回原图)。另见[输入规则](docs/使用手册.md#导入与处理)、[科普补页](docs/使用手册.md#调整科普页序与补页)和[本地素材库](docs/使用手册.md#建立本地素材库)。[历史版本](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 
@@ -79,7 +79,7 @@ py -3.12 tools\fetch_models.py
 
 **为什么没有独显也能运行？** 自动模式检查 DirectML 设备和显存余量，资源不足时可回退到 CPU。不同设备上的处理时间会有差异。
 
-**为什么导入成果包后找不到原图？** 成果包保存清单和图标，原截图仍在原始位置。请保留原图，尤其是不同目录的同名图片。分享成果包前检查文件路径和识别内容，详见 [隐私说明](SECURITY.md)。
+**为什么导入成果包后找不到原图？** 成果包保存清单和图标，原截图需单独保留。打开成果包后在原图区域选「从文件夹找回原图」。只匹配文件内容一致的截图，旧包缺少摘要时需要重新处理。分享成果包前检查文件路径和识别内容，详见 [隐私说明](SECURITY.md)。
 
 **怎样排查启动失败？** 按住 Shift 双击 `CutoutLab.exe`，选「体检」。检查报告中的 Python 环境、WebView2 和模型校验结果，按提示选择「修复」。便携版报告存入 `app/out/reports/`，源码版存入 `out/reports/`。
 

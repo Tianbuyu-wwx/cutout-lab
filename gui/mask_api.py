@@ -14,7 +14,7 @@ import dataset
 import field_evidence
 import mask_edit
 import proofdata
-import title_evidence
+import originals
 from gui import field_api, review_api
 
 
@@ -143,15 +143,14 @@ def register(app,compute,tpl,exclusive,invalidate):
                     return jsonify(changed=changed)
                 if op!="candidate" or data.get("mode") not in ("single_ben2","single_lite","single_u2"):
                     raise ValueError("候选模型无效")
-                source=title_evidence.Originals(raw["details"]).find(rec)
-                original=field_evidence.read_bytes(rec,raw["details"])
+                source,original=originals.read(rec, rows=raw["details"])
                 with Image.open(io.BytesIO(original)) as im:
                     source_size=im.size
                     if im.width*im.height>32*1024*1024:
                         raise ValueError("原图过大")
                     mask_edit.geometry(meta,source_size,icon.size)
             # Child process owns the model. Confirm both revision and original again on return.
-            _,alpha,other=compute({"file":str(source),"tpl":tpl(rec)},None,data["mode"],None,.8,512)
+            _,alpha,other=compute({"file":str(source),"tpl":tpl(rec),"digest":hashlib.sha256(original).hexdigest()},None,data["mode"],None,.8,512)
             with review_api.LOCK:
                 field_api.active(data)
                 if field_evidence.read_bytes(rec,raw["details"])!=original:

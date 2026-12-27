@@ -1,13 +1,12 @@
 """Pixel coordinates originate in a parser. Never infer a field from its display order."""
 import base64
-import hashlib
 import io
 import math
 import re
 import unicodedata
 from PIL import Image, ImageDraw
 import info_row
-from title_evidence import Originals, file_bytes
+import originals
 
 
 def annotate(lines, size, origin=(0, 0)):
@@ -33,13 +32,7 @@ def annotate(lines, size, origin=(0, 0)):
 
 
 def read_bytes(page, rows):
-    p = Originals(rows).find(page)
-    if p is None:
-        raise ValueError("未定位到这一页原图。请检查原始截图位置。")
-    blob = file_bytes(p)
-    if page.get("原图摘要") and hashlib.sha256(blob).hexdigest() != page["原图摘要"]:
-        raise ValueError("原图内容已变化，请核对原始截图。")
-    return blob
+    return originals.read(page, rows=rows)[1]
 
 
 def fragments(page, field, size):

@@ -124,6 +124,18 @@ def is_icon_name(name):
             and PureWindowsPath(name).name == name and not any(c in name for c in '<>:"|?*\0'))
 
 
+def strip_source_paths(raw):
+    """Paths belong to the local installation, never to an exchanged work bundle."""
+    raw["meta"]["source"] = "成果包"
+    for row in raw["details"]:
+        for item in (row, *row.get("证据页", [])):
+            item.pop("源文件路径", None)
+            item.pop("_path", None)
+    for capture in raw["captures"]:
+        capture.pop("_path", None)
+        capture.pop("源文件路径", None)
+
+
 def import_bundle(stream):
     """Validate the entire archive, then commit its index after its new icons."""
     from io import BytesIO
@@ -171,7 +183,6 @@ def import_bundle(stream):
             if not isinstance(pages,list) or not all(isinstance(page,dict) for page in pages):
                 raise ValueError("来源页无效")
             for page in pages:
-                page.pop("源文件路径",None)
                 icon=page.get("图标")
                 if icon and (not is_icon_name(icon) or icon.casefold() not in icons):
                     page["图标"]=""
@@ -179,6 +190,7 @@ def import_bundle(stream):
             if name and (not is_icon_name(name) or name.casefold() not in icons):
                 raise ValueError(f"成果包缺少有效图标：{name}")
 
+        strip_source_paths(raw)
         raw["meta"]["import_id"] = uuid4().hex
         DATA.mkdir(parents=True, exist_ok=True)
         backup()

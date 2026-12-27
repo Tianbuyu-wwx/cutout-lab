@@ -63,6 +63,10 @@ def serve(location,root):
                           版式="万象馆图鉴",标签页="万象科普",名称="蓝色小鱼",编号="201",类别="鱼",
                           原始标题="蓝色小鱼",名称来源="OCR",原图摘要=hashlib.sha256(path.read_bytes()).hexdigest(),
                           学名="Test fish",科普=body,cls_conf=1,**box))
+    recovered=root/"搬移后"
+    recovered.mkdir()
+    (recovered/"改名.png").write_bytes((root/"旧截图0.png").read_bytes())
+    pages[0]["源文件路径"]=str(root/"原目录"/"旧截图0.png")
     row=dict(pages[0],证据页=pages,科普=pages[0]["科普"]+"\n"+pages[1]["科普"],
              科普接缝=[dict(页=1,位置=len(pages[0]["科普"])+1,状态="未连接",重叠=0)],疑点=["科普接缝待核"])
     dataset.save([row],[],backup_first=False,import_id="e"*32)
@@ -103,6 +107,28 @@ def exercise(browser,url,root,screens):
     page.goto(url+"/proof")
     target=page.locator("#edit-科普")
     expect(target).to_have_value(BEFORE)
+    target.fill(BEFORE+"待核")
+    page.locator('#imageMode [data-kind="raw"]').click()
+    locate=page.get_by_role("button",name="从文件夹找回原图")
+    expect(locate).to_be_in_viewport(ratio=1)
+    screen("missing")
+    page.set_viewport_size({"width":840,"height":630})
+    expect(locate).to_be_in_viewport(ratio=1)
+    screen("missing-small")
+    # Only the system picker is replaced. Folder matching and rendering use the app.
+    chosen=iter(["",str(root/"搬移后")])
+    page.route("**/api/pickfolder",lambda route:route.fulfill(json={"path":next(chosen)}))
+    locate.click()
+    expect(page.locator("#bench")).not_to_have_attribute("aria-busy","true")
+    expect(locate).to_be_visible()
+    locate.click()
+    expect(page.locator("#imageMeta")).to_have_text("2560 × 1440")
+    expect(target).to_have_value(BEFORE+"待核")
+    assert card()["rev"]==before["rev"] and (d/"_raw.json").read_bytes()==raw
+    screen("located")
+    target.fill(BEFORE)
+    page.set_viewport_size({"width":1250,"height":810})
+    print("PASS original lookup after cancel, renamed image, unchanged draft and record",flush=True)
     start()
     page.get_by_role("button",name="第 2 页上移").click()
     assert page.locator(".eduPreview").text_content().startswith(RIGHT)

@@ -284,6 +284,7 @@
   <div class="grp">缩放 <button id="z-">－</button><span id="zv">100%</span><button id="z+">＋</button>
     <span style="color:#bbb">Ctrl+滚轮</span></div>
   <div class="right">
+    <button id="locateOriginals" title="按内容核对所选文件夹及子目录中的截图，仅本次运行有效">找回原图</button>
     <button id="logBtn">导出日志</button>
   </div>
 </div>
@@ -521,7 +522,7 @@ function card(r){
   return `<div class="card ${cls}" data-id="${r.id}" data-flag="${r.flags.length?1:0}" data-museum="${isMuseum(r)?1:0}" data-size="${Number(r.cutout_size)||512}" data-assisted="${r.cutout_mode==='assist_cpu'?1:0}">
     <div class="badges">${tags}</div>
     <div class="topline">
-      源文件：<a data-src="${r.src_url}">${esc(r['源文件'])}</a>
+      源文件：${r.src_url?`<a data-src="${r.src_url}">${esc(r['源文件'])}</a>`:esc(r['源文件'])}
       <span style="color:#ccc">|</span><span>${esc(r['版式'])}</span>
       <span style="color:#ccc">|</span>
       <a class="del" data-del="${r.id}" style="color:#c0392b">删除这张</a>
@@ -533,7 +534,7 @@ function card(r){
           <button type="button" data-fix="${esc(r.id)}" data-name="${esc(r['名称'])}">精修</button></figcaption></figure>`
                  :`<figure><div class="noicon" data-fix="${r.id}" data-name="${esc(r['名称'])}">点此<br>手动抠图</div><figcaption>未抠图</figcaption></figure>`}
         ${r.crop?`<figure><img src="${r.crop}" class="thumb orig" data-full="${r.src_url}" style="object-fit:contain"><figcaption>原图裁切 · 点开看全图</figcaption></figure>`
-                 :`<figure><div class="noicon" style="font-size:11px;line-height:1.4">源图不在了<br>请重新选截图文件夹</div><figcaption>原图缺失</figcaption></figure>`}
+                 :`<figure><div class="noicon" style="font-size:11px;line-height:1.4">原图不可用<br>点顶部「找回原图」</div><figcaption>原图缺失</figcaption></figure>`}
       </div>
       <div class="meta">
         <div class="name"><span class="txt" data-id="${r.id}" data-field="名称" contenteditable="false" title="双击修正名称">${esc(r['名称'])||'—'}</span> ${r['副标题']?`<span style="color:#999;font-size:12px">（${esc(r['副标题'])}）</span>`:''}</div>
@@ -543,7 +544,7 @@ function card(r){
     </div>
     <div class="block">
       <div class="bhead">详情页 · <span class="bname">${esc(r['源文件'])}</span>
-        <a data-src="${r.src_url}">查看原图 ↗</a></div>
+        ${r.src_url?`<a data-src="${r.src_url}">查看原图 ↗</a>`:''}</div>
       ${lines||'<div class="cap">（无 OCR 行）</div>'}
     </div>
     ${caps}
@@ -738,7 +739,7 @@ $('mimg').onload=()=>{
   $('imagePixels').textContent=im.naturalWidth+' × '+im.naturalHeight;
   applyImg();
 };
-$('mimg').onerror=()=>{ $('imagePixels').textContent='无法读取图片'; };
+$('mimg').onerror=()=>{ $('imagePixels').textContent=proofImageSrc?'无法读取图片':'原图不可用，请核对原路径或找回原图'; };
 $('zoomIn').onclick=()=>zoomImage(1.25);
 $('zoomOut').onclick=()=>zoomImage(0.8);
 $('pixelView').onclick=()=>resetImageView(pixelZoom());

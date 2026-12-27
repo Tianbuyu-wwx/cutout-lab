@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -145,10 +146,13 @@ def load_image(path, layout):
     started = time.perf_counter()
     key = "S"
     try:
-        with Image.open(path) as original:
+        # Hash exactly what is decoded, even if the screenshot is replaced during inference.
+        blob = path.read_bytes()
+        with Image.open(io.BytesIO(blob)) as original:
             image = original.copy()
+        digest = sha256(blob).hexdigest()
         key, conf, features = resolve_layout(image, layout)
-        return key, started, (image, conf, features), None
+        return key, started, (image, conf, features, digest), None
     except Exception as exc:
         return key, started, None, str(exc)
 
@@ -157,7 +161,7 @@ def recognize_image(path, item):
     key, started, prepared, error = item
     if error is not None:
         return item
-    image, conf, features = prepared
+    image, conf, features, digest = prepared
     try:
         if key == "A":
             fields = parse_capture(image)
@@ -167,7 +171,7 @@ def recognize_image(path, item):
             fields = ({"name": path.stem}, {}, None)
         else:
             fields = read_detail(image, key)
-        return key, started, (image, conf, features, fields), None
+        return key, started, (image, conf, features, fields, digest), None
     except Exception as exc:
         return key, started, None, str(exc)
 
@@ -385,7 +389,7 @@ def main():
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
     for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
                 SRC / "cutout.py", SRC / "matting.py", SRC / "field_evidence.py", SRC / "info_row.py", SRC / "journal.py", SRC / "capture_watch.py",
-                SRC / "title_evidence.py", SRC / "title_reread.py", SRC / "edu_review.py",
+                SRC / "title_evidence.py", SRC / "title_reread.py", SRC / "edu_review.py", SRC / "originals.py",
                 *sorted((ROOT / "templates").glob("*.json"))]:
         signature.update(dep.read_bytes())
     from cutout import MODELS
@@ -555,12 +559,12 @@ def main():
             if error is not None:
                 raise RuntimeError(error)
             checkpoint = keys_by_path.get(p)
-            img, conf, feat, fields = staged
+            img, conf, feat, fields, digest = staged
             ts = parse_time(p.name)
             if cls_key == "A":
                 r = fields
                 captures.append({"_ts": ts.isoformat() if ts else None, "_file": p.name, "_path": str(p.resolve()),
-                                 **r, "cls_conf": conf, "feat": [round(x, 2) for x in feat]})
+                                 **r, "原图摘要": digest, "cls_conf": conf, "feat": [round(x, 2) for x in feat]})
                 tag = f"弹窗·{r['name'] or '无名称'}"
                 print(f"[{i}/{len(files)}] {int((time.perf_counter()-t_item)*1000)}ms | "
                       f"{p.name} | {tag}", flush=True)
@@ -578,7 +582,7 @@ def main():
                 details.append({
                     "id": rid, "名称": md.get("名称", ""), "版式": MUSEUM,
                     "原始标题": md.get("原始标题", ""),
-                    "原图摘要": sha256(p.read_bytes()).hexdigest(),
+                    "原图摘要": digest,
                     "编号": md.get("编号", ""), "尺寸": md.get("尺寸", ""),
                     "积分": md.get("积分", ""), "日期": md.get("日期", ""),
                     "标签页": md.get("标签页", ""),
@@ -641,7 +645,7 @@ def main():
                    "name_suspect": desc.get("name_suspect", False),
                    "name_ratio": desc.get("name_ratio", 1.0),
                    "desc_box": desc_box,
-                   "原图摘要": sha256(p.read_bytes()).hexdigest(),
+                   "原图摘要": digest,
                    **annotate(desc.get("raw",[]), img.size, desc_box or (0,0)),
                    "_raw": desc.get("raw", []),
                    "_ts": ts.isoformat() if ts else None}

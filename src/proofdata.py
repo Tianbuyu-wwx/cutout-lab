@@ -15,6 +15,8 @@ from urllib.parse import quote
 
 from PIL import Image
 
+import originals
+
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "out" / "wiki_data"
 SRC_ROOT = ROOT / "wiki截图"
@@ -80,70 +82,6 @@ def save_corr(d: dict) -> None:
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def src_index() -> dict:
-    idx = {}
-    if SRC_ROOT.exists():
-        for p in SRC_ROOT.rglob("*"):
-            if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                idx[p.name] = p
-
-    # 记录里存的绝对路径优先（朋友的截图放在桌面，不在程序目录下）
-    try:
-        raw = json.loads((DATA / "_raw.json").read_text(encoding="utf-8"))
-        for r in raw.get("details", []):
-            hp = r.get("源文件路径")
-            if hp:
-                pp = Path(hp)
-                if pp.is_file():
-                    idx[pp.name] = pp
-    except Exception:
-        pass
-
-    # 上次选过的文件夹也纳入
-    try:
-        cfg = json.loads((ROOT / "out" / "gui_config.json").read_text(encoding="utf-8"))
-        folder = cfg.get("last_folder")
-        if folder and Path(folder).is_dir():
-            for p in Path(folder).rglob("*"):
-                if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
-                    idx.setdefault(p.name, p)
-    except Exception:
-        pass
-    return idx
-
-
-_SRC_CACHE = {"t": 0.0, "idx": {}}
-
-
-def src_index_cached() -> dict:
-    """按 _raw.json 修改时间 + 当前文件夹缓存，避免每行都扫目录。"""
-    try:
-        t = (DATA / "_raw.json").stat().st_mtime
-    except OSError:
-        t = 0.0
-    try:
-        cfg = json.loads((ROOT / "out" / "gui_config.json").read_text(encoding="utf-8"))
-        folder = cfg.get("last_folder") or ""
-    except Exception:
-        folder = ""
-    key = (t, folder)
-    if _SRC_CACHE.get("key") != key:
-        _SRC_CACHE["idx"] = src_index()
-        _SRC_CACHE["key"] = key
-    return _SRC_CACHE["idx"]
-
-
-def resolve_src(name: str, hinted: str | None = None):
-    """按文件名找源图：先看记录里的绝对路径，再查索引。"""
-    if hinted:
-        p = Path(hinted)
-        if p.is_file():
-            return p
-    if not name:
-        return None
-    return src_index_cached().get(Path(name).name)
-
-
 def _score(r):
     return (bool(r.get("描述")), len(r.get("获得途径") or []),
             r.get("版式") != "大图标图鉴", bool(r.get("首次获得文案")))
@@ -154,7 +92,7 @@ def record_id(record):
 
 
 def capture_source_id(capture):
-    source = capture.get("_path") or capture.get("_file") or ""
+    source = capture.get("_path") or capture.get("原图摘要") or capture.get("_file") or ""
     return hashlib.sha256(source.encode("utf-8")).hexdigest()[:24]
 
 
@@ -221,12 +159,9 @@ def flags_of(r) -> list:
 
 def line_strips(r, src) -> list:
     out = []
-    if not src or not r.get("desc_box") or not r.get("_raw"):
+    if src is None or not r.get("desc_box") or not r.get("_raw"):
         return out
-    try:
-        im = Image.open(src).convert("RGB")
-    except Exception:
-        return out
+    im = src
     bx, by = r["desc_box"][0], r["desc_box"][1]
     for ln in r["_raw"][:14]:
         left = bx + int(ln.get("left", 0)) - 3
@@ -247,13 +182,11 @@ def line_strips(r, src) -> list:
     return out
 
 
-def crop_of(r, idx) -> str:
-    src = resolve_src(r.get("源文件", ""), r.get("源文件路径"))
+def crop_of(r, im) -> str:
     tpl = TPL.get(r.get("版式"))
-    if not src:
+    if im is None:
         return ""
     try:
-        im = Image.open(src).convert("RGB")
         saved_box = (r.get("cutout") or {}).get("crop_box")
         if saved_box or not tpl:
             return _b64(_fit_square(im.crop(saved_box) if saved_box else im, 150))
@@ -320,15 +253,15 @@ def strip_from(img: Image.Image, origin, ln):
     return img.crop(box)
 
 
-def capture_blocks(caps, idx):
+def capture_blocks(caps):
     """把弹窗整理成「原图条 + OCR 文字」的块，供前端做图文对照。"""
     out = []
     for cap in caps:
-        src = resolve_src(cap.get("_file", ""), cap.get("_path"))
+        src = originals.available(cap)
         if not src:
             continue
         try:
-            im = Image.open(src).convert("RGB")
+            im = Image.open(io.BytesIO(src)).convert("RGB")
         except Exception:
             continue
         origin = (cap.get("crop_box") or [0, 0])[:2]
@@ -393,7 +326,6 @@ def build_rows(fuzzy: bool = True) -> list:
         if rid not in best or _score(r) > _score(best[rid]):
             best[rid] = r
 
-    idx = src_index()
     rows = []
     for rid, r in best.items():
         n = r["名称"]
@@ -408,7 +340,14 @@ def build_rows(fuzzy: bool = True) -> list:
         line_edits = c.get("__lines", {})
         filename = icon_name(r)
         icon_path = DATA / filename if filename else None
-        src = resolve_src(r.get("源文件", ""), r.get("源文件路径"))
+        src = None
+        blob = originals.available(r)
+        if blob:
+            try:
+                with Image.open(io.BytesIO(blob)) as original:
+                    src = original.convert("RGB")
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                pass
         lines = line_strips(r, src)
         flags = flags_of(r)
         for i, s in enumerate(lines):
@@ -442,9 +381,9 @@ def build_rows(fuzzy: bool = True) -> list:
             "refused_at": float(r.get("refused_at") or 0),
             "edited": sorted(c.keys()),
             "icon": _icon_thumbnail(icon_path) if icon_path and icon_path.is_file() and "图标不可读" not in flags else "",
-            "crop": crop_of(r, idx),
+            "crop": crop_of(r, src),
             "lines": lines,
-            "caps": capture_blocks(cap_items, idx) if cap_items else [],
+            "caps": capture_blocks(cap_items) if cap_items else [],
             "src_url": f"/api/proof/source/{quote(rid, safe='')}" if src else "",
         })
     # 最近重跑过的排最前，方便立刻看结果

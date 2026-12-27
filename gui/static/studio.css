@@ -179,6 +179,8 @@ html #batchConfirm{width:100%;background:var(--tint);border-color:transparent;co
 .canvasbar,.imageFoot{padding:0 16px;justify-content:space-between}
 .canvasbar button,.imageFoot button{font-size:13px}
 #canvasArea{min-height:0;display:flex;background:repeating-conic-gradient(var(--square) 0 25%,var(--bg) 0 50%) 0 0 /24px 24px;border-block:1px solid var(--bd)}
+#canvasArea .missingOriginal{background:var(--panel);color:var(--fg);border:1px solid var(--bd);border-radius:10px;max-width:min(360px,95%);padding:16px}
+#canvasArea .missingOriginal small{color:var(--mut);line-height:1.55}
 #canvasArea[data-base="1"]{background:#252d36}
 #canvasArea[data-base="2"]{background:#fff}
 html #canvasArea button.picture,html #canvasArea button.picture:hover{padding:0;background:transparent;position:relative;display:block;flex:1;min-width:0;overflow:hidden;border:none;border-radius:0;cursor:zoom-in}

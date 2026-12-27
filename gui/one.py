@@ -18,6 +18,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
+from originals import Unavailable, verified_bytes  # noqa: E402
 from matting import border_flood_key, drop_border_blobs, estimate_bg  # noqa: E402
 from cutout import ASSISTED_MODE, MODES, Models, cutout_image, cutout_images  # noqa: E402
 
@@ -43,6 +44,8 @@ def encode_png(image):
 
 
 def encode_result(result, engine):
+    if isinstance(result, Unavailable):
+        return {"error": str(result), "source_unavailable": True}
     if isinstance(result, Exception):
         return {"error": str(result)}
     icon, mask, metrics = result
@@ -50,6 +53,15 @@ def encode_result(result, engine):
         metrics["gpu_notice"] = engine.gpu_error
     return {"icon": encode_png(icon), "mask": encode_png(Image.fromarray((mask * 255).round().astype(np.uint8))),
             "metrics": metrics}
+
+
+def open_request(path, digest):
+    if digest:
+        try:
+            return Image.open(io.BytesIO(verified_bytes(Path(path), digest)))
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            raise Unavailable("原图已移动或内容有变，已跳过。") from exc
+    return Image.open(path)
 
 
 def serve_batch(engine, jobs, mode, size):
@@ -60,7 +72,7 @@ def serve_batch(engine, jobs, mode, size):
             opened, results = {}, {}
             for i, job in enumerate(group):
                 try:
-                    image = files.enter_context(Image.open(job["file"]))
+                    image = files.enter_context(open_request(job["file"], job.get("digest")))
                     image.load()
                     opened[i] = (image, job["layout"])
                 except Exception as exc:
@@ -95,7 +107,7 @@ def serve_requests():
                 if "batch" in request:
                     response = serve_batch(selected, request["batch"], request["mode"], request["size"])
                 else:
-                    with Image.open(request.pop("file")) as image:
+                    with open_request(request.pop("file"), request.pop("digest", None)) as image:
                         response = encode_result(cutout_image(image, request.pop("layout"), selected.predict, **request),
                                                  selected)
             except Exception as exc:

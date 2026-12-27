@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 from classify import LABELS, classify
 from dataset import IMG_EXT, folder_images
+import originals
 from config_io import ConfigError, capture_update, read_config, write_config
 from cutout import (ASSISTED_MODE, DEFAULT_FUSION_MODE, DEFAULT_OUTPUT_SIZE, GPU_ROTATION_BATCH, MODES, OUTPUT_SIZES,
                     SHARED_GPU_LIMIT_MIB, TEMPLATES, adapter_snapshot, align_icon_alpha,
@@ -170,7 +171,7 @@ def compute(item, box, mode, fill_holes, feather, out_size, *, worker=None):
     layout = TPL_KEYS[item["tpl"]]
     if layout == "A":
         raise ValueError("初见弹窗仅识别文案")
-    result = worker.request({"file": item["file"], "layout": layout, "box": box, "mode": mode,
+    result = worker.request({"file": item["file"], "digest": item.get("digest"), "layout": layout, "box": box, "mode": mode,
                              "fill_holes": fill_holes, "feather": feather, "size": out_size})
     return decode_cutout(result, round((time.perf_counter() - t0) * 1000))
 
@@ -487,19 +488,37 @@ def api_proof_icon(rid):
 
 @app.get("/api/orig/<path:name>")
 def api_orig(name):
-    """在界面内预览原图，而不是跳到外部程序。"""
-    import proofdata
+    """Old links do not identify the record. Refuse an ambiguous basename."""
     import dataset
-    hinted = None
+    rows = [r for r in dataset.load()["details"] if r.get("源文件") == name]
+    return send_original(originals.available(rows[0]) if len(rows) == 1 else None)
+
+
+@app.post("/api/proof/locate")
+def api_proof_locate():
+    import dataset
+    data = request.get_json(silent=True)
+    folder = originals.local_path(data.get("folder")) if isinstance(data, dict) else None
     try:
+        valid = folder and folder.is_dir() and folder.resolve() == folder
+    except (OSError, ValueError, RuntimeError):
+        valid = False
+    if not valid:
+        return jsonify(error="请选择本机的原图文件夹。"), 400
+    with review_api.LOCK:
         raw = dataset.load()
-        for r in raw["details"]:
-            if r.get("源文件") == name and r.get("源文件路径"):
-                hinted = r["源文件路径"]
-                break
-    except Exception:
-        pass
-    return send_original(proofdata.resolve_src(name, hinted))
+    try:
+        matched = originals.locate(folder, raw)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    except OSError:
+        return jsonify(error="无法读取所选目录，请检查文件权限。"), 400
+    with review_api.LOCK:
+        if raw != dataset.load():
+            return jsonify(error="当前批次已变化，请刷新后再找回原图。"), 409
+        originals.remember(raw, matched)
+        _proof_cache["rows"] = None
+    return jsonify(matched=len(matched))
 
 
 review_api.register(app, lambda path: send_original(path), lambda: _proof_cache.update(rows=None))
@@ -507,21 +526,18 @@ review_api.register(app, lambda path: send_original(path), lambda: _proof_cache.
 
 @app.get("/api/proof/source/<path:rid>")
 def api_proof_source(rid):
-    import proofdata
     _, record = _row_of(rid)
     if not record:
         return "not found", 404
-    return send_original(proofdata.resolve_src(record.get("源文件", ""), record.get("源文件路径")))
+    return send_original(originals.available(record))
 
 
 @app.get("/api/proof/capture/<capture_id>")
 def api_proof_capture(capture_id):
     import dataset
     import proofdata
-    capture = next((cap for cap in dataset.load()["captures"] if proofdata.capture_source_id(cap) == capture_id), None)
-    if not capture:
-        return "not found", 404
-    return send_original(proofdata.resolve_src(capture.get("_file", ""), capture.get("_path")))
+    matches = [cap for cap in dataset.load()["captures"] if proofdata.capture_source_id(cap) == capture_id]
+    return send_original(originals.available(matches[0]) if len(matches) == 1 else None)
 
 
 def send_original(src):
@@ -530,11 +546,12 @@ def send_original(src):
     buf = io.BytesIO()
     try:
         full = request.args.get("full") == "1"
-        with Image.open(src) as origin:
+        blob = src if isinstance(src, bytes) else Path(src).read_bytes()
+        with Image.open(io.BytesIO(blob)) as origin:
             if full and origin.format in {"JPEG", "PNG", "WEBP"}:
-                return send_file(Path(src).resolve(), mimetype=Image.MIME[origin.format], max_age=0)
+                return send_file(io.BytesIO(blob), mimetype=Image.MIME[origin.format], max_age=0)
             im = origin.convert("RGBA" if full and "A" in origin.getbands() else "RGB")
-    except (OSError, Image.DecompressionBombError):
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return "not found", 404
     if not full:
         im.thumbnail((1400, 1400), Image.LANCZOS)
@@ -887,17 +904,6 @@ REFUSE_CANCEL = threading.Event()
 REFUSE_CHILD = None
 
 
-def _find_src(name: str, hinted: str | None = None):
-    """按文件名找源图：记录里的绝对路径 → wiki截图 → 上次选的文件夹。"""
-    import proofdata
-    p = proofdata.resolve_src(name, hinted)
-    if p:
-        return Path(p)
-    for hit in (ROOT / "wiki截图").rglob(name):
-        return hit
-    return None
-
-
 def _ev(text, kind="info"):
     REFUSE["events"].append({"t": time.strftime("%H:%M:%S"), "text": text, "kind": kind})
     if len(REFUSE["events"]) > 200:
@@ -925,14 +931,17 @@ def _max_results(ids, by_id, mode, size, worker, batch_size):
             if not record:
                 results[i] = {"error": "数据中没有这一项"}
                 continue
-            source = _find_src(record.get("源文件", ""), record.get("源文件路径"))
+            try:
+                source, blob = originals.read(record)
+            except originals.Unavailable as exc:
+                results[i] = {"error": str(exc), "source_unavailable": True}
+                continue
             layout = TPL_KEYS[tpl_key_of(record)]
-            if not source:
-                results[i] = {"error": "找不到源图"}
-            elif layout == "A":
+            if layout == "A":
                 results[i] = {"error": "初见弹窗仅识别文案"}
             else:
-                jobs[i] = {"file": str(source), "layout": layout}
+                jobs[i] = {"file": str(source), "layout": layout,
+                           "digest": record.get("原图摘要") or hashlib.sha256(blob).hexdigest()}
         if jobs:
             REFUSE["cur"] = group[next(iter(jobs))]
             try:
@@ -950,7 +959,7 @@ def _refuse_worker(ids, mode=DEFAULT_FUSION_MODE, size=DEFAULT_OUTPUT_SIZE):
     try:
         raw = dataset.load()
         by_id = {record_id(r): r for r in raw["details"]}
-        backup_name = dataset.backup()
+        backup_name = None
         failures = []
         parallel = bool(load_cfg().get("parallel3", True))
         keys = MODES[mode]
@@ -967,6 +976,13 @@ def _refuse_worker(ids, mode=DEFAULT_FUSION_MODE, size=DEFAULT_OUTPUT_SIZE):
                     break
                 REFUSE["cur"] = entry_id
                 r = by_id.get(entry_id)
+                if result.get("source_unavailable"):
+                    failures.append(result["error"])
+                    _ev(f"{entry_id}：{result['error']}", "warn")
+                    REFUSE["done"] = i
+                    continue
+                if backup_name is None:
+                    backup_name = dataset.backup()
                 try:
                     icon, _, m = decode_cutout(result)
                     file = icon_name(r)
@@ -988,7 +1004,7 @@ def _refuse_worker(ids, mode=DEFAULT_FUSION_MODE, size=DEFAULT_OUTPUT_SIZE):
                         r["处理错误"] = str(exc)
                     _ev(f"{entry_id}：{exc}", "warn")
                 REFUSE["done"] = i
-        if REFUSE["done"] or not REFUSE_CANCEL.is_set():
+        if backup_name is not None and (REFUSE["done"] or not REFUSE_CANCEL.is_set()):
             dataset.save(raw["details"], raw["captures"], import_id=raw.get("meta",{}).get("import_id",""), source=raw["meta"].get("source", ""),
                          backup_first=False, backup_name=backup_name)
         if REFUSE_CANCEL.is_set():
@@ -1068,10 +1084,8 @@ def _row_of(name: str):
 
 
 def _fix_source(record):
-    src = _find_src(record.get("源文件", ""), record.get("源文件路径"))
-    if not src:
-        raise RuntimeError("找不到源图")
-    with Image.open(src) as original:
+    _, blob = originals.read(record)
+    with Image.open(io.BytesIO(blob)) as original:
         image = original.convert("RGB")
     box = record.get("cutout", {}).get("crop_box") or model_box(image, TPL_KEYS[tpl_key_of(record)])
     return image, box
@@ -1211,7 +1225,10 @@ def api_fix_base(name):
     if not r:
         return "not found", 404
     buf = io.BytesIO()
-    image, box = _fix_source(r)
+    try:
+        image, box = _fix_source(r)
+    except (originals.Unavailable, OSError, Image.DecompressionBombError):
+        return "原图不可用，请核对原图或从文件夹找回。", 404
     _edit_canvas(image.crop(box), (128, 128, 128)).save(buf, format="PNG")
     buf.seek(0)
     return send_file(buf, mimetype="image/png")
@@ -1239,6 +1256,8 @@ def api_fix_preview():
         icon.save(buf, format="PNG")
         return jsonify({"img": "data:image/png;base64,"
                                + base64.b64encode(buf.getvalue()).decode()})
+    except originals.Unavailable as exc:
+        return jsonify(error=str(exc)), 404
     except Exception as e:
         return jsonify({"error": f"重算失败：{e}"}), 500
 
@@ -1282,6 +1301,8 @@ def api_fix_apply():
         _proof_cache["rows"] = None
         log(f"人工修 {name} 已保存")
         return jsonify({"ok": True})
+    except originals.Unavailable as exc:
+        return jsonify(error=str(exc)), 404
     except Exception as e:
         return jsonify({"error": f"保存失败：{e}"}), 500
 
@@ -1380,9 +1401,7 @@ def api_bundle_export():
                     r["名称来源"] = "人工修订"
                 if any(k in edits.get(rid, {}) for k in ("类别","学名","尺寸","编号","名称")):
                     r["身份字段已修订"] = True
-        for row in raw["details"]:
-            for source in row.get("证据页",[]):
-                source.pop("源文件路径",None)
+        dataset.strip_source_paths(raw)
         used = {r["图标"] for r in raw["details"] if r.get("图标")}
         used.update(p["图标"] for row in raw["details"] for p in row.get("证据页",[])
                     if isinstance(p,dict) and dataset.is_icon_name(p.get("图标")) and (DATA/p["图标"]).is_file())

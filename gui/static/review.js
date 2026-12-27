@@ -270,6 +270,33 @@
     fields.scrollTop=preserve?top:0;
     updateDraft();
   }
+  async function locateOriginals(){
+    const status=(text,problem=false)=>{
+      if(!advanced)return message(text,problem);
+      $('status').textContent=text;
+      $('status').className='status '+(problem?'bad':'ok');
+    };
+    try{
+      if(advanced){
+        await Promise.all(window.saveQueue);
+        if([...window.unsavedReview].some(e=>e.isConnected))throw Error('请先保存逐行校对的修改，再找回原图。');
+      }
+      const {path}=await call('/api/pickfolder',{});
+      if(!path)return;
+      status('正在核对文件内容…');
+      const {matched}=await call('/api/proof/locate',{folder:path});
+      if(!matched)return status('没有找到内容一致的原图。请选择原始截图所在的文件夹。',true);
+      if(advanced){
+        const previous=OFF;
+        OFF=0;await load(false);
+        while(OFF<previous&&OFF<TOTAL){
+          const n=OFF;await load(true);if(OFF===n)break;
+        }
+      }else switchImage();
+      status('已匹配 '+matched+' 张原图，仅本次运行有效。');
+    }catch(e){status(e.message||'查找原图失败，请重试。',true)}
+  }
+  $('locateOriginals').onclick=()=>perform(locateOriginals);
   function switchImage(){
     const r=current, host=$('canvasArea');
     host.replaceChildren();$('imageMeta').textContent='';
@@ -297,8 +324,12 @@
       };
       im.onerror=()=>{
         if(!host.contains(holder))return;
-        const msg=node('div',mode==='raw'?'原图不可用，请检查源文件路径。':'图片无法读取，请重跑此图。','emptyList');
-        if(mode!=='raw')button(msg,'重新抠图',()=>afterSave(()=>openPick(r.id)));
+        const msg=node('div',mode==='raw'?'原图已移动、内容有变或无法读取。':'图片无法读取，请重跑此图。','emptyList');
+        if(mode==='raw'){
+          msg.classList.add('missingOriginal');
+          msg.append(node('small','只匹配内容相同的截图。没有摘要的旧记录请恢复原路径。'));
+          button(msg,'从文件夹找回原图',locateOriginals,'primary');
+        }else button(msg,'重新抠图',()=>afterSave(()=>openPick(r.id)));
         holder.replaceWith(msg);$('enlarge').disabled=true;
       };
       im.src=mode==='raw'?rawURL(r,page)+'?full=1':iconURL(r)+(mode==='mask'?'&alpha=1':'');
