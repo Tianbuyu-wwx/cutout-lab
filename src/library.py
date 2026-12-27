@@ -305,11 +305,11 @@ class Library:
                 records.append(dict(json.loads(data), sample_id=sid, item_id=iid, feature=feature))
         return records
 
-    def apply(self, op, data, revision):
-        result = self.apply_many([(op, data)], revision)
+    def apply(self, op, data, revision, *, impact=""):
+        result = self.apply_many([(op, data)], revision, impact=impact)
         return dict(result["results"][0], revision=result["revision"])
 
-    def apply_many(self, changes, revision):
+    def apply_many(self, changes, revision, *, impact=""):
         if not isinstance(revision, str) or not isinstance(changes, (tuple, list)) or not 1 <= len(changes) <= MAX_IMAGES:
             raise ValueError("请先选择要核准的操作并检查版本")
         with self._connect(write=True, revision=revision) as db:
@@ -326,6 +326,8 @@ class Library:
                 if len(changes) > 1:
                     action = f"批量核准 {len(changes)} 项"
                     detail = "、".join(names[:3]) + ("…" if len(names) > 3 else "")
+            if impact:
+                detail += " · " + impact
             return {"revision": _event(db, action, detail, inverse), "results": results}
 
     def _seal(self, raw, seal=None):
@@ -376,9 +378,7 @@ class Library:
         with self._connect() as db:
             return self._backup(db, Path(path))
 
-    def restore(self, path, revision):
-        if not isinstance(revision, str):
-            raise ValueError("请先检查素材库版本")
+    def _read_restore(self, path):
         try:
             with zipfile.ZipFile(path) as z:
                 saved, images = read_backup(z)
@@ -387,6 +387,18 @@ class Library:
                 self._seal(z.read("library.json"), z.read("local.seal"))
         except (zipfile.BadZipFile, KeyError) as exc:
             raise ValueError("不是本机素材库备份。如来自其他设备，请用导入预审") from exc
+        return saved, images, hashlib.sha256(_json(saved).encode()).hexdigest()
+
+    def preview_restore(self, path):
+        saved, _, signature = self._read_restore(path)
+        return saved, signature
+
+    def restore(self, path, revision, *, expected=None, impact=""):
+        if not isinstance(revision, str):
+            raise ValueError("请先检查素材库版本")
+        saved, images, signature = self._read_restore(path)
+        if expected is not None and expected != signature:
+            raise StaleRevision("备份内容已变化，请重新选择并核对")
         with self._connect(write=True, revision=revision) as db:
             old = self.path.parent / "backups" / f"恢复前_{time.strftime('%Y%m%d_%H%M%S')}_{uuid4().hex[:8]}.zip"
             self._backup(db, old)
@@ -402,5 +414,5 @@ class Library:
             for event in reversed(saved["history"]):
                 db.execute("INSERT INTO history(id,action,detail,at,undone) VALUES(?,?,?,?,?)",
                            (event["id"], event["action"], event["detail"], event["at"], event["undone"]))
-            revision = _event(db, "恢复备份", Path(path).name)
+            revision = _event(db, "恢复备份", Path(path).name + (" · "+impact if impact else ""))
             return {"revision": revision, "backup": str(old), "items": len(saved["items"])}

@@ -16,7 +16,7 @@ CutoutLab.exe docs/先看我.txt docs/使用手册.md docs/更新说明.md LICEN
 docs/licenses/SOURCES.md docs/licenses/BEN2.txt docs/licenses/BiRefNet.txt docs/licenses/U2Net.txt docs/licenses/rembg.txt
 gui/app.py gui/desktop.py gui/one.py gui/processes.py gui/review_api.py
 gui/index.html gui/proof.html gui/static/gpu-budget.css gui/static/gpu-budget.js
-gui/library_api.py gui/static/library.css gui/static/library.js
+gui/library_api.py gui/library_impact.py gui/static/library.css gui/static/library.js
 gui/field_api.py src/field_evidence.py gui/static/field.js gui/static/field.css gui/static/review-timing.js
 gui/mask_api.py src/mask_edit.py gui/static/mask.js gui/static/mask.css
 gui/project_api.py src/project_store.py gui/static/projects.js gui/static/projects.css

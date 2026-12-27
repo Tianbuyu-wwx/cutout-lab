@@ -51,6 +51,11 @@ def capture():
             item=next((i for i in snap["items"] if i["id"]==link["item_id"]),None)
             binding=dict(id=link["item_id"],name=link["name"],revision=snap["revision"],
                          stale=library_api._stale(link,rev,item))
+            # Keep all originally bound samples. The selected reference PNG alone
+            # cannot tell whether another bound sample would keep the link usable.
+            binding["samples"]=link.get("samples",[])
+            binding["identity"]=link.get("identity")
+            binding["source_changed"]=link["rev"]!=rev
             if not binding["stale"]:
                 sid=next(s["id"] for s in item["samples"] if s["active"] and s["id"] in link["samples"])
                 reference=add(refs.png(sid))[0]

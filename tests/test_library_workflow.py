@@ -291,6 +291,174 @@ class LibraryFlow(unittest.TestCase):
         self.assertEqual(self.cards()["a"]["status"],"需重核")
         self.decide("sample","a",409,item_id=added["item_id"])
 
+    def archive_binding(self, name, legacy=False):
+        from gui import project_api
+        import project_store
+        store=project_api.store()
+        pid=store.create(name)
+        rows,blobs=project_api.capture()
+        if legacy:
+            for row in rows:
+                for key in ("samples","identity","source_changed"):
+                    row["binding"].pop(key,None)
+        store.archive(pid,store.view(pid)["rev"],"同名批次","春",rows,blobs,project_store.digest(rows))
+        return store.path(pid)
+
+    def test_impact_checks_current_retained_and_archived_without_writes(self):
+        item=self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        self.confirm("a")
+        current=proofdata.correction_path()
+        previous=self.data/("corrections-"+uuid4().hex+".json")
+        previous.write_bytes(current.read_bytes())
+        new=self.archive_binding("新项目")
+        old=self.archive_binding("旧项目",legacy=True)
+        locked=(new,old,previous,current,self.data/"a.png",self.data/"_raw.json")
+        before=[p.read_bytes() for p in locked]
+        op=dict(op="toggle",active=False,**item,revision=self.snapshot()["revision"])
+        preview=self.post("library/impact",**op)
+        self.assertNotIn("source.png",json.dumps(preview))
+        self.assertEqual(len(preview["affected"]),1)
+        info=preview["history"]
+        self.assertEqual((info["projects"],info["retained"],info["skipped"]),(2,1,[]))
+        self.assertEqual(len(info["rows"]),3)
+        rows={r["project"]:r for r in info["rows"]}
+        for name in ("新项目",""):
+            self.assertEqual((rows[name]["before"],rows[name]["after"]),("匹配","无有效绑定图"))
+        self.assertEqual(rows["旧项目"]["after"],"旧关联待核")
+        self.assertTrue(rows["旧项目"]["limited"])
+        self.assertEqual(rows["旧项目"]["image_after"],"不可用")
+        self.assertEqual([p.read_bytes() for p in locked],before)
+        applied=self.post("library/action",impact=preview["impact"],**op)
+        self.assertIn("项目 2 条",self.snapshot()["history"][0]["detail"])
+        self.assertTrue(self.cards()["a"]["binding"]["stale"])
+        self.assertEqual(self.cards()["a"]["status"],"已确认")
+        self.post("library/action",409,impact=preview["impact"],**op)
+        undo=dict(op="undo",revision=applied["revision"])
+        back=self.post("library/impact",**undo)
+        self.assertEqual(sum(r["after"]=="匹配" for r in back["history"]["rows"]),2)
+        self.post("library/action",impact=back["impact"],**undo)
+        self.assertFalse(self.cards()["a"]["binding"]["stale"])
+        self.assertEqual([p.read_bytes() for p in locked],before)
+
+    def test_impact_rejects_changed_review_or_different_action_on_same_revision(self):
+        item=self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        snap=self.snapshot()
+        op=dict(op="edit",item_id=item["item_id"],version="下一版",revision=snap["revision"])
+        preview=self.post("library/impact",**op)
+        self.post("library/action",409,impact=preview["impact"],**dict(op,version="另一版"))
+        self.archive_binding("另一个窗口新增归档")
+        self.post("library/action",409,impact=preview["impact"],**op)
+        preview=self.post("library/impact",**op)
+        self.assertEqual(preview["history"]["rows"][0]["after"],"资料不符")
+        self.decide("unbind","a")
+        self.post("library/action",409,impact=preview["impact"],**op)
+        self.assertEqual(self.snapshot(),snap)
+
+    def test_reference_and_current_identity_are_checked_separately(self):
+        item=self.setup_gallery()
+        store=api.db()
+        pic=Image.open(self.data/"a.png").convert("RGBA")
+        pic.putpixel((30,30),(1,2,3,255))
+        buf=io.BytesIO()
+        pic.save(buf,"PNG")
+        store.apply("sample",dict(item_id=item["item_id"],png=buf.getvalue()),store.snapshot()["revision"])
+        self.decide("bind","a",item_id=item["item_id"])
+        self.archive_binding("两张样图")
+        info=self.post("library/impact",op="toggle",active=False,**item,revision=self.snapshot()["revision"])
+        row=info["history"]["rows"][0]
+        self.assertEqual((row["before"],row["after"]),("匹配","匹配"))
+        self.assertEqual((row["image_before"],row["image_after"]),("可用","不可用"))
+        self.assertFalse(info["affected"][0]["stale"])
+
+    def test_partial_history_reports_unreadable_files_without_reading_exports(self):
+        item=self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        good=self.archive_binding("完整项目")
+        invalid=good.parent/(uuid4().hex+".sqlite3")
+        invalid.write_bytes(b"truncated")
+        old=self.data/("corrections-"+uuid4().hex+".json")
+        old.write_bytes(b"{")
+        (self.data/"corrections-temp.json").write_bytes(b"{")
+        info=self.post("library/impact",op="toggle",active=False,**item,revision=self.snapshot()["revision"])
+        self.assertEqual(len(info["history"]["skipped"]),2)
+        self.assertEqual(len(info["history"]["rows"]),1)
+        self.assertEqual(invalid.read_bytes(),b"truncated")
+        self.assertEqual(old.read_bytes(),b"{")
+        self.assertNotIn(str(self.base),json.dumps(info))
+
+    def test_backup_history_is_separate_from_the_live_binding_and_bad_archives(self):
+        item=self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        dataset.backup()
+        backup=next(dataset.HIST.glob("_raw_*.zip"))
+        contents=backup.read_bytes()
+        self.decide("unbind","a")
+        (dataset.HIST/"_raw_truncated.zip").write_bytes(b"bad zip")
+        with zipfile.ZipFile(dataset.HIST/"_raw_empty.zip","w") as z:
+            z.writestr("_raw.json",b"{}")
+        op=dict(op="toggle",active=False,**item,revision=self.snapshot()["revision"])
+        info=self.post("library/impact",**op)
+        self.assertEqual(info["affected"],[])
+        history=info["history"]
+        self.assertEqual((history["backups"],len(history["skipped"])),(2,1))
+        self.assertEqual(len(history["rows"]),1)
+        row=history["rows"][0]
+        self.assertEqual((row["kind"],row["after"]),("备份","无有效绑定图"))
+        self.assertEqual(backup.read_bytes(),contents)
+
+    def test_failed_impact_commit_rolls_back_and_other_same_name_is_independent(self):
+        import library
+        item=self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        self.archive_binding("归档")
+        store=api.db()
+        another=store.apply("new",dict(name="草鱼",png=(self.data/"c.png").read_bytes()),
+                            self.snapshot()["revision"])
+        before=self.snapshot()
+        unrelated=self.post("library/impact",op="edit",name="新草鱼",item_id=another["item_id"],
+                            revision=before["revision"])
+        self.assertFalse(unrelated["affected"] or unrelated["history"]["rows"])
+        op=dict(op="toggle",active=False,**item,revision=before["revision"])
+        info=self.post("library/impact",**op)
+        original=proofdata.correction_path().read_bytes()
+        with patch.object(library,"_event",side_effect=OSError("中断")):
+            self.post("library/action",400,impact=info["impact"],**op)
+        self.assertEqual(self.snapshot(),before)
+        self.assertEqual(proofdata.correction_path().read_bytes(),original)
+        self.assertFalse(self.cards()["a"]["binding"]["stale"])
+        self.assertEqual(len(store.references()),3)
+
+    def test_restore_rechecks_backup_and_never_guesses_by_same_name(self):
+        item=self.setup_gallery()
+        self.decide("bind","a",item_id=item["item_id"])
+        self.archive_binding("恢复对照")
+        store=api.db()
+        selected=self.base/"old.zip"
+        store.backup(selected)
+        backup=selected.read_bytes()
+        self.post("library/action",op="edit",item_id=item["item_id"],name="新名字",
+                  revision=self.snapshot()["revision"])
+        before=self.snapshot()
+        rev=before["revision"]
+        with patch.object(api,"picker",return_value=selected):
+            info=self.post("library/restore",revision=rev,preview=True)
+        row=info["history"]["rows"][0]
+        self.assertEqual((row["before"],row["after"]),("名称不符","匹配"))
+        self.assertNotIn(str(self.base),json.dumps(info))
+        self.assertEqual(self.snapshot(),before)
+        store.backup(selected)
+        self.post("library/restore",409,revision=rev,token=info["token"],impact=info["impact"])
+        self.assertEqual(self.snapshot(),before)
+        selected.write_bytes(backup)
+        with patch.object(api,"picker",return_value=selected):
+            info=self.post("library/restore",revision=rev,preview=True)
+        self.post("library/restore",revision=rev,token=info["token"],impact=info["impact"])
+        self.post("library/restore",409,revision=rev,token=info["token"],impact=info["impact"])
+        self.assertFalse(self.cards()["a"]["binding"]["stale"])
+        self.assertNotEqual(self.snapshot()["revision"],rev)
+
     def test_preview_duplicate_approval_and_restore(self):
         with patch.object(api,"picker",return_value=self.data):
             preview = self.post("library/preview",picker="folder")

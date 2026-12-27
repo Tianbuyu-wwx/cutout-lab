@@ -78,3 +78,38 @@
 @media(max-width:1130px){.proof .appbar,.home .appbar{gap:10px;padding-inline:14px}.proof .appbar h1{display:none}.appbar .tools{gap:3px}.proof #reviewMeter{display:none}}
 @media(max-width:960px){.proof .appbar .tools button:not(#theme) svg{display:none}.libSplit{grid-template-columns:minmax(0,1fr) 285px}.libMain,.libAside{padding:14px}.libTiles{grid-template-columns:repeat(auto-fill,minmax(122px,1fr))}.libCompare{grid-template-columns:92px minmax(0,1fr)}}
 @media(max-width:760px){.libSplit{display:block;height:auto}.libAside{border-top:1px solid var(--bd);border-left:0}.libTiles{max-height:40vh;overflow:auto}.libTabs{font-size:12px}.libraryDialog .libTabs{gap:11px}.libDeliveryRow{grid-template-columns:20px 50px minmax(0,1fr)}.libDeliveryRow .libNote{grid-column:3}}
+
+.libraryDialog.libImpact{width:min(660px,94vw);height:fit-content;max-height:90vh;border-radius:15px}
+.libImpact .libHead{border-bottom:1px solid var(--bd);justify-content:space-between}
+.libImpact .impactContent{padding:14px 22px;overflow:auto;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:10px;min-height:0}
+.impactContent>*{flex:none;min-width:0}
+.impactSummary .libImage{width:48px;height:48px;object-fit:contain}
+.impactSummary .libRow>div{flex:1;min-width:0}
+.libImpact .impactTools{position:sticky;top:-14px;padding:6px 0;background:var(--panel)}
+.impactSummary{display:grid;gap:5px}
+.libImpact summary{cursor:pointer;font-size:13px;font-weight:600}
+.impactCounts{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:var(--tint);border-radius:10px;padding:12px 0}
+.impactCounts>div{display:grid;gap:3px;text-align:center;font-size:13px}
+.impactCounts b{font-size:21px;color:var(--ac);font-variant-numeric:tabular-nums}
+.impactCounts>div+div{border-left:1px solid var(--bd)}
+.impactList{display:grid}
+.impactLine{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;padding:9px 2px;border-top:1px solid var(--bd);font-size:14px}
+.impactLine strong{font-weight:500;color:var(--mut)}
+.impactLine.isChanged strong{color:var(--warn);font-weight:600}
+.impactLine p{grid-column:1/-1}
+.libImpact .libRow input{flex:1 1 150px}
+.libImpact .libFoot{justify-content:flex-end}
+.libImpact .libFoot .libNote{flex:1 1 240px}
+.libImpact .libFoot>.primary{margin-left:0}
+@media(max-height:680px){
+  .libImpact .libHead,.libImpact .libFoot{padding:8px 18px}
+  .libImpact .impactContent{gap:6px}
+  .impactCounts{padding:8px 0}
+  .impactCounts>div{display:flex;align-items:center;justify-content:center;gap:8px}
+  .impactCounts b{font-size:17px}
+}
+@media(max-width:560px){
+  .libImpact .impactContent{padding:12px}
+  .impactLine{grid-template-columns:minmax(0,1fr)}
+  .libImpact .libFoot .libNote{flex-basis:100%}
+}

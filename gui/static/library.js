@@ -149,25 +149,125 @@
   function itemPicker(){
     return select([['','请选择已有物品'],...snapshot.items.map(x=>[x.id,[x.name,detail(x)].filter(Boolean).join(' · ')])],'选择已有物品');
   }
+  function confirmImpact(info){
+    const {history,affected}=info;
+    const live=affected.map(x=>({
+      kind:'本批',name:x.name,record:x.id.slice(0,8),
+      before:x.was_stale?'失效':'匹配',after:x.stale?'失效':'匹配'
+    }));
+    const rows=[...live,...history.rows];
+    const changed=x=>x.before!==x.after||x.image_before!==x.image_after;
+    const changes=rows.filter(changed);
+    const invalid=live.filter(x=>changed(x)&&x.after==='失效').length;
+    const restored=live.filter(x=>changed(x)&&x.after==='匹配').length;
+    const affectedHistory=history.rows.filter(changed).length;
+    const dlg=make('dialog','','libraryDialog libImpact','libImpact');
+    dlg.setAttribute('aria-labelledby','libImpactHeading');
+    const head=div('libHead'),content=div('impactContent'),actions=div('libFoot');
+    head.append(make('strong','确认'+info.action,'','libImpactHeading'),note('有效样图 '+info.active_before+' → '+info.active_after+' 张'));
+    const summary=div('impactSummary');
+    const change=div('libRow');
+    if(info.sample)change.append(image(sampleURL(info.sample),'本次操作的样图'));
+    const subject=div('');
+    const effect=[];
+    if(invalid)effect.push('本批将失效 '+invalid+' 条');
+    if(restored)effect.push('本批将恢复 '+restored+' 条');
+    if(affectedHistory)effect.push('历史状态变化 '+affectedHistory+' 处');
+    if(info.titles_removed)effect.push('移除标题样本 '+info.titles_removed+' 份');
+    subject.append(make('b',info.detail),make('p',effect.join(' · ')||'未发现关联状态变化',invalid?'libWarn':'libNote'));
+    change.append(subject);
+    summary.append(change);
+    if(info.changes.length){
+      const items=make('details');
+      items.append(make('summary','涉及 '+info.items+' 个物品，查看样图和标题变化'));
+      for(const x of info.changes){
+        const name=x.name&&x.next_name&&x.name!==x.next_name?x.name+' → '+x.next_name:x.next_name||x.name;
+        const label=x.title_before===x.title_after?'':x.title_after?' · 恢复标题':' · 移除标题';
+        items.append(note(name+'  #'+x.id+'　有效样图 '+x.before+' → '+x.after+label));
+      }
+      summary.append(items);
+    }
+    content.append(summary);
+    if(info.action==='恢复备份'){
+      content.append(make('p','将替换整个图库，并先在本机备份当前图库。','libWarn'));
+    }
+    const count=kind=>rows.filter(x=>x.kind===kind).length;
+    const scope=div('impactCounts');
+    const totals=[['本批关联',live.length],['项目归档',count('项目')],['留存校对',count('校对')]];
+    if(history.backups)totals.push(['自动备份',count('备份')]);
+    for(const [name,n] of totals){
+      const box=div('');box.append(make('b',String(n)),make('span',name));scope.append(box);
+    }
+    content.append(scope,note('已检查 '+history.projects+' 个项目、'+history.retained+' 份留存校对、'+history.backups+' 份自动备份。同一条目可能同时出现在多处。'));
+    if(history.skipped.length){
+      const warning=make('details','','libWarn');
+      warning.append(make('summary',history.skipped.length+' 处无法核对，影响范围可能不完整'),note(history.skipped.join('、')));
+      content.append(warning);
+    }
+    if(rows.length){
+      const tools=row(),list=div('impactList');
+      const filter=select([['all','全部关联'],['changed','状态变化'],['本批','仅本批'],['项目','仅项目'],['校对','仅留存校对'],['备份','仅自动备份']],'影响范围','libImpactFilter');
+      const search=input('查项目、批次或物品','','libImpactSearch');
+      const result=make('small');result.setAttribute('role','status');
+      tools.append(filter,search,result);
+      const sorted=[...changes,...rows.filter(x=>!changed(x))];
+      function draw(){
+        const term=search.value.trim().toLowerCase();
+        const view=sorted.filter(x=>(filter.value==='all'||filter.value===x.kind||filter.value==='changed'&&changed(x))&&
+          [x.name,x.item,x.project,x.project_id,x.batch,x.batch_id,x.version,x.record].some(s=>s&&s.toLowerCase().includes(term)));
+        result.textContent=view.length+' 条';
+        list.replaceChildren();
+        let pos=0;
+        function more(){
+          for(const x of view.slice(pos,pos+40)){
+            const line=div('impactLine'),from=[x.project,x.project_id,x.batch,x.batch_id,x.version].filter(Boolean).join(' · ');
+            const label=x.name+(x.item&&x.name!==x.item?' / '+x.item:'');
+            const state=make('strong',x.before===x.after?x.after:x.before+' → '+x.after);
+            line.classList.toggle('isChanged',changed(x));
+            line.append(make('b',label),state,note((from||'当前批次')+'　#'+x.record));
+            if(x.image_before){
+              const text=x.image_before===x.image_after?x.image_after:x.image_before+' → '+x.image_after;
+              line.append(note('归档参考图在图库中　'+text));
+            }
+            if(x.limited||x.archived_stale){
+              line.append(note([x.limited?'旧记录缺少完整绑定证据，请核对原图':'',x.archived_stale?'归档时已失效':''].filter(Boolean).join(' · ')));
+            }
+            list.append(line);
+          }
+          pos+=40;
+          if(view.length>pos){
+            const next=make('button','再看 '+Math.min(40,view.length-pos)+' 条');
+            next.onclick=()=>{next.remove();more()};list.append(next);
+          }
+        }
+        more();
+      }
+      filter.onchange=search.oninput=draw;
+      tools.classList.add('impactTools');
+      content.append(tools,list);
+      draw();
+    }
+    actions.append(note('历史记录只核对图库一侧。不会更改成品、归档或自动换绑。'));
+    const cancel=make('button','取消','','libImpactCancel');
+    const yes=make('button','确认'+info.action,'primary','libImpactApply');
+    actions.append(cancel,yes);
+    dlg.append(head,content,actions);
+    document.body.append(dlg);
+    return new Promise(resolve=>{
+      cancel.onclick=()=>dlg.close('cancel');
+      yes.onclick=()=>dlg.close('apply');
+      dlg.onclose=()=>{dlg.remove();resolve(dlg.returnValue==='apply')};
+      cancel.autofocus=true;
+      dlg.showModal();
+    });
+  }
   async function change(op,params,after,message){
     const request={op,revision:snapshot.revision,...params};
     const info=await api('/impact',request);
-    const affected=info.affected;
-    const warnings=affected.filter(r=>r.stale&&!r.was_stale);
-    const restored=affected.filter(r=>!r.stale&&r.was_stale);
-    if(op!=='alias'||affected.length){
-      const lines=[info.action+' · '+info.detail,
-        '涉及 '+info.items+' 个物品，有效样图 '+info.active_before+' → '+info.active_after+' 张。'];
-      if(info.titles_removed)lines.push('将移除 '+info.titles_removed+' 份标题样本。');
-      for(const [records,label] of [[warnings,'将失效'],[restored,'将恢复']]){
-        if(records.length)lines.push('本批 '+records.length+' 条关联'+label+'　'+
-          records.slice(0,5).map(x=>x.name).join('、')+(records.length>5?' 等':''));
-      }
-      if(!warnings.length&&!restored.length)lines.push('本批没有关联状态变化。');
-      lines.push('仅检查当前批次。不会更改成品或自动换绑。继续吗？');
-      if(!confirm(lines.join('\n')))return;
+    if(op!=='alias'||info.affected.length||info.history.rows.length||info.history.skipped.length){
+      if(!await confirmImpact(info))return;
     }
-    await api('/action',request);
+    await api('/action',{...request,impact:info.impact});
     dirty=false;work=null;
     await load();
     if(ctx)await ctx.refresh();
@@ -477,9 +577,9 @@
     },'primary','libBackup');
     aside.append(title('恢复本机图库'),note('恢复会替换整个图库。若只需要部分样图或别名，请在“导入建库”中选择 ZIP 并逐项核准。'));
     button(aside,'选择备份并恢复',async()=>{
-      if(!confirm('将用你选择的备份替换整个图库。请确认已保留当前图库备份，恢复后需核对旧关联。继续选择文件？'))return;
-      const res=await api('/restore',{revision:snapshot.revision});
-      if(res.cancelled)return;
+      const info=await api('/restore',{revision:snapshot.revision,preview:true});
+      if(info.cancelled||!await confirmImpact(info))return;
+      await api('/restore',{revision:snapshot.revision,token:info.token,impact:info.impact});
       work=null;await load();if(ctx)await ctx.refresh();manage();alertMessage('图库已恢复，请核对有效样图与旧关联。');
     },'danger','libRestore');
     aside.append(title('本次检索缓存'),note('仅清除内存中的图标特征和原图复读结果。保留图库、关联与校对内容。'));

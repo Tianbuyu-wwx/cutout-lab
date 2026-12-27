@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**[v1.8.7](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.7)** 同一条目的科普截图有大段重复时，程序会对照原图逐行复读。点「核对拼接」可比较复核正文与初次拼接，切回原文或自行修改。出现缺页或内容差异时请逐页核对。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
+**[v1.8.8](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.8)** 停用样图、改名、撤销或恢复图库之前，可在同一窗口查看本批、项目归档、留存校对和自动备份中涉及的关联。支持按项目、批次和名称筛选，历史成果保持原样。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

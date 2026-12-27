@@ -190,12 +190,12 @@ class Store:
         return path
 
     @contextmanager
-    def connect(self,pid,write=False):
+    def connect(self,pid,write=False,*,timeout=4):
         path=self.path(pid)
         if not path.is_file():
             raise ValueError("项目不存在")
         with closing(sqlite3.connect(path.resolve().as_uri()+("?mode=rw" if write else "?mode=ro"),
-                                     timeout=4,uri=True)) as db:
+                                     timeout=timeout,uri=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA trusted_schema=OFF")
             if db.execute("PRAGMA user_version").fetchone()[0]!=SCHEMA:
@@ -214,20 +214,25 @@ class Store:
             validate(db)
         return pid
 
-    def list(self):
-        projects=[]
+    def heads(self,*,timeout=4):
+        """Read one current revision per published project, without loading asset blobs."""
         for p in sorted(self.root.glob("*.sqlite3")):
             # After a crash atomic_path can leave an unpublished temporary file.
             # Keep it on disk. Only committed IDs can be opened as projects.
             if not STORE_ID.fullmatch(p.stem):
                 continue
             try:
-                with self.connect(p.stem) as db:
+                with self.connect(p.stem,timeout=timeout) as db:
                     event=_read(db)
-                projects.append(dict(id=p.stem,name=event["body"]["name"],at=event["at"]))
-            except (ValueError,OSError,sqlite3.Error,KeyError):
-                projects.append(dict(id=p.stem,name="不可读取，请检查版本或备份",damaged=True))
-        return projects
+                label(event["body"]["name"])
+            except (ValueError,OSError,sqlite3.Error,KeyError,TypeError,RecursionError):
+                event=None
+            yield p.stem,event
+
+    def list(self):
+        return [dict(id=pid,name=event["body"]["name"],at=event["at"]) if event else
+                dict(id=pid,name="不可读取，请检查版本或备份",damaged=True)
+                for pid,event in self.heads()]
 
     def view(self,pid,rev=None):
         with self.connect(pid) as db:

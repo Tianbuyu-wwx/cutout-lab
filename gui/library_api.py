@@ -26,11 +26,12 @@ import library_verify
 import title_evidence
 import proofdata
 import review
-from gui import review_api
+from gui import library_impact, review_api
 
 LOCK = review_api.LOCK
 # A preview is a snapshot. Don't reread a possibly changed file on approval.
 _PENDING = {}
+_RESTORES = {}
 _FEATURES = image_features.QueryCache()
 _FIELDS = ("name", "category", "number", "size", "latin", "version")
 
@@ -136,7 +137,7 @@ def selected(spec, *, confirmed=False):
 
 
 def _identity(item):
-    return {k: item.get(k, "") for k in (*_FIELDS, "game")}
+    return library_impact.identity(item)
 
 
 def _stale(link, rev, item):
@@ -162,6 +163,10 @@ def add_bindings(cards, edits):
 
 def action_impact(data):
     before, after, action, detail = db().preview_action(data.get("op"), data, data.get("revision"))
+    return compare_impact(before, after, action, detail, data)
+
+
+def compare_impact(before, after, action, detail, data):
     old, new = ({i["id"]:i for i in s["items"]} for s in (before, after))
     changed = {iid for iid in old.keys() | new.keys() if old.get(iid) != new.get(iid)}
     links = proofdata.load_corr().get("__links", {})
@@ -176,12 +181,39 @@ def action_impact(data):
             rev = review.revision(r, dataset.DATA)
             was, will = (_stale(link, rev, items.get(iid)) for items in (old, new))
             affected.append(dict(id=rid, name=r.get("名称") or "未命名", was_stale=was, stale=will))
-    def count(items):
-        return sum(s["active"] for i in items.values() for s in i["samples"])
-    return dict(action=action, detail=detail, revision=before["revision"],
-                affected=affected, items=len(changed), active_before=count(old), active_after=count(new),
+    def active(item):
+        return sum(s["active"] for s in item.get("samples",[]))
+    history = library_impact.history(dataset.DATA, proofdata.correction_path(), old, new, changed)
+    info = dict(action=action, detail=detail, revision=before["revision"],
+                affected=affected, history=history, items=len(changed),
+                active_before=sum(map(active,old.values())), active_after=sum(map(active,new.values())),
                 titles_removed=sum(bool(old[i].get("title_sample") and not new.get(i,{}).get("title_sample"))
                                    for i in old))
+    changes = []
+    for key in sorted(changed):
+        a, b = old.get(key,{}), new.get(key,{})
+        changes.append(dict(id=key[:8], name=a.get("name",""), next_name=b.get("name",""),
+                            before=active(a), after=active(b),
+                            title_before=bool(a.get("title_sample")),title_after=bool(b.get("title_sample"))))
+    info["changes"] = changes
+    if data.get("op")=="toggle":
+        info["sample"] = data["sample_id"]
+    involved = {k:v for k,v in links.items() if v.get("item_id") in changed}
+    info["impact"] = library_impact.stamp(info, data, batch_id(), [sorted(changed),involved])
+    return info
+
+
+def restore_impact(store, path, revision, saved, signature):
+    before = store.snapshot()
+    check_revision(before, {"revision": revision})
+    args = dict(op="restore", revision=revision, signature=signature)
+    return compare_impact(before, saved, "恢复备份", path.name, args)
+
+
+def check_impact(data, info):
+    if data.get("impact") != info["impact"]:
+        raise library.StaleRevision("受影响的关联已变化，请重新预览后再确认")
+    return library_impact.summary(info)
 
 
 def icon(row):
@@ -576,7 +608,8 @@ def register(app, exclusive, invalidate):
         if data.get("op") not in ("alias","edit","toggle","undo","clear_title"):
             raise ValueError("未知操作")
         with LOCK:
-            return jsonify(ok=True, **db().apply(data["op"], data, data.get("revision")))
+            impact = check_impact(data, action_impact(data)) if "impact" in data else ""
+            return jsonify(ok=True, **db().apply(data["op"], data, data.get("revision"), impact=impact))
 
     @app.post("/api/library/preview")
     @exclusive
@@ -640,13 +673,38 @@ def register(app, exclusive, invalidate):
     @app.post("/api/library/restore")
     @guarded
     def library_restore():
-        rev = request_body().get("revision")
+        data = request_body()
+        rev = data.get("revision")
+        # The browser never supplies a path. Keep only a short-lived, local
+        # selection and verify the sealed contents again before replacing data.
+        if "token" in data:
+            with LOCK:
+                pending = _RESTORES.pop(data["token"], None)
+                if not pending or time.monotonic()-pending[0]>900 or pending[2]!=rev:
+                    raise library.StaleRevision("备份预览已过期，请重新选择")
+                _, path, _, saved, signature = pending
+                store = db()
+                info = restore_impact(store, path, rev, saved, signature)
+                impact = check_impact(data, info)
+                result = store.restore(path,rev,expected=signature,impact=impact)
+                _PENDING.clear()
+                _RESTORES.clear()
+                return jsonify(ok=True,**result)
         path = picker("restore")
         if path is None:
             return jsonify(cancelled=True)
         with LOCK:
+            if data.get("preview") is True:
+                store = db()
+                saved, signature = store.preview_restore(path)
+                info = restore_impact(store, path, rev, saved, signature)
+                _RESTORES.clear()
+                token = uuid4().hex
+                _RESTORES[token] = (time.monotonic(),path,rev,saved,signature)
+                return jsonify(token=token,**info)
             result = db().restore(path,rev)
             _PENDING.clear()
+            _RESTORES.clear()
             return jsonify(ok=True,**result)
 
     @app.post("/api/library/search")
