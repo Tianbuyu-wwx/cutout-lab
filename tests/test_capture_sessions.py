@@ -5,7 +5,8 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -17,6 +18,88 @@ import dataset
 import hotkey
 import journal
 import pipeline
+import ocr_desc
+
+
+class OcrSessionTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.multiple(ocr_desc, _ocr=None, _ocr_cpu_threads=None, _arena="off"))
+        self.memory = self.enterContext(patch("hardware.available_ram_mib", return_value=8192))
+        import rapidocr_onnxruntime as rapid
+        self.utils = rapid.utils
+        self.session = self.enterContext(patch.object(self.utils, "InferenceSession"))
+
+        def build():
+            for name in ("det", "cls", "rec"):
+                options = SimpleNamespace(add_session_config_entry=Mock())
+                self.utils.InferenceSession(name, options, None)
+            return object()
+
+        self.build = build
+        self.factory = self.enterContext(patch.object(rapid, "RapidOCR", side_effect=build))
+
+    def test_actual_cpu_options_and_session_lifetime(self):
+        for threads, requested, active in [(2,True,False), (8,True,True), (8,False,False)]:
+            self.session.reset_mock()
+            ocr_desc.limit_ocr_cpu(threads, reuse_memory=requested)
+            self.assertEqual(ocr_desc.ocr_memory_mode(), "off")
+            engine = ocr_desc.get_ocr()
+            ocr_desc.limit_ocr_cpu(threads, reuse_memory=requested)
+            self.assertIs(ocr_desc.get_ocr(), engine)
+            self.assertEqual(ocr_desc.ocr_memory_mode(), "active" if active else "off")
+            self.assertEqual(self.session.call_count, 3)
+            for call in self.session.call_args_list:
+                opts = call.kwargs["sess_options"]
+                self.assertIs(opts.enable_cpu_mem_arena, active)
+                self.assertEqual(opts.intra_op_num_threads, threads)
+                self.assertEqual(call.kwargs["providers"], ["CPUExecutionProvider"])
+                opts.add_session_config_entry.assert_called_once_with("session.intra_op.allow_spinning","0")
+            self.assertIs(self.utils.InferenceSession, self.session)
+
+    def test_starting_memory_limit_preserves_low_load_modes(self):
+        for ram in [None,4095,4096,6143,6144,16384]:
+            for requested,mode,model,cores,eligible in [
+                    (True,"auto","single_ben2",6,True), (True,"auto","single_ben2",4,False),
+                    (False,"auto","single_ben2",16,False), (True,"manual","single_ben2",16,False),
+                    (True,"auto",pipeline.ASSISTED_MODE,16,False)]:
+                threads = pipeline.ocr_thread_budget(requested,mode,model,cores,ram)
+                self.assertEqual(pipeline.allow_ocr_buffers(threads,ram),eligible and (ram or 0)>=6144)
+
+    def test_low_or_unknown_memory_releases_sessions_once(self):
+        for remaining in (4095, None):
+            ocr_desc.limit_ocr_cpu(8, reuse_memory=True)
+            self.memory.return_value = 4096
+            first = ocr_desc.get_ocr()
+            self.memory.return_value = remaining
+            second = ocr_desc.get_ocr()
+            self.assertIsNot(first, second)
+            self.assertFalse(self.session.call_args.kwargs["sess_options"].enable_cpu_mem_arena)
+            self.memory.return_value = 8192
+            self.assertIs(ocr_desc.get_ocr(), second)
+            self.assertEqual(ocr_desc.ocr_memory_mode(), "fallback")
+
+    def test_init_retries_without_reuse_then_propagates_real_errors(self):
+        def attempt():
+            if self.factory.call_count == 1:
+                raise MemoryError()
+            return self.build()
+        self.factory.side_effect = attempt
+        ocr_desc.limit_ocr_cpu(8, reuse_memory=True)
+        self.assertIsNotNone(ocr_desc.get_ocr())
+        self.assertEqual(ocr_desc.ocr_memory_mode(), "fallback")
+        self.assertFalse(self.session.call_args.kwargs["sess_options"].enable_cpu_mem_arena)
+        ocr_desc.limit_ocr_cpu(8, reuse_memory=True)
+        self.factory.side_effect = [MemoryError(), RuntimeError("model missing")]
+        with self.assertRaisesRegex(RuntimeError, "model missing"):
+            ocr_desc.get_ocr()
+        self.assertIs(self.utils.InferenceSession, self.session)
+        self.assertIsNone(ocr_desc._ocr)
+
+    def test_p95_uses_observed_duration(self):
+        for n, expected in [(1,1), (6,6), (19,19), (20,19), (21,20), (100,95)]:
+            profile = pipeline.BatchTimes()
+            profile.spans["ocr"] = [(0,i/1000) for i in range(n,0,-1)]
+            self.assertEqual(profile.summary()["ocr"]["p95_ms"],expected)
 
 
 class SessionTests(unittest.TestCase):
@@ -262,7 +345,7 @@ class SessionTests(unittest.TestCase):
                     Image.new("RGBA",(512,512),"blue"),None,dict(crop_box=[0,0,80,80]))) as infer:
             with patch("os.cpu_count",return_value=16),patch.object(pipeline,"limit_ocr_cpu") as set_limit:
                 pipeline.main()
-                set_limit.assert_called_once_with(8)
+                set_limit.assert_called_once_with(8,reuse_memory=True)
             self.assertEqual(read.call_count,2)
             self.assertEqual(infer.call_count,1)
             row=dataset.load()["details"][0]

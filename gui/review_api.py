@@ -65,6 +65,10 @@ def current_timing():
             if type(limit) is not int or not 1<=limit<=8:
                 return None
             result["ocr_threads"]=limit
+        if "ocr_memory" in data:
+            if data["ocr_memory"] not in ("active","off","fallback"):
+                return None
+            result["ocr_memory"]=data["ocr_memory"]
         return dict(available=True,phases=phases,model=data["model"],fallback=data["fallback"],
                     first_ms=number(data.get("first_ms"),True),peak_mib=number(data.get("peak_mib"),True),**result)
     except (KeyError,ValueError,AttributeError,TypeError,OSError,OverflowError,RecursionError):

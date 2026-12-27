@@ -69,6 +69,13 @@ class ReviewTiming(unittest.TestCase):
         for limit in (None,-1,0,True,1.3,9,"private"):
             self.assertEqual(self.save(ocr_threads=limit),{"available":False})
 
+    def test_buffer_reuse_reports_only_valid_runtime_states(self):
+        self.assertNotIn("ocr_memory",self.save())
+        for state in ("off","active","fallback"):
+            self.assertEqual(self.save(ocr_memory=state)["ocr_memory"],state)
+        for value in (None,True,123,{},["off"],"ready","private"):
+            self.assertEqual(self.save(ocr_memory=value),{"available":False})
+
     def test_malformed_profile_is_not_an_application_error(self):
         for changes in (dict(batch=None),dict(peak_mib=float("nan")),dict(size=123),dict(model="private"),
                         dict(pages=-1),dict(failed=True),dict(phases={"ocr":{}}),dict(wall_ms="private"),

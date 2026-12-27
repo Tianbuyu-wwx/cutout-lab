@@ -33,7 +33,7 @@ from classify import LABELS, classify  # noqa: E402
 import dataset as dataset_mod  # noqa: E402
 from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEMPLATES, Models,
                     cutout_image, cutout_images, scale_box)
-from ocr_desc import get_ocr, limit_ocr_cpu, parse as parse_desc, parse_category
+from ocr_desc import get_ocr, limit_ocr_cpu, ocr_memory_mode, parse as parse_desc, parse_category
 import ocr_museum
 import info_row
 import edu_review
@@ -256,7 +256,8 @@ class BatchTimes:
         result = {}
         for phase, spans in self.spans.items():
             ms = [1000*(b-a) for a,b in spans]
-            result[phase] = dict(n=len(ms), sum_ms=round(sum(ms)), p95_ms=round(float(np.percentile(ms,95)),2),
+            p95 = sorted(ms)[(95*len(ms)-1)//100]
+            result[phase] = dict(n=len(ms), sum_ms=round(sum(ms)), p95_ms=round(p95,2),
                                  span_ms=round(1000*(max(b for a,b in spans)-min(a for a,b in spans))))
         return result
 
@@ -267,6 +268,11 @@ def ocr_thread_budget(requested, mode, model, processors, available_mib):
     if requested and mode == "auto" and model != ASSISTED_MODE and (available_mib or 0) >= 4096:
         return min(8, half)
     return min(2, half)
+
+
+def allow_ocr_buffers(threads, available_mib):
+    # Only the opt-in fast path can exceed two threads. Leave room for model loading.
+    return threads > 2 and (available_mib or 0) >= 6144
 
 
 def main():
@@ -290,7 +296,7 @@ def main():
     ap.add_argument("--reuse-subject", action="store_true", help="万象馆相同主体复用，默认逐页")
     ap.add_argument("--defer-pages", action="store_true", help="BEN2 已有完整基础页时，科普副页仅在检索需要时补算")
     ap.add_argument("--no-prefetch", action="store_true", help="停用下一页预读取")
-    ap.add_argument("--fast-ocr", action="store_true", help="自动模式提高 OCR 的 CPU 线程上限，最多 8 个")
+    ap.add_argument("--fast-ocr", action="store_true", help="自动模式最多用 8 个 OCR 线程，超过 2 线程且可用内存至少 6 GiB 时复用推理缓冲区")
     args = ap.parse_args()
 
     if bool(args.folder) == bool(args.input_list):
@@ -363,7 +369,7 @@ def main():
         print(f"断点恢复 {len(ready)} 张，剩余 {len(pending)} 张", flush=True)
     if progress.rejected:
         print(f"校验未通过，重新处理 {progress.rejected} 张", flush=True)
-    limit_ocr_cpu(ocr_threads)
+    limit_ocr_cpu(ocr_threads, reuse_memory=allow_ocr_buffers(ocr_threads, available))
     print(f"OCR 线程上限 {ocr_threads}" + ("（当前条件保持低负载）" if args.fast_ocr and ocr_threads <= 2 else ""), flush=True)
     cv2.setNumThreads(1 if args.model == ASSISTED_MODE else 2)
     used_icons = {(record.get("图标") or "").casefold() for record in dataset_mod.load()["details"]}
@@ -660,7 +666,7 @@ def main():
         profile = dict(**counts, batch=meta.get("import_id"), peak_mib=process_peak_mib(),
                        wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
                        model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cpu=args.cpu or assisted,
-                       planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
+                       ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
                        failed=sum(bool(d.get("处理错误")) for d in details))
         with dataset_mod.atomic_path(OUT/"_timing.json") as tmp:
             tmp.write_text(json.dumps(profile,indent=2),encoding="utf-8")

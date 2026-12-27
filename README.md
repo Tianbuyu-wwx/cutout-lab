@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**[v1.8.9](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.9)** 万象馆基础信息可能漏字时，点「核对整行」比较初读框和完整一行。用「重读整行」查看差异，选用后再写入草稿。原始读数和图库推荐保持不变。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
+**[v1.8.10](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.10)** 电脑空闲时可勾选「加速文字识别」。可用内存充足时，程序会复用 OCR 推理缓冲区。每张图仍会独立识别，校对页的「处理用时」会显示本批实际状态。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

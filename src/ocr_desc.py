@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 _ocr = None
 _ocr_cpu_threads = None
+_arena = "off"
 SECTION_WORDS = ("获得途径", "获取途径", "获得方式", "来源")
 TAG_WORDS = ("食材", "材料", "调料", "道具", "家具")
 
@@ -53,17 +54,30 @@ def split_tags(line: str):
     return prefix, [p for p in parts if len(p) >= 2]
 
 
-def limit_ocr_cpu(threads):
+def limit_ocr_cpu(threads, *, reuse_memory=False):
     """Select CPU session limits before initializing OCR in a batch worker."""
-    global _ocr_cpu_threads, _ocr
-    if threads != _ocr_cpu_threads:
+    global _ocr_cpu_threads, _ocr, _arena
+    enabled = bool(reuse_memory and threads and threads > 2)
+    if threads != _ocr_cpu_threads or enabled != (_arena in ("ready", "active")):
         # A reused worker must not report a limit that differs from its existing sessions.
         _ocr = None
         _ocr_cpu_threads = threads
+    _arena = ("active" if _ocr is not None else "ready") if enabled else "off"
+
+
+def ocr_memory_mode():
+    """Report only sessions actually initialized. A fully resumed batch may skip OCR."""
+    return "off" if _arena == "ready" else _arena
 
 
 def get_ocr():
-    global _ocr
+    global _ocr, _arena
+    if _arena in ("ready", "active"):
+        from hardware import available_ram_mib
+        if (available_ram_mib() or 0) < 4096:
+            # Drop the reusable buffers once, without oscillating on subsequent crops.
+            _ocr = None
+            _arena = "fallback"
     if _ocr is None:
         from rapidocr_onnxruntime import RapidOCR
 
@@ -77,6 +91,7 @@ def get_ocr():
             original = utils.InferenceSession
 
             def limited_session(model, sess_options, providers):
+                sess_options.enable_cpu_mem_arena = _arena == "ready"
                 sess_options.intra_op_num_threads = _ocr_cpu_threads
                 sess_options.inter_op_num_threads = 1
                 sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
@@ -84,7 +99,17 @@ def get_ocr():
 
             try:
                 utils.InferenceSession = limited_session
-                _ocr = RapidOCR()
+                try:
+                    _ocr = RapidOCR()
+                except Exception:
+                    if _arena != "ready":
+                        raise
+                    _arena = "fallback"
+                # Retry outside the exception handler so partially built sessions are freed.
+                if _ocr is None:
+                    _ocr = RapidOCR()
+                elif _arena == "ready":
+                    _arena = "active"
             finally:
                 utils.InferenceSession = original
     return _ocr
