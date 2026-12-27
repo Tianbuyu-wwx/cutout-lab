@@ -1,0 +1,62 @@
+/* Local Wiki copy panel and order preview. */
+#copyDesk .copyOrderBar,#copyDesk .copyDock,#copyDesk .copyDock label,
+#orderDialog header,#orderDialog footer {display:flex;align-items:center;gap:10px}
+#copyDesk .copyOrderBar {justify-content:space-between;padding-bottom:10px;border-bottom:1px solid var(--bd)}
+#copyDesk .pair[data-next] {background:var(--tint);border-radius:8px}
+#copyDesk .pair[data-copied] b:after {content:' ✓';color:var(--ac)}
+#copyDesk .pair {padding-inline:8px;grid-template-columns:88px minmax(0,1fr) auto}
+#copyDesk .pair[data-type="手选"] b {color:var(--mut)}
+#copyDesk .copyAside img {height:clamp(112px,20vh,180px)}
+#copyDesk .copyDock {position:sticky;bottom:0;padding:12px 18px;border-top:1px solid var(--bd);
+  background:var(--panel);box-shadow:0 -6px 18px #15262c09;flex-wrap:wrap}
+#copyDesk .copySummary {flex:1;min-width:160px;display:grid;gap:3px}
+#copyDesk .copySummary strong {font-size:15px;color:var(--ac)}
+#copyDesk .copySummary span,#copyDesk .copyDock label {font-size:12px;color:var(--mut)}
+#copyDesk .copyDock label {cursor:pointer;gap:5px}
+#copyDesk .copyDock input {accent-color:var(--ac);width:16px;height:16px;margin:0}
+#copyDesk .copyDock .wikiProgress {margin:0}
+#copyDesk .copyDock .primary {min-width:108px}
+#copyDesk .copyBar {flex-wrap:wrap}
+#orderDialog {background:var(--panel);color:var(--fg);border:1px solid var(--bd);
+  width:min(740px,92vw);padding:0;border-radius:16px;max-height:92vh}
+#orderDialog[open] {display:flex;flex-direction:column}
+#orderDialog::backdrop {background:#08142380}
+#orderDialog header,#orderDialog footer {padding:14px 20px}
+#orderDialog header {border-bottom:1px solid var(--bd);font-size:17px}
+#orderDialog header span {color:var(--ac);background:var(--tint);font-size:13px;border-radius:6px;padding:2px 7px}
+#orderDialog header button,#orderDialog footer .primary {margin-left:auto}
+#orderDialog footer {border-top:1px solid var(--bd)}
+#orderDialog .orderBody {display:grid;grid-template-columns:minmax(230px,40%) 1fr;min-height:0;overflow:auto}
+#orderDialog .orderGuide {padding:20px;background:var(--ghost);border-right:1px solid var(--bd);overflow:auto}
+#orderDialog .orderGuide p {font-size:13px;color:var(--mut);line-height:1.7;margin:8px 0 10px}
+#orderDialog .orderGuide p.orderHint {padding-top:12px;border-top:1px solid var(--bd);margin-top:16px}
+#orderDialog textarea {display:block;box-sizing:border-box;width:100%;height:100px;resize:vertical;
+  border:1px solid var(--bd);background:var(--panel);color:var(--fg);border-radius:8px;padding:10px;
+  margin-bottom:10px;line-height:1.7;font-size:13px}
+#orderDialog [role=status] {color:var(--ac);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+#orderDialog .problem {color:var(--warn)}
+#orderDialog ol {margin:0;padding:10px 18px;overflow-y:auto}
+#orderDialog li {display:flex;align-items:center;gap:8px;padding:5px 4px;border-bottom:1px solid var(--bd);cursor:grab;user-select:none}
+#orderDialog li:hover,#orderDialog li:focus-within {background:var(--tint)}
+#orderDialog li:focus-visible {outline:2px solid var(--ac);outline-offset:-2px}
+#orderDialog li[data-drop=before] {box-shadow:inset 0 2px var(--ac)}
+#orderDialog li[data-drop=after] {box-shadow:inset 0 -2px var(--ac)}
+#orderDialog li span,#orderDialog li small,#orderDialog li em {color:var(--mut)}
+#orderDialog li small {font-variant-numeric:tabular-nums;min-width:18px}
+#orderDialog li b {font-weight:500}
+#orderDialog li em {margin-left:auto;font-size:12px;font-style:normal}
+#orderDialog li button {width:30px;height:28px;font-size:16px;padding:0}
+@media(max-width:900px){
+  #copyDesk .copyBar {padding:10px;gap:5px}
+  #copyDesk .copyBar select {max-width:29%}
+  #copyDesk .copyFields {padding:12px}
+  #copyDesk .copyAside {padding:12px}
+  #copyDesk .pair {grid-template-columns:76px minmax(0,1fr) auto;gap:6px}
+  #copyDesk .copyDock {padding:10px;gap:8px}
+}
+@media(max-width:630px){
+  #orderDialog .orderBody {display:block}
+  #orderDialog .orderGuide {border-right:0}
+  #orderDialog li {gap:5px}
+  #copyDesk section {display:block}
+}

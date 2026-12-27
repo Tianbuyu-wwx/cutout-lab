@@ -36,10 +36,15 @@ def effective(raw, corrections, fields):
 
 def revision(row, data):
     from dataset import is_icon_name
-    digest = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode())
     icon = row.get("图标")
-    if is_icon_name(icon) and (data / icon).is_file():
-        digest.update((data / icon).read_bytes())
+    content = (data / icon).read_bytes() if is_icon_name(icon) and (data / icon).is_file() else b""
+    return revision_with_icon(row, content)
+
+
+def revision_with_icon(row, content):
+    """Use the exact bytes selected for delivery, including any changes to the icon."""
+    digest = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode())
+    digest.update(content)
     return digest.hexdigest()
 
 

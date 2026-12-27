@@ -222,19 +222,39 @@ def register(app, send_original, invalidate):
             return jsonify(reverted=len(live))
 
     @app.post("/api/review/show-image")
+    @app.post("/api/review/copy-image")
     def show_image():
+        """Only serve a snapshot that still matches the confirmed batch, row and icon."""
+        import io
         import subprocess
-        data=request.json or {}
-        for row in current_rows():
-            if proofdata.record_id(row)==data.get("id"):
-                icon=proofdata.icon_name(row)
-                if not icon or not (dataset.DATA/icon).is_file():
-                    return jsonify(error="图片不可用"),404
-                if review.revision(row,dataset.DATA)!=data.get("rev"):
-                    return jsonify(error="成品已变化，请重新核对"),409
-                subprocess.Popen(["explorer.exe","/select,",str(dataset.DATA/icon)])
-                return jsonify(ok=True)
-        return jsonify(error="当前批次找不到此条目"),404
+        from flask import Response
+        from delivery import clean_png
+        data = request.get_json(silent=True) or {}
+        rid, rev = data.get("id"), data.get("rev")
+        if not isinstance(rid, str) or not rid or not isinstance(rev, str) or not rev:
+            return jsonify(error="请选择已确认条目"), 400
+        with LOCK:
+            try:
+                row = field_api.active(data)
+                if proofdata.load_corr().get("__review", {}).get(rid) != rev:
+                    return jsonify(error="确认已撤回，请重新核对"), 409
+                name = proofdata.icon_name(row)
+                path = dataset.DATA / name
+                if (not dataset.is_icon_name(name) or not path.is_file()
+                        or path.is_symlink() or path.resolve().parent != dataset.DATA.resolve()):
+                    return jsonify(error="图片不可用"), 404
+                raw = path.read_bytes()
+                if review.revision_with_icon(row, raw) != rev:
+                    return jsonify(error="成品已变化，请重新核对"), 409
+                if request.path.endswith("/show-image"):
+                    subprocess.Popen(["explorer.exe", "/select,", str(path)])
+                    return jsonify(ok=True)
+                png = clean_png(io.BytesIO(raw))
+                return Response(png, mimetype="image/png", headers={"Cache-Control":"no-store"})
+            except RuntimeError as exc:
+                return jsonify(error=str(exc)), 409
+            except (OSError, ValueError):
+                return jsonify(error="请检查本地文件和 PNG 的透明背景"), 422
 
     @app.post("/api/review/unconfirm")
     def revoke_confirmation():

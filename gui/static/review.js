@@ -6,10 +6,13 @@
   const board=$('copyDesk'), records=$('records'), fields=$('fields');
   let items=[], current=null, visible=[], layout='desk', kind='icon', page=0, base=0;
   let draft={}, busy=false, latest='', timer, advanced=false, lastAction=0;
-  try {
-    const cache=JSON.parse(localStorage.getItem('localCopiedFields')||'[]');
-    if(Array.isArray(cache))cache.slice(-3000).forEach(x=>copied.add(x));
-  }catch{}
+  function readProgress(){
+    try {
+      const cache=JSON.parse(localStorage.getItem('localCopiedFields')||'[]');
+      if(Array.isArray(cache))cache.slice(-3000).forEach(x=>{if(typeof x==='string')copied.add(x)});
+    }catch{}
+  }
+  readProgress();
   const node=(tag,text='',cls='')=>{
     const e=document.createElement(tag);e.textContent=text;e.className=cls;return e;
   };
@@ -459,17 +462,43 @@
   }
   async function ensureCurrent(r){
     const live=await call('/api/review/item',identity(r));
-    if(live.status!==ACCEPTED)throw Error('确认已撤回，请重新核对。');
+    if(live.status!==ACCEPTED || live.batch!==r.batch || live.id!==r.id || live.rev!==r.rev)
+      throw Error('确认已撤回或当前批次已变化，请重新核对。');
+    return live;
+  }
+  let releasePreview=()=>{}, textOnly=false;
+  board.addEventListener('close',()=>{if(!board.open)releasePreview()});
+  const orderStore={
+    getItem:k=>localStorage.getItem(k),
+    setItem:(k,v)=>localStorage.setItem(k,v)
+  };
+  async function copyImage(r){
+    const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),15000);
+    try{
+      const reply=await fetch('/api/review/copy-image',{method:'POST',signal:controller.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify(identity(r)),cache:'no-store'});
+      if(!reply.ok)throw Error((await reply.json()).error||'成品不可用，请重新核对');
+      const blob=await reply.blob();
+      if(blob.type!=='image/png')throw Error('成品格式错误');
+      return blob;
+    }catch(error){
+      if(controller.signal.aborted)throw Error('成品核验超时，请稍后重试');
+      throw error;
+    }finally{clearTimeout(timer)}
   }
   function panel(r){
     const ready=completed(), i=ready.indexOf(r);
     if(i<0)throw Error('请先确认一条记录');
+    releasePreview();
     board.replaceChildren();
     const bar=node('div','','copyBar'), picker=node('select');
     picker.setAttribute('aria-label','切换已确认条目');
     ready.forEach((entry,n)=>picker.add(new Option((n+1)+' · '+title(entry),n)));
     picker.value=String(i);
-    picker.onchange=()=>panel(ready[Number(picker.value)]);
+    picker.onchange=()=>{
+      if(busy){picker.value=String(i);return}
+      panel(ready[Number(picker.value)]);
+    };
     bar.append(node('strong','复制面板'),picker,node('span',(i+1)+' / '+ready.length));
     button(bar,'上一条',()=>panel(ready[i-1])).disabled=i===0;
     button(bar,'下一条',()=>panel(ready[i+1])).disabled=i===ready.length-1;
@@ -478,7 +507,26 @@
     warning.append(node('span'));
     const section=node('section'),left=node('div','','copyAside'),right=node('div','','copyFields');
     section.append(left,right);board.append(bar,warning,section);
-    const original=photo(r);left.append(original,node('h2',title(r)),node('p','复制记录仅保存在本机。图片请保存或定位后手动上传。'));
+    const original=node('img');
+    original.alt='正在核验成品…';
+    const open=()=>board.open&&left.isConnected;
+    let imageURL='',disposed=false;
+    const sizeObserver=new ResizeObserver(()=>requestAnimationFrame(revealNext));
+    sizeObserver.observe(board);
+    releasePreview=()=>{
+      disposed=true;
+      sizeObserver.disconnect();
+      if(imageURL)URL.revokeObjectURL(imageURL);
+    };
+    copyImage(r).then(blob=>{
+      if(!open()||disposed)return;
+      original.alt=title(r);
+      imageURL=URL.createObjectURL(blob);
+      original.src=imageURL;
+    }).catch(error=>{
+      if(open()&&!disposed){original.alt='成品不可用';message(error.message,true)}
+    });
+    left.append(original,node('h2',title(r)),node('p','复制记录只保存在本机。'));
     left.append(node('p',[...r.flags,...r.missing].join(' · '),'attention'));
     const actions=node('div','','entryActions');
     r.pages.forEach((_,k)=>button(actions,'原图 '+(k+1),()=>{
@@ -489,63 +537,88 @@
     }));
     left.append(actions);
     button(left,'撤回本条确认',()=>revoke(r),'danger').setAttribute('data-revoke','');
-    if(r.museum)right.append(node('p',r.kind+' · 选项类字段可复制参考值，录入时请按表单核对。'));
+    if(r.museum)right.append(node('p','手选项提供参考值，请按实际表单核对。'));
     if(!board.open)board.showModal();
     board.scrollTop=0;
-    const templateKey='formOrder:'+r.kind;
-    let order=[];
-    try{order=JSON.parse(localStorage.getItem(templateKey)||'[]')}catch(_){}
-    if(!Array.isArray(order))order=[];
-    const pairs=[...r.fields].sort((a,b)=>{
-      const rank=key=>order.includes(key)?order.indexOf(key):999;
-      return rank(a[0])-rank(b[0]);
-    });
-    button(right,'调整本类顺序',()=>{
-      const list=node('div');
-      const save=()=>{localStorage.setItem(templateKey,JSON.stringify(pairs.map(f=>f[0])));panel(r)};
-      function draw(){
-        list.replaceChildren();
-        pairs.forEach(([name],index)=>{
-          const row=node('div',name+'  ');
-          button(row,'↑',()=>{[pairs[index],pairs[index-1]]=[pairs[index-1],pairs[index]];draw()}).disabled=!index;
-          button(row,'↓',()=>{[pairs[index],pairs[index+1]]=[pairs[index+1],pairs[index]];draw()}).disabled=index===pairs.length-1;
-          list.append(row);
-        });
-        button(list,'本机保存顺序',save);
-        button(list,'恢复参考顺序',()=>{localStorage.removeItem(templateKey);panel(r)});
-        button(list,'取消',()=>panel(r));
-      }
-      right.replaceChildren(list);draw();
-    });
-    const keyOf=field=>JSON.stringify([r.batch,r.id,r.rev,'local-1',r.kind,field]);
-    const queue=pairs.filter(([,value,type])=>value&&type!=='上传');
-    let cursor=queue.findIndex(([name])=>!copied.has(keyOf(name)));
-    if(cursor<0)cursor=queue.length;
-    const progress=node('div','','wikiProgress'),next=node('span'),history=node('p');
-    left.append(node('p','参考模板 local-1 · 未实测在线选项，提交由你完成。'),progress,history);
+    const currentOrder=CopyFlow.profile(r,orderStore);
+    const byName=new Map(r.fields.map(item=>[item[0],item]));
+    const pairs=currentOrder.order.map(name=>byName.get(name));
+    const head=node('div','','copyOrderBar');
+    right.append(head);
+    head.append(node('strong',r.museum?r.kind+' · 字段顺序':'字段顺序'));
+    button(head,'调整本类顺序',()=>CopyFlow.editor({r,current:currentOrder,store:orderStore,
+      saved:()=>{if(open()){panel(r);message('顺序已保存，已复制记录保留')}}}));
+    if(currentOrder.warning)message(currentOrder.warning,true);
+    readProgress();
+    const keyOf=field=>JSON.stringify([r.batch,r.id,r.rev,CopyFlow.version,r.kind,field]);
+    const done=field=>copied.has(keyOf(field));
+    let queue=CopyFlow.queue(pairs,done,textOnly);
+    const progress=node('div','','wikiProgress'),next=node('strong'),history=node('p');
+    const receiptBar=node('div','','wikiProgress');
+    const status=node('span');
+    next.setAttribute('aria-live','polite');
+    const mode=node('label'), only=node('input');
+    only.type='checkbox';only.checked=textOnly;
+    mode.append(only,'仅连续复制文字');
+    only.onchange=()=>{
+      if(busy){only.checked=textOnly;return}
+      textOnly=only.checked;
+      queue=CopyFlow.queue(pairs,done,textOnly);
+      position();
+    };
+    left.append(node('p','参考模板 local-1 · 尚未核验线上表单。图片需手动上传。'),history,receiptBar);
     const lines=new Map();
+    const dock=node('div','','copyDock');
+    const summary=node('div','','copySummary');
+    summary.append(next,status);
+    dock.append(summary,mode,progress);
+    board.append(dock);
+    function revealNext(){
+      const line=lines.get(queue.current?.[0]);
+      if(!open()||!line)return;
+      const rect=line.getBoundingClientRect();
+      const top=bar.getBoundingClientRect().bottom+warning.offsetHeight+6;
+      const bottom=dock.getBoundingClientRect().top-6;
+      if(rect.top<top || rect.height>bottom-top)board.scrollTop+=rect.top-top;
+      else if(rect.bottom>bottom)board.scrollTop+=rect.bottom-bottom;
+    }
     function position(){
-      for(const [name,line] of lines)line.toggleAttribute('data-next',name===queue[cursor]?.[0]);
-      next.textContent=queue[cursor]?'下一项　'+queue[cursor][0]:'已到末尾 · 未复制 '+queue.filter(([k])=>!copied.has(keyOf(k))).length;
+      const entry=queue.current;
+      for(const [name,line] of lines){
+        line.toggleAttribute('data-next',name===entry?.[0]);
+        line.toggleAttribute('data-copied',done(name));
+      }
+      next.textContent=entry?'下一项 · '+entry[0]+(entry[2]==='手选'?'（参考值）':''):
+        queue.left?'已到末尾，还有未复制项':'本组已复制完';
+      const picks=pairs.filter(([,v,t])=>v&&t==='手选').length;
+      status.textContent=(queue.total-queue.left)+' / '+queue.total+' 已复制'+(picks?' · '+picks+' 项需手选':'')+' · 图片另存';
+      forward.textContent=entry?'复制下一项':queue.left?'回到未复制':'已复制完';
+      forward.disabled=!entry&&!queue.left;
+      previous.disabled=!queue.hasBack;
+      skip.disabled=!entry;
+      requestAnimationFrame(revealNext);
     }
     async function performCopy(field,value){
-      await ensureCurrent(r);
-      if(!board.open||!progress.isConnected)throw Error('已切换条目，请重新选择');
+      const live=await ensureCurrent(r);
+      if(!open())throw Error('已切换条目，请重新选择');
+      if(!live.fields.some(([k,v,t])=>k===field&&v===value&&t!=='上传'))
+        throw Error('字段已变化，请重新核对');
       await copy(value);
+      readProgress();
       copied.add(keyOf(field));
-      try{localStorage.setItem('localCopiedFields',JSON.stringify([...copied].slice(-3000)))}catch(_){}
-      if(!progress.isConnected)return;
-      lines.get(field).querySelector('button').textContent='已复制 · 重复制';
-      if(queue[cursor]?.[0]===field)cursor++;
-      position();message('已复制'+field);
+      let stored=true;
+      try{localStorage.setItem('localCopiedFields',JSON.stringify([...copied].slice(-3000)))}catch(_){stored=false}
+      if(!open())return;
+      lines.get(field).querySelector('button').textContent='重复制';
+      queue.success(field);
+      position();message('已复制'+field+(stored?'':'，本次进度仅在当前窗口有效'),!stored);
     }
-    progress.append(next);
-    button(progress,'复制下一项',async()=>{
-      if(!queue[cursor])throw Error('可用上一项回看。跳过的字段仍需手动核对。');
-      await performCopy(...queue[cursor]);
+    const previous=button(progress,'上一项',()=>{queue.back();position()});
+    const skip=button(progress,'跳过',()=>{queue.skip();position();message('已跳过，未记为已复制')});
+    const forward=button(progress,'复制下一项',async()=>{
+      if(!queue.current){queue.resume();position();return}
+      await performCopy(...queue.current);
     },'primary');
-    button(progress,'上一项',()=>{cursor=Math.max(0,cursor-1);position()});
-    button(progress,'跳过',()=>{if(queue[cursor]){message('已跳过'+queue[cursor][0]+'，尚未复制');cursor++;position()}});
     let receiptToken;
     const receipt=async(action,extra={})=>{
       if(action!=='receipt'&&receiptToken===undefined)throw Error('请等待读取本机记录');
@@ -554,10 +627,10 @@
     };
     const show=res=>{history.textContent='本机记录　'+res.status+(res.no_edu?' · 已核无科普入口':'')};
     receipt('receipt').then(show).catch(e=>{history.textContent=e.message});
-    button(progress,'我已录入',async()=>{if(confirm('仅在本机标记已录入，不会向网站提交。继续吗？'))show(await receipt('mark',{status:'已录入'}))});
-    button(progress,'撤回标记',async()=>show(await receipt('mark',{status:'待录入'})));
+    button(receiptBar,'我已录入',async()=>{if(confirm('仅在本机标记已录入，不会向网站提交。继续吗？'))show(await receipt('mark',{status:'已录入'}))});
+    button(receiptBar,'撤回标记',async()=>show(await receipt('mark',{status:'待录入'})));
     if(r.museum&&!pairs.some(([k,v])=>['科普','学名'].includes(k)&&v)){
-      button(progress,'核对科普入口',async()=>{
+      button(receiptBar,'核对科普入口',async()=>{
         const old=await receipt('receipt');
         if(confirm(old.no_edu?'恢复为入口待核？':'已对照此版本原图，确认没有科普入口？此选择允许本修订免填学名和科普。'))
           show(await receipt('no_edu',{value:!old.no_edu}));
@@ -565,10 +638,20 @@
     }
     for(const [field,value,type] of pairs){
       const line=node('div','','pair'),key=keyOf(field);lines.set(field,line);
+      line.dataset.field=field;line.dataset.type=type;
       line.append(node('b',field),node('span',value||'未提供，需核对'));
       if(type==='上传'&&value){
         const group=node('div','','entryActions');
-        const a=node('a','保存 PNG','button');a.download=value;a.href=iconURL(r);group.append(a);
+        button(group,'保存 PNG',async()=>{
+          const blob=await copyImage(r);
+          if(!open())return;
+          const a=node('a');
+          a.download=value;
+          const url=URL.createObjectURL(blob);
+          a.href=url;
+          a.click();
+          setTimeout(()=>URL.revokeObjectURL(url),30000);
+        });
         button(group,'定位文件',()=>call('/api/review/show-image',identity(r)));
         line.append(group);
       }else if(value){

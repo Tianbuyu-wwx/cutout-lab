@@ -13,6 +13,11 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.9.3 复制面板
+
+- 运行 `node --test tests/copy-flow.test.cjs` 验证字段名、排序、不同类别隔离、存储出错、跨窗口保存冲突和进度。`tests/test_copy_panel.py` 验证同名异图、文件替换、撤回、旧批次、缺失图、重复标识和 PNG 元数据移除。
+- 在已安装 Edge 与 Playwright 的环境用 `python tests/verify_copy_ui.py` 复测三类九条生成数据。可加 `--app` 指向解压的 app 目录，在 v1.9.2 旧包上另加 `--legacy`。只使用测试窗口内的模拟剪贴板。核对 33 个文字值、选项跳过、失败重试、重开与恢复、两档窗口、失效修订和跨条目下载。自动化动作与等待时间仅用于同环境比较，不代表真人耗时或真实站点表单验收。
+
 ## v1.9.2 高清校准
 
 - `tests/test_calibration.py` 覆盖四种版式可编辑范围、原模板保留、坐标与字段校验、处理中拒写、旧窗口冲突、原子替换失败、记录损坏及回退。
