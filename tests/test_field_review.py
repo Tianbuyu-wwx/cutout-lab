@@ -191,6 +191,23 @@ class ReviewTests(unittest.TestCase):
         self.post("confirm",409,bulk=True,versions={r["id"]:r["rev"] for r in self.cards})
         self.assertFalse(proofdata.load_corr())
 
+    def test_overlap_is_read_only_field_scoped_and_preserves_original_after_source_loss(self):
+        row = self.rows[0]
+        row["科普复核"] = dict(初读="原始\n原始正文", 读数="原始正文", 路径="private")
+        row["科普"] = "原始正文"
+        self.write()
+        self.assertTrue(self.cards[0]["body_reviewed"])
+        self.assertFalse(self.cards[1]["body_reviewed"])
+        self.paths[0].unlink()
+        response = self.post("field",field="科普")
+        self.assertEqual(response["overlap"],dict(original="原始\n原始正文",checked="原始正文",pages=[0]))
+        self.assertNotIn("overlap",self.post("field",field="学名"))
+        self.assertFalse(proofdata.load_corr())
+        for bad in (["raw"], "", "字"*12001):
+            row["科普复核"]["初读"] = bad
+            self.write()
+            self.assertNotIn("overlap",self.post("field",field="科普"))
+
     def test_spaced_latin_has_separate_initial_transcript(self):
         row = self.rows[0]
         row.update(学名="Abcd efghi",学名初读="Abcdefghi",学名间距复核="Abcd efghi")

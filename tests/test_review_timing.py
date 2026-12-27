@@ -45,6 +45,11 @@ class ReviewTiming(unittest.TestCase):
         report=self.save(phases={"title_reread":dict(n=3,p95_ms=10,sum_ms=30,span_ms=90,words="private")})
         self.assertEqual(report["phases"],{"标题字形复读":dict(n=3,p95_ms=10,sum_ms=30,span_ms=90)})
 
+    def test_body_review_timing_does_not_expose_readings(self):
+        phase=dict(n=1,p95_ms=40,sum_ms=40,span_ms=40)
+        report=self.save(phases={"edu_review":dict(**phase,body="private")})
+        self.assertEqual(report["phases"],{"科普跨页复核":phase})
+
     def test_only_sanitized_timings_for_current_batch(self):
         self.assertEqual(self.read(),{"available":False})
         report=self.save()

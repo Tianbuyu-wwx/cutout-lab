@@ -200,7 +200,8 @@
     caption.htmlFor='edit-'+key;
     if(key!=='类别'){
       const r=current;
-      const check=button(header,r.conflicts.includes(key)?'对照冲突':'看原文',()=>tools.inspect(r,key,el),'fieldSource');
+      const sourceLabel=key==='科普'&&r.body_reviewed?'核对拼接':r.conflicts.includes(key)?'对照冲突':'看原文';
+      const check=button(header,sourceLabel,()=>tools.inspect(r,key,el),'fieldSource');
       check.dataset.source=key;check.setAttribute('aria-label','查看'+key+'原文');
     }
     const long=['描述','科普','简介','效果','首次获得文案','获得途径'].includes(key);

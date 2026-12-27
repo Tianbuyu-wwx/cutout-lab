@@ -31,6 +31,7 @@ def card_for(row, saved):
     item["error"] = str(row.get("处理错误") or "")
     item.update(number=row.get("编号", ""), range=row.get("尺寸", ""), latin=row.get("学名", ""),
                 source_reviewed=row.get("来源已核") is True,
+                body_reviewed=bool(row.get("科普复核")),
                 conflicts=list(row.get("字段冲突") or {}), seams=row.get("科普接缝",[]))
     return item
 
@@ -39,7 +40,7 @@ def current_timing():
     """Never expose raw logs, paths, record text, unknown phases or another batch."""
     from cutout import MODES, OUTPUT_SIZES
     names={"decode_layout":"解码与版式", "ocr":"文字识别", "title_reread":"标题字形复读", "cutout":"抠图", "rotate":"轮换推理",
-           "retry":"补算", "write":"写图", "merge":"合并", "commit":"保存清单"}
+           "retry":"补算", "write":"写图", "merge":"合并", "edu_review":"科普跨页复核", "commit":"保存清单"}
 
     def number(n,optional=False):
         if (optional and n is None) or (type(n) in (int,float) and 0<=n<=10**12 and math.isfinite(n)):

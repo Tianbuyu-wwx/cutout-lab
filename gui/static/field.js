@@ -255,15 +255,42 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
         });
         source.append(chars,zoom,el('small','点击文字放大估计字位。若有缺字，请按整行核对。'));
       }
+      let bodyPreview,originalText;
+      if(key==='科普'&&data.overlap){
+        const {original,checked,pages}=data.overlap;
+        const versions=el('section','','bodyReadings'),line=el('div','','fieldBtns');
+        bodyPreview=el('details');
+        originalText=el('pre',original);
+        bodyPreview.append(el('summary','比较复核与初次拼接'),el('b','逐行复核'),el('pre',checked),
+                           el('b','初次拼接'),originalText);
+        const choose=value=>{
+          if(draft.value!==value&&![original,checked].includes(draft.value)&&
+             !confirm('建议值已有其他内容，替换这段文字？'))return;
+          set(value);
+        };
+        action(line,'用复核正文',()=>choose(checked)).id='fieldCheckedBody';
+        action(line,'保留原拼接',()=>choose(original)).id='fieldOriginalBody';
+        versions.append(el('b','跨页复核 · 第 '+pages.map(i=>i+1).join('、')+' 页'),
+                        el('small','已对照重叠行，仍需核对原图。下方接缝按初次拼接标记。'),line,bodyPreview);
+        options.append(versions);
+      }
       options.append(el('b',r.conflicts.includes(key)?'来源值有冲突':'逐页记录'));
       const old=Array.from(initial);
       if(key==='科普')for(const s of r.seams){
         const label='第 '+(s['页']+1)+' 页 · '+s['状态']+' · 重叠 '+s['重叠']+' 字';
         const part=data.options[s['页']]?.value;
-        const offset=old.slice(0,s['位置']).join('').length;
-        if(s['状态']==='未连接'&&part&&initial.startsWith(part,offset)){
-          const jump=action(options,'定位接缝 · '+label,()=>{
-            if(draft.value!==initial)throw Error('正文已变，请对照逐页记录。');
+        const joined=data.overlap?.original??initial;
+        const offset=Array.from(joined).slice(0,s['位置']).join('').length;
+        if(s['状态']==='未连接'&&part&&joined.startsWith(part,offset)){
+          const jump=action(options,(data.overlap?'定位初读接缝':'定位接缝')+' · 第 '+(s['页']+1)+' 页',()=>{
+            if(bodyPreview&&draft.value!==joined){
+              const mark=el('mark',part);
+              originalText.replaceChildren(joined.slice(0,offset),mark,joined.slice(offset+part.length));
+              bodyPreview.open=true;
+              mark.scrollIntoView({block:'nearest'});
+              return;
+            }
+            if(draft.value!==joined)throw Error('正文已变，请对照逐页记录。');
             draft.focus();draft.setSelectionRange(offset,offset+part.length);
           });
           jump.classList.add('fieldSeam');

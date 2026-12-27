@@ -1,0 +1,247 @@
+"""Review overlapping museum pages after grouping. Never change source pages or identity."""
+from difflib import SequenceMatcher
+from io import BytesIO
+from itertools import combinations
+import re
+
+import cv2
+import numpy as np
+from PIL import Image
+
+import field_evidence
+import ocr_desc
+import title_evidence
+import title_reread
+
+
+def _ink(rgb):
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    lo, hi = np.percentile(gray, [5, 90])
+    if hi-lo < 35:
+        return None
+    return np.clip((hi-gray)/(hi-lo), 0, 1).astype(np.float32)
+
+
+def _gaps(text, ink, width):
+    """Fit up to two missing full-width characters. Only internal gaps may be filled."""
+    if not re.fullmatch(r"[\u4e00-\u9fff，。、！？“”0-9]{12,72}", text):
+        return []
+    # Museum body type has a fixed advance at a given canvas width. Reject
+    # ambiguous widths, partial edges and rows that do not fit this layout.
+    step = width * .01359
+    if not 15 <= step <= 44:
+        return []
+    cols = np.flatnonzero(ink.max(0) > .44)
+    if not len(cols):
+        return []
+    tail = .46 if text.endswith("。") else 0
+    extra = (cols[-1]-cols[0]+1)/step + tail - len(text) + .35*sum(c.isdigit() for c in text)
+    missing = round(extra)
+    if missing not in (1, 2) or abs(extra-missing) > .23:
+        return []
+    offsets = np.arange(len(text)) - .35*np.cumsum([False]+[c.isdigit() for c in text[:-1]])
+    def patch(i, skip):
+        left = cols[0]-.48 + step*(offsets[i]+skip)
+        return ink[:, max(0, round(left)):round(left+step)]
+    # Score known glyphs first. Never use the reference library or item name.
+    scores = np.zeros((missing+1, len(text)), dtype=np.float32)
+    chars = [i for i,c in enumerate(text) if '\u4e00' <= c <= '\u9fff']
+    for i in chars:
+        ref = title_reread._primary(text[i])
+        for skip in range(missing+1):
+            scores[skip, i] = title_evidence._vector(patch(i, skip)) @ ref
+    # Punctuation fills far less of a cell. Without this check a gap on
+    # either side of a comma scores exactly the same.
+    for i,c in enumerate(text):
+        if c in "，。、“”":
+            for skip in range(missing+1):
+                sample = patch(i, skip)
+                density = sample.mean() if sample.size else 0
+                scores[skip,i] = .5 if .01<density<.19 else 0
+    totals = np.pad(scores.cumsum(1), ((0,0),(1,0)))
+    def fit(gaps):
+        edges = (0, *gaps, len(text))
+        return sum(float(totals[k,b]-totals[k,a]) for k,(a,b) in enumerate(zip(edges, edges[1:])))
+    fits = sorted(((fit(g),g) for g in combinations(range(2,len(text)-1),missing)), reverse=True)
+    if len(fits)<2 or fits[0][0]-fits[1][0] < .10:
+        return []
+    gaps = fits[0][1]
+    aligned = [scores[sum(j<=i for j in gaps),i] for i in chars]
+    if len(aligned)<8 or np.median(aligned)<.77 or sum(s<.5 for s in aligned)>2:
+        return []
+    alphabet = title_evidence._alphabet()
+    if alphabet is None:
+        return []
+    proposed = []
+    for skip, pos in enumerate(gaps):
+        crop = patch(pos, skip)
+        result = title_reread._rank(crop, title_evidence._vector(crop) @ alphabet.T)
+        if result["score"] < .69 or result["margin"] < .015:
+            return []
+        strong = result["votes"]>=2 and result["score"]>=.80 and result["margin"]>=.035
+        proposed.append((pos, result["char"], strong))
+    return proposed
+
+
+def _line_read(first, pair, other_lines=()):
+    """Accept only the same edit at the same offset in both renderings."""
+    (a, ca), (b, cb) = pair
+    a, b = "".join(a.split()), "".join(b.split())
+    if not (.90 <= ca <= 1 and .90 <= cb <= 1 and a and b) or first in (a,b):
+        return first
+    def edits(value):
+        delta = SequenceMatcher(None, first, value, autojunk=False)
+        changes = {(i,j,value[k:l]) for op,i,j,k,l in delta.get_opcodes() if op!="equal"}
+        if delta.ratio()<.90 or sum(max(j-i,len(s)) for i,j,s in changes)>3:
+            return set()
+        return changes
+    value=first
+    for i,j,s in sorted(edits(a) & edits(b),reverse=True):
+        if re.search(r"[0-9A-Za-z]",first[i:j]+s):
+            return first
+        removed = re.findall(r"[一-鿿]", first[i:j])
+        added = re.findall(r"[一-鿿]", s)
+        # Never cut a meaningful phrase. A recognizer sometimes doubles
+        # the stroke of an adjacent quotation mark as a phantom character.
+        if len(removed) != len(added):
+            if (len(removed) != 1 or added
+                    or not any(q in first[max(i-1,0):j+1] for q in "“”")):
+                return first
+        elif len(removed)>1:
+            return first
+        elif removed and first[:i]+s+first[j:] not in other_lines:
+            # Two renderings of one image can make the same substitution.
+            # Require that exact line in a different page's first pass.
+            return first
+        value=value[:i]+s+value[j:]
+    return value if value.count("“")==value.count("”") else first
+
+
+def _read_page(page, pages):
+    with Image.open(BytesIO(field_evidence.read_bytes(page, pages))) as im:
+        if im.width*im.height>32*1024*1024 or getattr(im,"is_animated",False):
+            return None
+        lines = field_evidence.fragments(page,"科普",im.size)
+        if not 2<=len(lines)<=10:
+            return None
+        first = ["".join(b["raw"].split()) for b in lines]
+        if "".join(first)!=page["科普"]:
+            return None
+        crops, masks, layout = [], [], []
+        last = None
+        for line, text in zip(lines, first):
+            x,y,r,b = line["box"]
+            h = b-y
+            if (not 10<=h<=80 or r-x>3600 or not .04 < x/im.width < .09
+                    or y<.55*im.height or not text or len(text)>96
+                    or last is not None and y<last-.2*h):
+                return None
+            # A dangling opening quote can leave a closing quote and full stop
+            # outside the text detector's box. Keep the original box unchanged.
+            pad = 1.65 if text.count("“")>text.count("”") else .9
+            rgb = np.asarray(im.crop((x-4,y-2,min(im.width,r+int(h*pad)),b+2)).convert("RGB"))
+            ink = _ink(rgb)
+            if ink is None:
+                return None
+            masks.append(ink)
+            layout.append(((r-x)/im.width, y/im.width))
+            crops.extend((rgb,cv2.cvtColor(((1-ink)*255).astype(np.uint8),cv2.COLOR_GRAY2RGB)))
+            last = b
+        reader = getattr(ocr_desc.get_ocr(), "text_recognizer", None)
+        if not reader:
+            return None
+        readings,_ = reader(crops)
+        if len(readings)!=len(crops):
+            return None
+        result = []
+        for k,initial in enumerate(first):
+            others = {"".join(lines[k]["raw"].split()) for other in pages
+                      if other is not page and other.get("科普")
+                      and len(lines := other.get("字段来源",{}).get("科普",[])) > k}
+            text = _line_read(initial,readings[2*k:2*k+2],others)
+            result.append((text,_gaps(text,masks[k],im.width),layout[k]))
+        return result
+
+
+def _consensus(readings):
+    """Require an unambiguous, line-for-line covering page, in either scroll order."""
+    if not 2<=len(readings)<=5 or not all(readings):
+        return None
+    longest = max(readings,key=len)
+    if len(longest)<2:
+        return None
+    supported = set()
+    confirmed = set()
+    for i,line in enumerate(longest):
+        peers = [p[i] for p in readings if len(p)>i]
+        if len(peers)<2:
+            continue
+        text,gaps,_ = line
+        for pos,word,strong in gaps:
+            if all(t==text and any((a,b)==(pos,word) for a,b,_ in g) for t,g,_ in peers):
+                if any(ok for _,g,_ in peers for a,b,ok in g if (a,b)==(pos,word)):
+                    supported.add(word)
+                    confirmed.add((i,pos,word))
+    def render(i, line):
+        text,gaps,_ = line
+        for pos,word,strong in reversed(gaps):
+            if (i,pos,word) not in confirmed and not (strong and word in supported):
+                continue
+            text=text[:pos]+word+text[pos:]
+        return text
+    output = [render(i,line) for i,line in enumerate(longest)]
+    for page in readings:
+        n = len(page)
+        part = [render(i,line) for i,line in enumerate(page)]
+        if n<2 or sum(map(len,part))<32 or part!=output[:n] or len(set(part))<2:
+            return None
+        if any(output[j:j+n]==part for j in range(1,len(output)-n+1)):
+            return None
+        for k,(_,_,(width,y)) in enumerate(page):
+            w0,y0 = longest[k][2]
+            if abs(width-w0)>.018 or abs((y-page[0][2][1])-(y0-longest[0][2][1]))>.008:
+                return None
+    return output
+
+
+def inspect(row):
+    """All reads must come from current, digest-verified originals. Preserve all vetoes."""
+    seams = row.get("科普接缝")
+    if (not seams or row.get("科普复核") or row.get("处理错误")
+            or any(s["状态"] not in ("重复页","未连接") for s in seams)):
+        return None
+    pages = row.get("证据页") or []
+    indices = [i for i,p in enumerate(pages) if p.get("科普")]
+    if not 2<=len(indices)<=5 or len(seams)!=len(indices)-1:
+        return None
+    sources = [pages[i] for i in indices]
+    identity = ("类别","编号","名称","尺寸","游戏","game","版本","version","变体","variant")
+    if (not all(sources[0].get(k) for k in ("类别","编号","名称"))
+            or any(p.get(k)!=sources[0].get(k) for p in sources for k in identity)
+            or len({"".join(p["学名"].split()) for p in sources if p.get("学名")})>1):
+        return None
+    if (any(p.get("标签页")!="万象科普" or not p.get("原图摘要") or p.get("处理错误")
+            or p.get("身份字段已修订") for p in sources)
+            or len({p["原图摘要"] for p in sources})!=len(indices)):
+        return None
+    try:
+        readings = [_read_page(p,pages) for p in sources]
+        result = _consensus(readings)
+    except Exception:
+        # Optional OCR or font backends may be unavailable. Keep both raw
+        # segments and the existing manual review prompt on any failure.
+        return None
+    if not result:
+        return None
+    text = "".join(result)
+    if text==row.get("科普"):
+        return None
+    return {"初读":row["科普"],"读数":text,"来源":[{"页":i,"行数":len(lines)}
+            for i,lines in zip(indices,readings)],"行":result}
+
+
+def prefill(groups):
+    for row in groups:
+        reading = inspect(row)
+        if reading:
+            row.update(科普复核=reading,科普=reading["读数"],描述=reading["读数"])

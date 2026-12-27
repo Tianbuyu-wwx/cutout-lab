@@ -173,6 +173,12 @@ def register(app):
             terms=[t for t in state().get("terms",[]) if t["scope"]==key and t["from"]==source]
             result=dict(page=index, options=options, source=source, terms=terms,
                         title_method=page.get("名称来源","") if field=="名称" else "",scope=key)
+            if field=="科普" and isinstance(row.get("科普复核"),dict):
+                reading=row["科普复核"]
+                raw,checked=reading.get("初读"),reading.get("读数")
+                if all(isinstance(t,str) and 0<len(t)<=12000 for t in (raw,checked)):
+                    result["overlap"]=dict(original=raw,checked=checked,
+                                           pages=[o["index"] for o in options if o["value"]])
         # Never hold the editor's lock while the OCR worker runs.
         if data.get("spelling") is True:
             if field!="名称" or row.get("版式")!="万象馆图鉴" or page.get("名称")!=row.get("名称"):

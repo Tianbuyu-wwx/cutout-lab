@@ -295,7 +295,7 @@ try {
         'src/version_store.py', 'gui/static/versions.js', 'gui/static/versions.css',
         'gui/asset_api.py', 'src/asset_tools.py', 'gui/static/assets.js', 'gui/static/assets.css',
         'src/library.py', 'src/library_import.py', 'src/image_features.py', 'src/library_match.py', 'src/delivery.py',
-        'src/title_evidence.py', 'src/library_verify.py',
+        'src/title_evidence.py', 'src/library_verify.py', 'src/edu_review.py',
         'pipeline.py', 'src/classify.py', 'src/dataset.py', 'src/ocr_desc.py', 'src/ocr_museum.py', 'src/proofdata.py', 'src/cutout.py',
         'src/hardware.py', 'src/matting.py', 'templates/ui00.json', 'templates/ui01.json', 'templates/ui02.json',
         'templates/ui03.json')

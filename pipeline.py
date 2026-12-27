@@ -35,6 +35,7 @@ from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEM
                     cutout_image, cutout_images, scale_box)
 from ocr_desc import get_ocr, limit_ocr_cpu, parse as parse_desc, parse_category
 import ocr_museum
+import edu_review
 from field_evidence import annotate, possible_gap
 import title_reread
 
@@ -327,7 +328,7 @@ def main():
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
     for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
                 SRC / "cutout.py", SRC / "matting.py", SRC / "field_evidence.py", SRC / "journal.py", SRC / "capture_watch.py",
-                SRC / "title_evidence.py", SRC / "title_reread.py",
+                SRC / "title_evidence.py", SRC / "title_reread.py", SRC / "edu_review.py",
                 *sorted((ROOT / "templates").glob("*.json"))]:
         signature.update(dep.read_bytes())
     from cutout import MODELS
@@ -634,6 +635,8 @@ def main():
         reserved.update(c.get(key) for c in captures for key in ("name", "match"))
         title_reread.prefill(museum, reserved)
         ocr_museum.apply_spacing(museum)
+        if any(r.get("科普接缝") for r in museum):
+            times.run("edu_review", edu_review.prefill, museum)
         details = [r for r in details if r["版式"] != MUSEUM] + museum
         print(f"\n万象馆合并：{n_before} → {len(museum)} 条", flush=True)
     if not captures and all("处理错误" in row for row in details):
