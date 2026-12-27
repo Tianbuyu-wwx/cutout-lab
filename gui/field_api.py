@@ -161,11 +161,12 @@ def register(app):
             rows,pages=pages_for(data["id"])
             # Never use corrections as the original transcript.
             matches=[i for i,p in enumerate(pages) if p.get("字段来源",{}).get(field) or p.get(field)]
-            index=data.get("page",matches[0] if matches else 0)
+            warnings=[i for i in matches if field in review.BASIC and review.row_warning(pages[i],field)]
+            index=data.get("page",(warnings or matches or [0])[0])
             if type(index) is not int or not 0<=index<len(pages):
                 raise ValueError("来源页无效")
             page=pages[index]
-            options=[dict(index=i,name=p.get("标签页",""),value=as_text(p.get(field)),
+            options=[dict(index=i,name=p.get("标签页",""),value=as_text(p.get(field)),row_warning=i in warnings,
                           has_box=bool(p.get("字段来源",{}).get(field) or
                                        (field=="名称" and p.get("字形复读")))) for i,p in enumerate(pages)]
             source=source_value(page,field)

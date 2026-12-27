@@ -42,6 +42,24 @@ class PortableTests(unittest.TestCase):
             self.assertFalse((root / (STEM + ".exe")).exists())
 
     @unittest.skipUnless(os.name == "nt", "requires .NET Framework")
+    def test_staging_length_and_preflight(self):
+        for length, code in ((250, 0), (264, 1)):
+            with self.subTest(length=length), tempfile.TemporaryDirectory(prefix="校对 ") as tmp:
+                root = Path(tmp)
+                package = root / "CutoutLab-1.0.0"
+                name = "app/licenses/" + "a" * (length - len(str(package/"app/licenses/LICENSE.txt"))) + "LICENSE.txt"
+                self.assertEqual(len(str(package/name)), length)
+                fixture(root, name)
+                PORTABLE["build"](root, "1.0.0")
+                files = set(root.iterdir())
+                cmd = [root / (STEM + ".exe"), "--extract-only"]
+                self.assertEqual(subprocess.run(cmd, timeout=30).returncode, code)
+                if code:
+                    self.assertEqual(set(root.iterdir()), files)
+                else:
+                    self.assertEqual((package / name).read_bytes(), b"invalid")
+
+    @unittest.skipUnless(os.name == "nt", "requires .NET Framework")
     def test_unpack_and_keep_work(self):
         with tempfile.TemporaryDirectory(prefix="Cutout 便携 ") as tmp:
             root = Path(tmp)

@@ -6,6 +6,7 @@ import math
 import re
 import unicodedata
 from PIL import Image, ImageDraw
+import info_row
 from title_evidence import Originals, file_bytes
 
 
@@ -76,6 +77,14 @@ def excerpt(page, rows, field, reread=False):
                 raise ValueError("此页没有可信字段坐标，无法局部重读")
             return dict(image=encode(im.convert("RGB")), boxes=[], raw="", notice="未记录有效坐标，显示完整页")
         boxes = [line["box"] for line in lines]
+        row = info_row.locate(im, page, field, lines)
+        if any("first_box" in line for line in lines) and (not row or boxes != [row.box]):
+            raise ValueError("整行范围与原图不符，请核对原始截图")
+        if row:
+            boxes = [row.box]
+            if reread:
+                from ocr_desc import get_ocr
+                return dict(proposal=info_row.reread(row, get_ocr().text_recognizer), boxes=boxes)
         left, top, right, bottom = zip(*boxes)
         pad = max(5,round(.35*max(b-t for b,t in zip(bottom,top))))
         x,y = max(0,min(left)-pad),max(0,min(top)-pad)
@@ -99,9 +108,14 @@ def excerpt(page, rows, field, reread=False):
         draw = ImageDraw.Draw(crop)
         for l,t,r,b in boxes:
             draw.rectangle((max(0,l-x-3),max(0,t-y-3),r-x+2,b-y+2),outline="#009e84",width=2)
+        context = {}
+        if row:
+            context["row"] = dict(warning=row.warning, first=row.first)
+            if row.warning:
+                context["row"]["image"] = encode(im.crop(row.first).convert("RGB"))
         return dict(image=encode(crop),boxes=boxes,raw="\n".join(str(l.get("raw","")) for l in lines),
                     method="、".join(dict.fromkeys(l.get("kind","OCR") for l in lines)),
-                    extent=[x,y,crop.width,crop.height],possible_gap=gap)
+                    extent=[x,y,crop.width,crop.height],possible_gap=gap, **context)
 
 
 def latin_warnings(text):

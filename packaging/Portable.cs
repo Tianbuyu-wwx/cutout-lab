@@ -27,22 +27,31 @@ internal static class Portable {
 
     static void Extract(string directory, ProgressBar progress) {
         // Only the new sibling staging folder is written. Existing user data is never replaced.
-        string work = directory + ".partial-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        // The staging name must not make an otherwise usable destination too long.
+        string work = Path.Combine(Path.GetDirectoryName(directory),
+            "cl-" + Guid.NewGuid().ToString("N").Substring(0, 12));
         string prefix = Path.GetFullPath(work) + Path.DirectorySeparatorChar;
         using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("CutoutLab.zip")) {
             if (data == null || Digest(data) != ReleaseInfo.ZipHash)
                 throw new InvalidDataException("安装包不完整，请重新下载。");
             data.Position = 0;
             using (var zip = new ZipArchive(data, ZipArchiveMode.Read)) {
-                if (Directory.Exists(work)) throw new IOException("临时目录已存在。");
+                if (Directory.Exists(work) || File.Exists(work)) throw new IOException("临时目录已存在。");
+                // Validate all entries before writing. The .NET Framework launcher uses legacy paths.
+                foreach (var item in zip.Entries) {
+                    string target = Path.Combine(directory, item.FullName);
+                    if (target.Length >= 260 || Path.GetDirectoryName(target).Length >= 248)
+                        throw new PathTooLongException("解压后的路径过长，请把 EXE 移到更短的目录。");
+                    string path = Path.GetFullPath(Path.Combine(work, item.FullName));
+                    if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                        item.FullName.IndexOf(':') >= 0 || item.Name.Length == 0)
+                        throw new InvalidDataException("压缩包路径无效。");
+                }
                 Directory.CreateDirectory(work);
                 progress.Maximum = zip.Entries.Count;
                 int count = 0;
                 foreach (var item in zip.Entries) {
                     string path = Path.GetFullPath(Path.Combine(work, item.FullName));
-                    if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                        item.FullName.IndexOf(':') >= 0 || item.Name.Length == 0)
-                        throw new InvalidDataException("压缩包路径无效。");
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     using (var input = item.Open())
                     using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {

@@ -35,6 +35,7 @@ from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEM
                     cutout_image, cutout_images, scale_box)
 from ocr_desc import get_ocr, limit_ocr_cpu, parse as parse_desc, parse_category
 import ocr_museum
+import info_row
 import edu_review
 from field_evidence import annotate, possible_gap
 import title_reread
@@ -327,7 +328,7 @@ def main():
     # 同一批次的图片顺序可以改变。模型、模板或识别逻辑变更后应重新计算。
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
     for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
-                SRC / "cutout.py", SRC / "matting.py", SRC / "field_evidence.py", SRC / "journal.py", SRC / "capture_watch.py",
+                SRC / "cutout.py", SRC / "matting.py", SRC / "field_evidence.py", SRC / "info_row.py", SRC / "journal.py", SRC / "capture_watch.py",
                 SRC / "title_evidence.py", SRC / "title_reread.py", SRC / "edu_review.py",
                 *sorted((ROOT / "templates").glob("*.json"))]:
         signature.update(dep.read_bytes())
@@ -525,6 +526,8 @@ def main():
                     "_ts": ts.isoformat() if ts else None,
                     "cutout": metrics, "首次获得文案": "", "匹配方式": "",
                 })
+                if md.get("标签页") == "基础信息":
+                    times.run("info_row", info_row.record, img, details[-1])
                 if md.get("学名初读"):
                     details[-1].update(学名=md["学名初读"], 学名间距复核=md["学名"])
                 if md.get("科普页签"):

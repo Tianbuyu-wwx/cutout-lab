@@ -137,27 +137,42 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     const live=n=>n===serial&&current()===r&&modal.open;
     async function show(page){
       const n=++serial;
-      source.replaceChildren(el('p','正在读取原图…'));notice.textContent='';
+      source.replaceChildren(el('p','正在读取原图…'));options.replaceChildren();notice.textContent='';
       const data=await request(page);
       if(!live(n))return;
       selected=data.page;
+      modal.classList.toggle('infoRowDialog',!!data.row);
       source.replaceChildren();options.replaceChildren();
       const bar=el('div','','fieldBtns');source.append(bar);
       const pick=el('select');pick.setAttribute('aria-label','选择来源页');
-      for(const o of data.options)pick.add(new Option('第 '+(o.index+1)+' 页 '+o.name,o.index));
+      for(const o of data.options)pick.add(new Option('第 '+(o.index+1)+' 页 '+o.name+(o.row_warning?' · 可能漏字':''),o.index));
       pick.value=selected;pick.onchange=()=>show(Number(pick.value)).catch(e=>notice.textContent=e.message);
       bar.append(pick);
       if(data.image){
         const img=el('img');img.alt='来源页原文';img.src='data:image/png;base64,'+data.image;
-        source.append(img);
+        const output=el('div','','fieldReadout');
+        output.setAttribute('role','status');
+        source.append(output);
+        if(data.row?.warning){
+          const strips=el('div','','fieldStrips'),first=el('img');
+          first.alt='初读范围';first.src='data:image/png;base64,'+data.row.image;
+          first.style.height=(48*(data.row.first[3]-data.row.first[1])/data.extent[3])+'px';
+          notice.textContent='初读可能漏字，请对照整行。';
+          strips.append(el('small','初读框'),first,el('small','整行'),img);
+          source.append(strips);
+        }else source.append(img);
         if(data.boxes.length){
           let full=false;
           action(bar,'查看整页',b=>{
             full=!full;img.src=full?'/api/review/'+encodeURIComponent(r.id)+'/page/'+selected+'?full=1':'data:image/png;base64,'+data.image;
+            if(data.row?.warning)img.parentElement.classList.toggle('showFull',full);
             b.textContent=full?'回到字段':'查看整页';
           });
-          action(bar,'只重读此处',async b=>{
+          const label=data.row?'重读整行':'只重读此处';
+          action(bar,label,async b=>{
             const baseline=draft.value;
+            output.replaceChildren();
+            notice.textContent=data.row?.warning?'初读可能漏字，请对照整行。':'';
             b.textContent='识别中…';
             let timeout;
             try{
@@ -167,10 +182,25 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
               if(!live(n))return;
               if(draft.value!==baseline)throw Error('已有新的输入，重读结果未覆盖');
               const line=el('div','','fieldBtns');
-              line.append(el('span','重读　'+result.proposal));
-              action(line,'选用重读',()=>set(result.proposal));
-              source.append(line);
-            }finally{clearTimeout(timeout);b.textContent='只重读此处'}
+              const text=el('span','重读　');
+              const value=result.proposal;
+              if(data.row&&value!==data.source){
+                let start=0,end=0;
+                const size=Math.min(value.length,data.source.length);
+                while(start<size&&value[start]===data.source[start])start++;
+                while(start+end<size&&value.at(-1-end)===data.source.at(-1-end))end++;
+                text.append(value.slice(0,start),el('mark',value.slice(start,value.length-end)||'〔删字〕'),value.slice(value.length-end));
+              }else text.append(value);
+              line.append(text);
+              action(line,'选用重读',()=>{
+                if(!live(n)||draft.value!==baseline)throw Error('已有新的输入，请重新核对。');
+                if(draft.value!==data.source&&draft.value!==value&&
+                   !confirm('建议值与初读不同，确定替换为重读结果？'))return;
+                set(value);
+              });
+              output.append(line);
+              source.scrollTop=0;
+            }finally{clearTimeout(timeout);b.textContent=label}
           }).id='fieldReread';
         }
       }
@@ -299,7 +329,7 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       for(const o of data.options){
         const box=el('section','',o.index===selected?'activePage':'');
         const actions=el('div','','fieldBtns');box.append(actions);
-        action(actions,'第 '+(o.index+1)+' 页',()=>show(o.index));
+        action(actions,'第 '+(o.index+1)+' 页'+(o.row_warning?' · 可能漏字':''),()=>show(o.index));
         if(o.value){
           action(actions,'选用',()=>set(o.value));
           if(key==='科普'){

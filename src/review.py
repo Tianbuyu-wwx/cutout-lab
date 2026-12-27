@@ -43,6 +43,12 @@ def revision(row, data):
     return digest.hexdigest()
 
 
+def row_warning(page, field):
+    fields = page.get("字段来源")
+    lines = fields.get(field) if isinstance(fields, dict) else None
+    return isinstance(lines, list) and any(isinstance(s, dict) and s.get("row_warning") is True for s in lines)
+
+
 def card(row, data, flags):
     rid = row.get("id") or row.get("名称") or row.get("源文件路径") or row.get("源文件")
     kind = row.get("类别","")
@@ -51,6 +57,12 @@ def card(row, data, flags):
     if not museum and (row.get("标签") or "标签" in (row.get("字段来源") or {})):
         fields = OTHER[:3]+("标签",)+OTHER[3:]
     reasons = list(flags)
+    row_warnings = []
+    if museum:
+        for field in BASIC:
+            if any(row_warning(page, field) for page in row.get("证据页") or [row]):
+                row_warnings.append(field)
+                reasons.append(field+"可能漏字，请核对整行")
     if museum and row.get("学名"):
         from field_evidence import latin_warnings
         reasons.extend(latin_warnings(row["学名"]))
@@ -74,6 +86,7 @@ def card(row, data, flags):
     if museum and not row.get("科普"):
         gaps.append("检查是否有科普入口")
     return {"missing":gaps,"id":str(rid),"kind":kind,"museum":museum,"fields":values,"flags":list(dict.fromkeys(reasons)),
+            "row_warnings":row_warnings,
             "rev":revision(row,data),"pages":[r.get("源文件","") for r in row.get("证据页") or [row]]}
 
 
