@@ -235,6 +235,7 @@ def main():
     if opt.screenshots:opt.screenshots.mkdir(parents=True,exist_ok=True)
     worker=opt.python or location/"runtime/venv/Scripts/python.exe"
     with tempfile.TemporaryDirectory(prefix="Cutout-frames ") as name:
+        name=str(Path(name).resolve(strict=True))
         server=subprocess.Popen([str(worker),"-I","-B","-X","utf8",str(Path(__file__).resolve()),
                                  "--app",str(location),"--serve",name],stdout=subprocess.PIPE)
         try:

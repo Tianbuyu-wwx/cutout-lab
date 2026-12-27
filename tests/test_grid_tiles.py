@@ -32,7 +32,8 @@ def tile(color, size=(64,64), plain=False):
 
 class GridTests(unittest.TestCase):
     def setUp(self):
-        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Windows runners may expose TEMP through an 8.3 alias. The queue stores resolved paths.
+        root=Path(self.enterContext(tempfile.TemporaryDirectory())).resolve(strict=True)
         self.folder=root/"out/uploads"
         self.cfg=root/"out/config.json"
         self.enterContext(patch.multiple(app,ROOT=root,UPLOADS=self.folder,CONFIG=self.cfg,
