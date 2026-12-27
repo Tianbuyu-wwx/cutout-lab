@@ -76,6 +76,18 @@ class ReviewTiming(unittest.TestCase):
         for value in (None,True,123,{},["off"],"ready","private"):
             self.assertEqual(self.save(ocr_memory=value),{"available":False})
 
+    def test_scheduling_is_optional_rejects_impossible_counts_and_strips_paths(self):
+        data=dict(prefetched=4,same_page=2,overlap_ms=310,min_ram_mib=6530)
+        self.assertNotIn("prefetched",self.save())
+        report=self.save(**data,samples=["private"])
+        self.assertEqual({k:report[k] for k in data},data)
+        self.assertIsNone(self.save(**{**data,"min_ram_mib":None})["min_ram_mib"])
+        self.assertEqual(self.save(prefetched=1),{"available":False})
+        for change in [dict(prefetched=5),dict(same_page=-1),dict(same_page=True),
+                       dict(min_ram_mib="private"),dict(prefetch=0),dict(overlap_ms=1501),
+                       dict(overlap_ms=5.1),dict(overlap_ms=None)]:
+            self.assertEqual(self.save(**{**data,**change}),{"available":False})
+
     def test_malformed_profile_is_not_an_application_error(self):
         for changes in (dict(batch=None),dict(peak_mib=float("nan")),dict(size=123),dict(model="private"),
                         dict(pages=-1),dict(failed=True),dict(phases={"ocr":{}}),dict(wall_ms="private"),

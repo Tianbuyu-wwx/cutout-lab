@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**[v1.8.10](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.10)** 电脑空闲时可勾选「加速文字识别」。可用内存充足时，程序会复用 OCR 推理缓冲区。每张图仍会独立识别，校对页的「处理用时」会显示本批实际状态。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
+**[v1.8.11](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.11)** 使用 BEN2 批量处理万象馆截图时，勾选「加速文字识别」，程序可以在读取当前页文字的同时抠取图标。在校对页展开「本批处理用时」，可查看实际预取页数和并行处理页数。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

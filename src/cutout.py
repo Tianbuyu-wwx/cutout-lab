@@ -217,6 +217,13 @@ class Models:
     def can_prefetch(self):
         return not self.gpu_error and (available_ram_mib() or 0) >= PARALLEL_RAM_MIN_MIB
 
+    def warm_ben2_gpu(self, plan):
+        """Same-image OCR may overlap a warm GPU session, never model loading."""
+        return bool(not self.cpu and not self.gpu_error and plan and plan.device is not None
+                    and plan.gpu_models == ("ben2",) and not plan.rotate_gpu
+                    and "ben2" not in self.gpu_disabled and self.devices.get("ben2") == plan.device
+                    and budget_healthy(self._current_budget(plan.adapter)))
+
     def rotation_batch_size(self, keys):
         if not self.plan(keys).rotate_gpu or self.gpu_error:
             return 1

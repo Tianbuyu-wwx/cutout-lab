@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -175,22 +176,52 @@ def prepare_image(path, layout):
     return recognize_image(path, load_image(path, layout))
 
 
-def prepared_images(files, layout, prefetch, can_prefetch, prepare=prepare_image):
+def prepared_images(files, layout, prefetch, can_prefetch, prepare=prepare_image, *, inline=None):
+    # Only the caller thread may run inference. Never nest GPU work in the reader.
+    inline = inline or prepare
     if not prefetch:
         for path in files:
-            yield path, prepare(path, layout)
+            yield path, inline(path, layout)
         return
     remaining = iter(files)
     with ThreadPoolExecutor(max_workers=1) as reader:
         path = next(remaining, None)
         pending = None
         while path is not None:
-            item = pending.result() if pending else prepare(path, layout)
+            item = pending.result() if pending else inline(path, layout)
             next_path = next(remaining, None)
             pending = (reader.submit(prepare, next_path, layout)
                        if next_path is not None and can_prefetch() else None)
             yield path, item
             path = next_path
+
+
+def read_with_icon(path, decoded, read, infer):
+    """Both readers operate on a fully decoded, read-only image. Commit only after both finish."""
+    key, _, prepared, _ = decoded
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(read, path, decoded)
+        try:
+            icon = infer(prepared[0], key)
+        except Exception as exc:
+            # The regular per-page error handler keeps any usable OCR and reports the failure.
+            icon = exc
+        return pending.result(), icon
+
+
+def overlap_ms(left, right):
+    """Intersect two chronological series of non-overlapping spans on the same clock."""
+    i = j = 0
+    overlap = 0
+    while i < len(left) and j < len(right):
+        a, b = left[i]
+        c, d = right[j]
+        overlap += max(0, min(b, d) - max(a, c))
+        if b <= d:
+            i += 1
+        else:
+            j += 1
+    return round(1000 * overlap)
 
 
 def staged_cutouts(images, engine, mode, size, read=recognize_image, infer=cutout_images):
@@ -241,6 +272,17 @@ class BatchTimes:
         self.start = time.perf_counter()
         self.spans = {}
         self.first = None
+        self.prefetched = 0
+        self.same_page = 0
+        self.min_ram = None
+
+    def sample_ram(self, ram):
+        if ram is not None:
+            self.min_ram = ram if self.min_ram is None else min(self.min_ram, ram)
+
+    def scheduling(self):
+        return dict(prefetched=self.prefetched, same_page=self.same_page, min_ram_mib=self.min_ram,
+                    overlap_ms=overlap_ms(self.spans.get("ocr", ()), self.spans.get("cutout", ())))
 
     def run(self, phase, fn, *args, **kwargs):
         start = time.perf_counter()
@@ -273,6 +315,16 @@ def ocr_thread_budget(requested, mode, model, processors, available_mib):
 def allow_ocr_buffers(threads, available_mib):
     # Only the opt-in fast path can exceed two threads. Leave room for model loading.
     return threads > 2 and (available_mib or 0) >= 6144
+
+
+def can_share_page(args, plan, engine, decoded, ram):
+    """Keep the one-page optimization independent of the next-page RAM budget."""
+    key, _, data, error = decoded
+    return bool(args.fast_ocr and not args.cpu and args.mode == "auto" and args.model == "single_ben2"
+                and not (args.no_prefetch or args.defer_pages or args.reuse_subject)
+                and key == "D" and not error and data and data[0].width * data[0].height <= 3840 * 2160
+                and (ram or 0) >= 6144 and (os.cpu_count() or 0) >= 8
+                and ocr_memory_mode() == "active" and engine.warm_ben2_gpu(plan))
 
 
 def main():
@@ -330,7 +382,6 @@ def main():
     details, captures = [], []
     # Keep icons from the last committed batch intact if this run is stopped.
     from journal import Journal
-    import os
     # 同一批次的图片顺序可以改变。模型、模板或识别逻辑变更后应重新计算。
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
     for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
@@ -351,6 +402,7 @@ def main():
     batch = signature.hexdigest()
     from hardware import available_ram_mib
     available = available_ram_mib()
+    times.sample_ram(available)
     ocr_threads = ocr_thread_budget(args.fast_ocr, args.mode, args.model, os.cpu_count(), available)
     progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
                               args.cpu, args.defer_pages, ocr_threads, 3])
@@ -451,21 +503,36 @@ def main():
             print(f"  · {plan.reason}，使用 CPU 串行。", flush=True)
         if plan.rotate_gpu:
             print(f"  · 模型分批轮换，每组最多 {engine.rotation_batch_size(MODES[args.model])} 张。", flush=True)
-        print(f"  · 每次推理 1 张，后台预取 {prefetch} 张。", flush=True)
+        print(f"  · 每次推理 1 张，计划后台预取 {prefetch} 张。", flush=True)
     def decode(path, layout):
         return times.run("decode_layout",load_image,path,layout)
     def read(path, item):
         return times.run("ocr",recognize_image,path,item)
+    def ahead(path, layout):
+        times.prefetched += 1
+        return decode(path, layout)
+    def can_queue():
+        times.sample_ram(available_ram_mib())
+        return engine.can_prefetch()
+    def inline(path, layout):
+        item = decode(path, layout)
+        ram = available_ram_mib()
+        times.sample_ram(ram)
+        if can_share_page(args, plan, engine, item, ram):
+            times.same_page += 1
+            return read_with_icon(path, item, read, lambda img, key:
+                times.run("cutout", cutout_image, img, key, engine.predict, mode=args.model, size=args.size))
+        return read(path, item), None
     if args.reuse_subject:
         print("  · 相同主体复用"+("已启用，每页独立 OCR" if reuse else "不可用，按原流程处理"), flush=True)
     if plan and plan.rotate_gpu:
-        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch, prepare=decode)
+        images = prepared_images(pending, args.layout, prefetch, can_queue, prepare=ahead, inline=decode)
         staged_images = staged_cutouts(images, engine, args.model, args.size, read,
             lambda *a,**kw: times.run("rotate",cutout_images,*a,**kw))
     else:
-        images = prepared_images(pending, args.layout, prefetch, engine.can_prefetch,
-                                 prepare=lambda p,l:read(p,decode(p,l)))
-        staged_images = ((path, prepared, None) for path, prepared in images)
+        images = prepared_images(pending, args.layout, prefetch, can_queue,
+                                 prepare=lambda p,l:(read(p,ahead(p,l)),None), inline=inline)
+        staged_images = ((path, prepared, icon) for path, (prepared, icon) in images)
     def with_history():
         for path in files:
             if path in ready:
@@ -663,7 +730,7 @@ def main():
     print(f"主体处理 {counts['subjects']}，复用 {counts['reused']}，补算 {counts['retries']}，成品记录 {len(details)}")
     try:
         from hardware import process_peak_mib
-        profile = dict(**counts, batch=meta.get("import_id"), peak_mib=process_peak_mib(),
+        profile = dict(**counts, **times.scheduling(), batch=meta.get("import_id"), peak_mib=process_peak_mib(),
                        wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
                        model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cpu=args.cpu or assisted,
                        ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),

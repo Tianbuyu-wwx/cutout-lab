@@ -69,6 +69,17 @@ def current_timing():
             if data["ocr_memory"] not in ("active","off","fallback"):
                 return None
             result["ocr_memory"]=data["ocr_memory"]
+        schedule = ("prefetched", "same_page", "overlap_ms", "min_ram_mib")
+        if any(key in data for key in schedule):
+            for key in schedule:
+                value = number(data[key], key == "min_ram_mib")
+                if value is not None and type(value) is not int:
+                    return None
+                result[key] = value
+            if (result["prefetched"] + result["same_page"] > max(0, result["pages"] - 1)
+                    or (result["prefetched"] and not result["prefetch"])
+                    or result["overlap_ms"] > result["wall_ms"]):
+                return None
         return dict(available=True,phases=phases,model=data["model"],fallback=data["fallback"],
                     first_ms=number(data.get("first_ms"),True),peak_mib=number(data.get("peak_mib"),True),**result)
     except (KeyError,ValueError,AttributeError,TypeError,OSError,OverflowError,RecursionError):

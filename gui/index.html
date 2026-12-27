@@ -187,7 +187,7 @@
       </select></label>
       <label>输出尺寸<select id="size"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1024 × 1024</option></select></label>
       <label class="check"><input type="checkbox" id="resumeJob" checked>续跑未完成的同批任务</label>
-      <label class="check" title="仅自动模式。最多使用一半逻辑处理器，上限 8 线程。启动时可用内存不足 4 GiB 保持低负载，达到 6 GiB 且超过 2 线程时复用 OCR 推理缓冲区。"><input type="checkbox" id="fastOcr">加速文字识别（增加 CPU 和内存占用）</label>
+      <label class="check" title="仅自动模式，最多使用一半逻辑处理器，上限 8 线程。启动时可用内存不足 4 GiB 保持低负载。达到 6 GiB 且超过 2 线程时可复用缓冲区。万象馆使用 BEN2 时，设备条件允许可同时识别和抠图。"><input type="checkbox" id="fastOcr">加速文字识别（增加 CPU 和内存占用）</label>
       <label class="check" title="仅万象馆身份完整且主体像素完全相同时复用，每页文字照常读取"><input type="checkbox" id="reuseSubject">复用相同主体的抠图</label>
       <label class="check" title="仅 BEN2，先有清晰且身份一致的基础页才延后科普页。要保留原图，拆分后可单独重跑"><input type="checkbox" id="deferPages">科普副图按需补算（BEN2）</label>
       <details class="gpu-budget" data-gpu-budget>

@@ -89,11 +89,15 @@ async function batchReceipt(host){
       const p=await resp.json();
       if(!resp.ok||!p.available){message('本批没有可用的计时数据。导入的工作包不沿用其他批次的用时。');return}
       message(p.model+' · '+p.size+' px · '+p.pages+' 页 · 处理失败 '+p.failed+' 条'+
-        (p.fallback?' · 发生设备回退':'')+' · 预取 '+p.prefetch+
+        (p.fallback?' · 发生设备回退':'')+' · 计划预取 '+p.prefetch+' 页'+
         (p.ocr_threads?' · OCR 线程上限 '+p.ocr_threads:'')+
         (p.ocr_memory?' · OCR 缓冲复用'+({active:'已启用',off:'未启用',fallback:'已回退'})[p.ocr_memory]:''));
       message('总用时 '+seconds(p.wall_ms)+' · 首张 '+seconds(p.first_ms)+' · 进程峰值 '+
         (p.peak_mib?p.peak_mib+' MiB':'未记录'));
+      if(p.prefetched!=null){
+        message('实际预取 '+p.prefetched+' 页 · 同页并行 '+p.same_page+' 页 · 文字识别与抠图重叠 '+
+          seconds(p.overlap_ms)+' · 调度时最低可用内存 '+(p.min_ram_mib==null?'未记录':p.min_ram_mib+' MiB'));
+      }
       const table=document.createElement('table');table.className='reviewTimings';
       const row=(values,tag)=>{
         const tr=table.insertRow();
