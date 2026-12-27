@@ -316,6 +316,16 @@ def ocr_thread_budget(requested, mode, model, processors, available_mib):
     return min(2, half)
 
 
+def cutout_threads(requested, model, plan, processors, available_mib):
+    """Choose once before loading the model. A GPU fallback keeps its original budget."""
+    if model == ASSISTED_MODE or (available_mib or 0) < 4096:
+        return 2
+    if (requested and model == "single_ben2" and plan is not None and not plan.gpu_models
+            and not plan.rotate_gpu and (processors or 0) >= 16 and available_mib >= 8192):
+        return 8
+    return 4
+
+
 def allow_ocr_buffers(threads, available_mib):
     # Only the opt-in fast path can exceed two threads. Leave room for model loading.
     return threads > 2 and (available_mib or 0) >= 6144
@@ -352,6 +362,7 @@ def main():
     ap.add_argument("--reuse-subject", action="store_true", help="万象馆相同主体复用，默认逐页")
     ap.add_argument("--defer-pages", action="store_true", help="BEN2 已有完整基础页时，科普副页仅在检索需要时补算")
     ap.add_argument("--no-prefetch", action="store_true", help="停用下一页预读取")
+    ap.add_argument("--fast-cpu", action="store_true", help="试用：自动 BEN2 在纯 CPU、至少 16 逻辑处理器和可用 8 GiB 内存时使用 8 线程")
     ap.add_argument("--fast-ocr", action="store_true", help="自动模式最多用 8 个 OCR 线程，超过 2 线程且可用内存至少 6 GiB 时复用推理缓冲区")
     args = ap.parse_args()
 
@@ -408,7 +419,7 @@ def main():
     times.sample_ram(available)
     ocr_threads = ocr_thread_budget(args.fast_ocr, args.mode, args.model, os.cpu_count(), available)
     progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
-                              args.cpu, args.defer_pages, ocr_threads, 3])
+                              args.cpu, args.defer_pages, ocr_threads, 3] + (["fast_cpu"] if args.fast_cpu else []))
     pending, ready, keys_by_path = [], {}, {}
     for f in files:
         try:
@@ -430,10 +441,16 @@ def main():
     used_icons = {(record.get("图标") or "").casefold() for record in dataset_mod.load()["details"]}
     used_icons.update(p.name.casefold() for p in OUT.glob("*.png"))
     assisted = args.mode == "auto" and args.model == ASSISTED_MODE
-    limited = (available_ram_mib() or 0) < 4096
+    memory = available_ram_mib()
+    limited = (memory or 0) < 4096
     engine = Models(cpu=args.cpu or assisted, resident_gpu=args.resident_gpu, threads=2 if assisted or limited else 4)
     backup_name = dataset_mod.backup()
     plan = engine.plan(MODES[args.model]) if args.mode == "auto" else None
+    # Planning never creates an inference session. Keep its GPU decision intact.
+    threads = cutout_threads(args.fast_cpu, args.model, plan, os.cpu_count(), memory)
+    engine.threads = threads
+    if args.fast_cpu:
+        print("CPU 抠图加速已启用（8 线程）" if threads == 8 else "未启用 CPU 抠图加速，沿用原设备和负载设置", flush=True)
     prefetch = plan.prefetch if plan and not args.no_prefetch and not limited else 0
     warned_gpu = False
     reuse = bool(args.reuse_subject and plan and not limited and not plan.rotate_gpu and not assisted)
@@ -735,7 +752,7 @@ def main():
         from hardware import process_peak_mib
         profile = dict(**counts, **times.scheduling(), batch=meta.get("import_id"), peak_mib=process_peak_mib(),
                        wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
-                       model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cpu=args.cpu or assisted,
+                       model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cutout_threads=threads, cpu=args.cpu or assisted,
                        ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
                        failed=sum(bool(d.get("处理错误")) for d in details))
         with dataset_mod.atomic_path(OUT/"_timing.json") as tmp:

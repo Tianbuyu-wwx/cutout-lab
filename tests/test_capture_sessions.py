@@ -336,7 +336,7 @@ class SessionTests(unittest.TestCase):
         fields=dict(类别="鱼",名称="鱼甲",编号="001")
         output=self.root/"result"
         argv=["pipeline.py",str(self.ext),"--output",str(output),"--model","single_ben2",
-              "--layout","museum","--reuse-subject","--cpu","--fast-ocr"]
+              "--layout","museum","--reuse-subject","--cpu","--fast-ocr","--fast-cpu"]
         with patch.object(sys,"argv",argv),patch.object(dataset,"DATA",output),patch.object(dataset,"HIST",output/"hist"),\
                 patch.object(pipeline,"OUT",output),patch("pipeline.resolve_layout",return_value=("D",1,[])),\
                 patch("pipeline.ocr_museum.parse",side_effect=[dict(fields,简介="原文"),dict(fields,科普="全文")]) as read,\
@@ -356,6 +356,7 @@ class SessionTests(unittest.TestCase):
             profile=json.loads((output/"_timing.json").read_text())
             self.assertEqual(profile["reused"],1)
             self.assertEqual(profile["ocr_threads"],8)
+            self.assertEqual(profile["cutout_threads"],8)
             self.assertNotIn("鱼甲",json.dumps(profile,ensure_ascii=False))
 
 

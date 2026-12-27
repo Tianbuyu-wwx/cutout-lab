@@ -786,6 +786,17 @@ class CutoutRegressionTests(unittest.TestCase):
                 self.assertIn("512", launch.call_args.args[0])
                 self.assertEqual(launch.call_args.kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.assertNotIn("--fast-ocr", launch.call_args.args[0])
+                self.assertNotIn("--fast-cpu", launch.call_args.args[0])
+                for mode, model, requested, expected in [
+                        ("auto", "single_ben2", True, True), ("auto", "single_ben2", "true", False),
+                        ("auto", "single_ben2", 1, False), ("auto", "single_ben2", False, False),
+                        ("auto", "fuse_vote", True, False), ("assisted", "single_ben2", True, False),
+                        ("manual", "single_ben2", True, False)]:
+                    response = client.post("/api/runall", json={"folder":folder, "mode":mode,
+                                                                 "model":model, "fast_cpu":requested})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual("--fast-cpu" in launch.call_args.args[0], expected)
+                    self.assertNotIn("--fast-ocr", launch.call_args.args[0])
                 for mode, requested, expected in [("auto",True,True),("manual",True,False),("auto","true",False)]:
                     response = client.post("/api/runall", json={"folder": folder, "mode": mode, "fast_ocr": requested})
                     self.assertEqual(response.status_code, 200)

@@ -118,6 +118,9 @@
 <link rel="stylesheet" href="/static/gpu-budget.css">
 <script src="/static/gpu-budget.js" defer></script>
 <link rel="stylesheet" href="/static/studio.css">
+<link rel="stylesheet" href="/static/recording.css">
+<script src="/static/recording-samples.js" defer></script>
+<script src="/static/recording.js" defer></script>
 <link rel="stylesheet" href="/static/library.css">
 <link rel="stylesheet" href="/static/projects.css">
 <link rel="stylesheet" href="/static/versions.css">
@@ -141,10 +144,53 @@
   </div>
 </header>
 <main>
+<input id="recordingFile" type="file" accept=".mp4,.webm,.mov,.m4v" hidden>
+<dialog id="recordingDialog" aria-labelledby="recTitle">
+  <header class="recHead">
+    <div><h2 id="recTitle">录屏选帧</h2><span id="recInfo">正在读取录屏…</span></div>
+    <button id="recClose" aria-label="关闭录屏选帧">关闭</button>
+  </header>
+  <div class="recBody">
+    <div class="recLeft">
+      <div class="recViewer">
+        <video id="recVideo" muted playsinline preload="auto" controls controlslist="nodownload noremoteplayback" disablepictureinpicture disableremoteplayback></video>
+        <div id="recBusy" hidden><span id="recPhase"></span><progress id="recProgress"></progress><button id="recStop">停止</button></div>
+      </div>
+      <div class="recTime"><output id="recTime">00:00:00.000</output>
+        <button id="recPrev" title="回退 0.1 秒">−0.1 秒</button><button id="recNext" title="前进 0.1 秒">+0.1 秒</button>
+        <button id="recKeep">保留当前帧</button>
+      </div>
+      <fieldset class="recRange">
+        <legend>选帧范围</legend>
+        <div class="recControls">
+          <label>起点（秒）<input id="recFrom" type="number" min="0" step="0.001" value="0"></label>
+          <button id="recIn">设为起点</button>
+          <label>终点（秒）<input id="recTo" type="number" min="0" step="0.001"></label>
+          <button id="recOut">设为终点</button>
+        </div>
+        <p>先预览并避开聊天和其他窗口。每次分析一段，最长 2 分钟。</p>
+        <button id="recScan" class="primary">查找稳定画面</button>
+      </fieldset>
+    </div>
+    <div class="recRight">
+      <div class="recListHead"><b id="recCount">候选画面</b><button id="recAll">全选</button></div>
+      <button id="recGap" hidden title="跳到没有稳定候选的画面，检查快翻或动画">回看未选片段</button>
+      <div id="recList" tabindex="0" aria-label="按时间排序的候选帧"></div>
+      <p>点击缩略图回看。短暂停留或动画可能漏选，可暂停后手动补帧。</p>
+    </div>
+  </div>
+  <footer class="recFoot">
+    <span id="recStatus" role="status">录屏留在本机。只有勾选的画面会保存为原尺寸 PNG。</span>
+    <button id="recAdd" class="primary">加入待处理</button>
+  </footer>
+</dialog>
   <input id="imageFiles" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp" multiple hidden>
   <input id="bundleFile" type="file" accept=".zip" hidden>
   <div class="pagehead"><div><h1 id="inputLabel">图片导入</h1><span id="stat" role="status">正在读取待处理列表…</span></div>
-    <button id="importBundleBtn" data-ico="box">打开成果包</button>
+    <div class="recEntry">
+      <button id="recordingOpen" title="从本地录屏中选出稳定画面">录屏选帧 <small>试用</small></button>
+      <button id="importBundleBtn" data-ico="box">打开成果包</button>
+    </div>
   </div>
   <p class="input-warnings hidden" id="inputWarnings" role="status"></p>
   <section id="empty">
@@ -188,6 +234,7 @@
       <label>输出尺寸<select id="size"><option value="256">256 × 256</option><option value="512" selected>512 × 512</option><option value="1024">1024 × 1024</option></select></label>
       <label class="check"><input type="checkbox" id="resumeJob" checked>续跑未完成的同批任务</label>
       <label class="check" title="仅自动模式，最多使用一半逻辑处理器，上限 8 线程。启动时可用内存不足 4 GiB 保持低负载。达到 6 GiB 且超过 2 线程时可复用缓冲区。万象馆使用 BEN2 时，设备条件允许可同时识别和抠图。"><input type="checkbox" id="fastOcr">加速文字识别（增加 CPU 和内存占用）</label>
+      <label class="check" title="仅自动 BEN2 使用 CPU 时生效。至少 16 个逻辑处理器、可用内存达到 8 GiB 时使用 8 线程。增加 CPU 负载，不改变 GPU 选择。"><input type="checkbox" id="fastCpu" autocomplete="off">CPU 抠图加速（试用）</label>
       <label class="check" title="仅万象馆身份完整且主体像素完全相同时复用，每页文字照常读取"><input type="checkbox" id="reuseSubject">复用相同主体的抠图</label>
       <label class="check" title="仅 BEN2，先有清晰且身份一致的基础页才延后科普页。要保留原图，拆分后可单独重跑"><input type="checkbox" id="deferPages">科普副图按需补算（BEN2）</label>
       <details class="gpu-budget" data-gpu-budget>
@@ -340,6 +387,7 @@ async function updateInputs(url, options, warnings=[]){
     inputWarnings([...warnings, ...(result.errors || [])]);
     if(result.added) $('stat').textContent += ' · 新增 '+result.added+' 张';
     if(result.duplicates) $('stat').textContent += ` · 已跳过 ${result.duplicates} 张重复图片`;
+    return result;
   }catch(error){
     inputWarnings([...warnings, error.message]);
     $('stat').textContent = '载入失败';
@@ -479,7 +527,7 @@ async function readDirectory(entry, files){
   window.addEventListener(t, e=>{
     if(!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
     e.preventDefault();
-    if(document.querySelector('#libraryDialog[open]')){e.dataTransfer.dropEffect='none';return}
+    if(document.querySelector('#libraryDialog[open],#recordingDialog[open]')){e.dataTransfer.dropEffect='none';return}
     e.dataTransfer.dropEffect = 'copy';
     document.body.classList.add('file-drag');
   });
@@ -493,7 +541,7 @@ window.addEventListener('drop', async e=>{
   if(!files.length && !dragged.length) return;
   e.preventDefault();
   document.body.classList.remove('file-drag');
-  if(document.querySelector('#libraryDialog[open]'))return;
+  if(document.querySelector('#libraryDialog[open],#recordingDialog[open]'))return;
   if(timer || launching) return;
   const entries = dragged.map(item=>item.webkitGetAsEntry?.());
   if(files.length === 1 && !entries[0]?.isDirectory && /\.zip$/i.test(files[0].name)){
@@ -520,7 +568,15 @@ window.addEventListener('drop', async e=>{
 $('change').onclick = () => {if(confirm('清空待处理列表？原图和已生成的成品会保留。')) updateInputs('/api/reset', {method:'POST'});};
 $('reload').onclick = () => updateInputs('/api/inputs/rescan', {method:'POST'});
 
+function syncFastCpu(busy=false){
+  const eligible=$('runMode').value==='auto' && $('mode').value==='single_ben2';
+  $('fastCpu').disabled=busy || !eligible;
+  if(!eligible) $('fastCpu').checked=false;
+}
+$('mode').addEventListener('change',()=>syncFastCpu());
+syncFastCpu();
 $('runMode').onchange = () => {
+  syncFastCpu();
   $('mode').disabled = $('runMode').value !== 'auto';
   $('fastOcr').disabled = $('runMode').value !== 'auto';
   if($('fastOcr').disabled) $('fastOcr').checked=false;
@@ -529,8 +585,9 @@ $('runMode').onchange = () => {
 let timer = null, launching = false;
 function lockInputs(busy){
   document.body.classList.toggle('pending',busy);
-  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
+  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #recordingOpen, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
   if(!busy) $('mode').disabled=$('runMode').value!=='auto';
+  syncFastCpu(busy);
   $('fastOcr').disabled=busy || $('runMode').value!=='auto';
 }
 $('run').onclick = async () => {
@@ -546,7 +603,7 @@ $('run').onclick = async () => {
   $('stat').textContent = '启动中…';
   try {
   const r = await (await fetch('/api/runall',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,fast_ocr:$('fastOcr').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
+    body:JSON.stringify({resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,fast_ocr:$('fastOcr').checked,fast_cpu:$('fastCpu').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
   if(r.error){
     $('stat').textContent = r.error;
     $('log').textContent = r.error;

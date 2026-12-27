@@ -1,0 +1,288 @@
+// Local file only. Never pass the video, its path, sound or unselected frames to Flask.
+(()=>{
+  const S=RecordingSamples, dialog=$('recordingDialog'), video=$('recVideo'), picker=$('recordingFile');
+  const list=$('recList'), status=$('recStatus'), progress=$('recProgress');
+  const from=$('recFrom'),to=$('recTo'),maxBytes=96*1024*1024;
+  const sample=document.createElement('canvas'),thumb=document.createElement('canvas');
+  sample.width=S.width;sample.height=S.height;thumb.width=320;
+  const ctx=sample.getContext('2d',{willReadFrequently:true});
+  let session=0,url='',items=[],task=null,posting=false,duration=0,ready=false,seekable=false;
+  const notice=(text,bad=false)=>{status.textContent=text;status.classList.toggle('problem',bad);};
+  let skipped=[],nextGap=0;
+  const gaps=()=>S.gaps(skipped.filter(inRange));
+  const chosen=()=>items.filter(x=>x.selected);
+  const time=()=>Math.max(0,Math.floor((video.currentTime||0)*1000));
+  const inRange=ms=>!seekable||(ms>=Math.round(from.valueAsNumber*1000)&&
+    ms<Math.round(to.valueAsNumber*1000)&&from.valueAsNumber>=0&&Math.round(to.valueAsNumber*1000)<=duration);
+  const blocked=()=>!!task||posting;
+  function buttons(){
+    const lock=blocked()||!ready;
+    for(const id of ['recPrev','recNext','recFrom','recTo','recIn','recOut','recScan'])
+      $(id).disabled=lock||!seekable;
+    $('recKeep').disabled=lock;
+    $('recClose').disabled=posting;
+    const missed=gaps().length;
+    $('recGap').hidden=!missed;
+    $('recGap').disabled=lock||!seekable||!missed;
+    $('recGap').textContent='回看未选片段（'+missed+'）';
+    const count=chosen().length;
+    $('recCount').textContent='候选画面 '+items.length;
+    const available=items.filter(item=>inRange(item.ms)).length;
+    $('recAll').disabled=lock||!available;
+    $('recAll').textContent=count&&count===available?'清空选择':'全选';
+    $('recAdd').disabled=lock||count===0||chosen().some(x=>!inRange(x.ms));
+    $('recAdd').textContent=count?'加入待处理（'+count+'）':'加入待处理';
+    list.inert=blocked();
+  }
+  function render(){
+    items.sort((a,b)=>a.ms-b.ms);
+    list.replaceChildren();
+    for(const item of items){
+      const row=document.createElement('div'),button=document.createElement('button');
+      const img=document.createElement('img'),label=document.createElement('label');
+      const box=document.createElement('input'),when=document.createElement('span'),info=document.createElement('small');
+      row.className='recItem';button.className='recThumb';
+      when.className='recStamp';when.textContent=S.clock(item.ms);
+      box.type='checkbox';box.disabled=!inRange(item.ms);box.checked=item.selected;box.id='recPick'+item.ms;
+      label.htmlFor=box.id;info.textContent=!inRange(item.ms)?'范围外':item.manual?'手动保留':'稳定 '+((item.to-item.from)/1000).toFixed(2)+' 秒';
+      button.setAttribute('aria-label','回看 '+when.textContent);
+      button.disabled=!seekable;
+      img.src=item.thumb;img.alt='';button.append(img);label.append(when,info);
+      box.onchange=()=>{item.selected=box.checked;buttons();};
+      button.onclick=()=>jump(item.ms);
+      row.append(box,button,label);list.append(row);
+    }
+    buttons();
+  }
+  function jump(ms){
+    if(blocked()||!seekable)return;
+    video.pause();video.currentTime=Math.max(0,Math.min(duration-1,ms))/1000;
+  }
+  function check(signal){
+    if(signal.aborted)throw new DOMException('操作已取消','AbortError');
+  }
+  function seek(ms,signal){
+    check(signal);
+    if(!video.seeking&&video.readyState>=2&&Math.abs(time()-ms)<=1)return Promise.resolve();
+    return new Promise((resolve,reject)=>{
+      const finish=error=>{
+        clearTimeout(deadline);
+        signal.removeEventListener('abort',stop);
+        video.removeEventListener('seeked',done);
+        video.removeEventListener('error',fail);
+        if(error)reject(error);else resolve();
+      };
+      const fail=()=>finish(Error('无法读取 '+S.clock(ms)+'，请缩短区段或改用手动选帧。'));
+      const stop=()=>finish(new DOMException('已停止','AbortError'));
+      const done=()=>{
+        if(video.seeking)return;
+        if(video.readyState<2||Math.abs(time()-ms)>35)return fail();
+        finish();
+      };
+      const deadline=setTimeout(fail,6000);
+      video.addEventListener('seeked',done);
+      video.addEventListener('error',fail);
+      signal.addEventListener('abort',stop,{once:true});
+      try{video.currentTime=ms/1000;}catch{fail();}
+    });
+  }
+  function validSize(w,h){
+    return w>0&&h>0&&w*h<=4096*2160&&Math.max(w,h)<=4096;
+  }
+  function read(ms){
+    if(!validSize(video.videoWidth,video.videoHeight))throw Error('画面尺寸异常或超过 4K。');
+    if(video.readyState<2||video.seeking)throw Error('画面还在载入，请暂停后重试。');
+    ctx.drawImage(video,0,0,S.width,S.height);
+    return S.describe(ctx.getImageData(0,0,S.width,S.height).data,ms);
+  }
+  function preview(){
+    thumb.height=Math.max(1,Math.min(480,Math.round(thumb.width*video.videoHeight/video.videoWidth)));
+    thumb.getContext('2d').drawImage(video,0,0,thumb.width,thumb.height);
+    return thumb.toDataURL('image/jpeg',.86);
+  }
+  async function capture(expected){
+    const canvas=document.createElement('canvas');
+    try{
+      canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+      const plane=canvas.getContext('2d',{willReadFrequently:true});
+      plane.drawImage(video,0,0);
+      if(expected!==undefined){
+        if(!window.crypto?.subtle)throw Error('无法核对完整画面，请手动保留所需帧。');
+        const pixels=plane.getImageData(0,0,canvas.width,canvas.height).data;
+        const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',pixels));
+        if(expected===null)return digest;
+        if(!digest.every((byte,i)=>byte===expected[i]))
+          throw Error('原尺寸画面与预览不一致，未导入。请手动保留该帧。');
+      }
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if(!blob)throw Error('无法导出画面，请检查内存或减小录屏分辨率。');
+      return blob;
+    }finally{canvas.width=canvas.height=0;}
+  }
+  function showPhase(text,value,total){
+    $('recPhase').textContent=text;
+    progress.max=total;progress.value=value;
+  }
+  async function run(fn){
+    if(blocked()||!ready)return;
+    const owner=session;
+    const controller=new AbortController();
+    task=controller;
+    video.pause();video.controls=false;video.inert=true;
+    $('recBusy').hidden=false;$('recStop').hidden=false;
+    showPhase('准备画面…',0,1);buttons();
+    try{await fn(controller.signal);}
+    catch(e){
+      if(owner===session)notice(e.name==='AbortError'?'已停止，保留上一次的选择。':e.message,true);
+    }finally{
+      if(owner===session){
+        task=null;posting=false;video.inert=false;video.controls=true;
+        $('recBusy').hidden=true;buttons();
+      }
+    }
+  }
+  $('recScan').onclick=()=>run(async signal=>{
+    const start=Math.round(from.valueAsNumber*1000),end=Math.round(to.valueAsNumber*1000);
+    const times=S.times(start,end,duration);
+    const groups=new S.Holds();
+    const begin=performance.now();
+    for(const [i,ms] of times.entries()){
+      showPhase('分析 '+S.clock(ms)+' · '+(i+1)+' / '+times.length,i+1,times.length);
+      await seek(ms,signal);check(signal);
+      groups.add(read(ms));
+      if(groups.truncated)break;
+      if(performance.now()-begin>120000)throw Error('分析超过两分钟，已停止。请缩短区段。');
+    }
+    groups.finish();
+    // Preserve manual picks and previous selections within this interval only.
+    const keep=items.filter(x=>x.ms>=start&&x.ms<end&&(x.manual||x.selected));
+    const fresh=[];
+    for(const [i,entry] of groups.pages.entries()){
+      const ms=entry.sample.ms;
+      if(keep.some(x=>x.ms===ms))continue;
+      if(keep.length+fresh.length>=S.maxItems){groups.truncated=true;break;}
+      showPhase('核对画面 '+(i+1)+' / '+groups.pages.length,i+1,groups.pages.length);
+      await seek(ms,signal);check(signal);
+      const actual=read(ms);
+      if(!S.same(entry.sample,actual))throw Error('时间定位不稳定，请暂停后手动保留画面。');
+      const digest=await capture(null);check(signal);
+      fresh.push({...entry,ms,digest,thumb:preview(),selected:false});
+    }
+    check(signal);
+    skipped=groups.skipped;nextGap=0;
+    items=keep.concat(fresh);render();
+    if(groups.truncated)notice('候选已满，请分段处理并检查末尾是否漏页。',true);
+    else if(!items.length)notice('这段没有找到稳定画面，请暂停到合适位置并手动保留。');
+    else notice('已找到 '+fresh.length+' 张候选。请回看并勾选，确认没有私人内容。');
+  });
+  $('recKeep').onclick=()=>run(async signal=>{
+    const ms=time();
+    if(!inRange(ms))throw Error('当前帧不在选定范围内，请先调整起点或终点。');
+    if(items.length>=S.maxItems&&!items.some(x=>x.ms===ms))
+      throw Error('候选已满，请先加入选中的画面，再另选区段。');
+    const sample=read(ms),thumb=preview();
+    const manual=await capture();check(signal);
+    if(items.reduce((sum,x)=>sum+(x.ms!==ms&&x.manual?x.manual.size:0),0)+manual.size>maxBytes)
+      throw Error('手动帧合计超过 96 MiB，请先导入已选择的画面。');
+    items=items.filter(x=>x.ms!==ms);
+    items.push({ms,sample,thumb,manual,selected:true});
+    render();notice('已保留 '+S.clock(ms)+'。取消勾选即可排除。');
+    document.getElementById('recPick'+ms)?.scrollIntoView({block:'nearest'});
+  });
+  $('recAdd').onclick=()=>run(async signal=>{
+    const picks=chosen(), files=[];
+    if(!picks.length||timer||launching||loadingInputs)throw Error('请等待当前操作结束后再导入。');
+    if(picks.some(item=>!inRange(item.ms)))throw Error('请重新核对选帧范围。');
+    let size=0;
+    for(const [i,item] of picks.entries()){
+      showPhase('生成原尺寸 PNG · '+(i+1)+' / '+picks.length,i+1,picks.length);
+      let blob=item.manual;
+      if(!blob){
+        await seek(item.ms,signal);check(signal);
+        if(!S.same(read(item.ms),item.sample))throw Error('画面与预览不一致，未导入。请手动保留该帧。');
+        blob=await capture(item.digest);check(signal);
+      }
+      size+=blob.size;
+      if(size>maxBytes)throw Error('所选帧合计超过 96 MiB，请减少勾选数量，分批导入。');
+      files.push(new File([blob],'录屏-'+S.clock(item.ms).replaceAll(':','-')+'.png',{type:'image/png'}));
+    }
+    check(signal);
+    posting=true;$('recStop').hidden=true;buttons();
+    showPhase('加入待处理…',1,1);
+    const reply=await addInputs([],files);
+    if(!reply)throw Error('未收到导入确认，请关闭窗口核对待处理列表后再试。');
+    if(reply.added!==files.length){
+      if(!reply.added)throw Error('导入失败，请检查保存目录的可写权限和剩余空间。');
+      // The queue reports exactly which files made it. Never retry a partial commit silently.
+      inputWarnings(['只导入了 '+reply.added+' / '+files.length+' 张，请检查待处理列表。',...(reply.errors||[])]);
+    }
+    dialog.close();
+  });
+  $('recAll').onclick=()=>{
+    const select=items.some(item=>inRange(item.ms)&&!item.selected);
+    for(const item of items)item.selected=inRange(item.ms)&&select;
+    render();
+  };
+  $('recGap').onclick=()=>{
+    const ranges=gaps();
+    if(!ranges.length||blocked())return;
+    const i=nextGap++%ranges.length,range=ranges[i];
+    jump(Math.floor((range.from+range.to)/2));
+    notice('片段 '+(i+1)+' / '+ranges.length+' · '+S.clock(range.from)+' 至 '+S.clock(range.to)+
+      '。可手动保留当前帧，或再点一次回看下一段。');
+  };
+  $('recPrev').onclick=()=>jump(time()-100);
+  $('recNext').onclick=()=>jump(time()+100);
+  function trim(){
+    nextGap=0;
+    let dropped=0;
+    for(const item of items)if(item.selected&&!inRange(item.ms)){item.selected=false;dropped++;}
+    if(dropped)notice('已取消范围外的 '+dropped+' 张选择，请检查剩余画面。');
+    render();
+  }
+  from.onchange=to.onchange=trim;
+  $('recIn').onclick=()=>{from.value=(time()/1000).toFixed(3);trim();};
+  $('recOut').onclick=()=>{to.value=(time()/1000).toFixed(3);trim();};
+  $('recStop').onclick=()=>{if(!posting)task?.abort();};
+  $('recClose').onclick=()=>{if(!posting)dialog.close();};
+  dialog.oncancel=e=>{if(posting)e.preventDefault();};
+  dialog.onclose=()=>{
+    session++;task?.abort();task=null;posting=false;ready=false;
+    video.pause();video.removeAttribute('src');video.load();
+    if(url)URL.revokeObjectURL(url);
+    url='';items=[];skipped=[];nextGap=0;list.replaceChildren();picker.value='';
+    ctx.clearRect(0,0,S.width,S.height);thumb.height=0;
+  };
+  video.ontimeupdate=()=>{$('recTime').textContent=S.clock(time());};
+  video.onerror=()=>{
+    if(!dialog.open||!url)return;
+    ready=false;buttons();notice('无法读取录屏，请使用系统能播放的 MP4 或 WebM 文件。',true);
+  };
+  video.onloadeddata=()=>{
+    if(!dialog.open||video.currentSrc!==url||ready)return;
+    const w=video.videoWidth,h=video.videoHeight;
+    if(!validSize(w,h)){
+      notice('画面尺寸异常或超过 4K，请换用更小的录屏。',true);return;
+    }
+    duration=Math.floor(video.duration*1000);
+    seekable=Number.isSafeInteger(duration)&&duration>0&&video.seekable.length>0;
+    $('recInfo').textContent=w+' × '+h+(seekable?'  ·  '+S.clock(duration):'  ·  手动选帧');
+    from.value='0';to.value=seekable?String(Math.min(S.limit,duration)/1000):'';
+    if(seekable)from.max=to.max=String(duration/1000);
+    ready=true;buttons();
+    if(!seekable)notice('时间信息不完整，请播放、暂停并手动保留当前帧。');
+    else if(duration>S.limit)notice('录屏较长，先选中前 2 分钟。可设置起点和终点。');
+  };
+  $('recordingOpen').onclick=()=>{if(!blocked()&&!timer&&!launching&&!loadingInputs)picker.click();};
+  picker.onchange=()=>{
+    const file=picker.files[0];if(!file||dialog.open)return;
+    if(timer||launching||loadingInputs){picker.value='';return;}
+    session++;items=[];ready=false;posting=false;seekable=false;
+    $('recTime').textContent=S.clock(0);$('recInfo').textContent='正在读取录屏…';
+    from.value=to.value='';$('recBusy').hidden=true;
+    notice('录屏留在本机。只有勾选的画面会保存为原尺寸 PNG。');
+    render();dialog.showModal();
+    video.inert=false;video.controls=true;video.muted=true;
+    url=URL.createObjectURL(file);video.src=url;
+  };
+})();

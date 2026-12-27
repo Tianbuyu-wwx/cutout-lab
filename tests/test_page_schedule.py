@@ -31,6 +31,21 @@ class PageSchedule(unittest.TestCase):
         self.enterContext(patch("os.cpu_count", return_value=16))
         self.enterContext(patch.object(pp, "ocr_memory_mode", return_value="active"))
 
+    def test_fast_cpu_only_for_opted_in_cpu_ben2_with_headroom(self):
+        cpu = cutout.InferencePlan()
+        model = "single_ben2"
+        for opt, key, plan, cores, ram, expected in (
+                (False, model, cpu, 32, 32768, 4), (True, model, cpu, 16, 8192, 8),
+                (True, model, cpu, 15, 8192, 4), (True, model, cpu, 16, 8191, 4),
+                (True, model, cpu, None, 16384, 4), (True, model, cpu, 16, None, 2),
+                (True, model, cpu, 16, 4095, 2), (True, model, cpu, 16, 4096, 4),
+                (True, model, None, 32, 8192, 4), (True, model, self.plan, 32, 8192, 4),
+                (True, model, cutout.InferencePlan(rotate_gpu=True), 16, 8192, 4),
+                (True, "single_lite", cpu, 32, 16384, 4), (True, "fuse_union", cpu, 32, 16384, 4),
+                (True, cutout.ASSISTED_MODE, cpu, 32, 16384, 2)):
+            with self.subTest(opt=opt, key=key, plan=plan, cores=cores, ram=ram):
+                self.assertEqual(pp.cutout_threads(opt, key, plan, cores, ram), expected)
+
     def eligible(self, ram=6144):
         return pp.can_share_page(self.args, self.plan, self.engine, self.item, ram)
 

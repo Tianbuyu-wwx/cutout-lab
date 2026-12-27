@@ -1,0 +1,41 @@
+.recEntry,.recHead,.recTime,.recListHead,.recFoot,.recControls{display:flex;gap:9px;align-items:center}
+.recEntry{flex-wrap:wrap;justify-content:end}
+.recEntry small{font-size:11px;color:var(--ac);background:var(--tint);padding:1px 5px;border-radius:5px}
+#recordingDialog{width:min(1080px,96vw);max-width:96vw;max-height:96vh;padding:0;overflow:auto;border:1px solid var(--bd);border-radius:17px;background:var(--panel);color:var(--fg);box-shadow:0 18px 72px #09152736}
+#recordingDialog::backdrop{background:#0c192b80}
+#recordingDialog .recHead,#recordingDialog .recFoot{justify-content:space-between;padding:14px 22px;background:var(--panel)}
+#recordingDialog .recHead{border-bottom:1px solid var(--bd)}
+#recordingDialog h2{font-size:19px;margin:0}
+#recInfo,#recordingDialog p,#recStatus{font-size:13px;color:var(--mut);line-height:1.55;overflow-wrap:anywhere}
+#recordingDialog p{margin:8px 0}
+#recStatus.problem{color:var(--warn)}
+#recordingDialog .recFoot{border-top:1px solid var(--bd);position:sticky;bottom:0;z-index:1}
+.recBody{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(258px,1fr);gap:20px;padding:18px 22px}
+.recLeft,.recRight{min-width:0}
+.recViewer{position:relative;background:#10171b;border-radius:12px;overflow:hidden}
+#recVideo{width:100%;height:clamp(210px,42vh,365px);object-fit:contain;display:block}
+#recBusy{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:13px;background:#121f25;color:white}
+#recProgress{accent-color:#52cabe;width:220px}
+.recTime{flex-wrap:wrap;margin:10px 0 13px}
+#recordingDialog button{white-space:nowrap;padding:6px 10px}
+#recTime,.recStamp{font:13px/1.5 Consolas,monospace;font-variant-numeric:tabular-nums}
+#recTime{margin-right:auto}
+.recRange{border:1px solid var(--bd);border-radius:10px;margin:0;min-width:0;padding:9px 13px 13px}
+.recRange legend{font-weight:600;padding:0 5px}
+.recControls{display:grid;grid-template-columns:1fr auto 1fr auto;gap:6px;align-items:end}
+.recControls label{display:grid;gap:3px;font-size:12px;color:var(--mut)}
+#recordingDialog .recControls input{min-width:0;width:100%;padding:5px 7px;height:32px;background:var(--bg);border:1px solid var(--bd);border-radius:6px;color:var(--fg)}
+#recScan{width:100%;justify-content:center}
+.recRight{display:flex;flex-direction:column;gap:8px;min-height:0}
+.recListHead{justify-content:space-between}
+#recList{flex:1 1 0;overflow:auto;min-height:156px;display:flex;flex-direction:column;gap:6px;border:1px solid var(--bd);border-radius:10px;padding:6px}
+#recList:empty:before{content:'选好范围后查找稳定画面，或手动保留当前帧。';padding:22px;color:var(--mut);text-align:center;margin:auto;line-height:1.65}
+.recItem{display:flex;gap:9px;align-items:center;padding:7px;border-radius:7px;border:1px solid transparent}
+.recItem:has(:checked){background:var(--tint);border-color:var(--ac)}
+#recordingDialog .recThumb{display:block;overflow:hidden;padding:0;border-radius:6px;min-width:66px;width:38%;border:none}
+.recThumb img{width:100%;aspect-ratio:16/9;object-fit:contain;display:block;background:#10171b}
+.recItem input{accent-color:var(--ac);width:16px;height:16px;flex:none}
+.recItem label{display:grid;cursor:pointer;gap:2px}
+.recItem small{color:var(--mut);font-size:12px}
+@media(max-height:720px){#recordingDialog .recHead,#recordingDialog .recFoot{padding:9px 16px}.recBody{padding:10px 16px;gap:12px}#recVideo{height:clamp(170px,35vh,248px)}.recTime{margin:6px 0 8px}.recRange{padding:4px 10px 8px}}
+@media(max-width:760px){.recBody{grid-template-columns:1fr}.recRight{max-height:42vh}.recControls{grid-template-columns:1fr auto}.recFoot,.pagehead{flex-wrap:wrap}}

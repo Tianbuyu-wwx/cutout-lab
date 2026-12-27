@@ -1,0 +1,254 @@
+"""Opt-in Edge integration. Generate a silent local clip, never use a user's video."""
+import argparse
+import base64
+import io
+import hashlib
+import json
+import logging
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def clip(root, mp4):
+    from PIL import Image, ImageDraw, ImageFont
+    file = root/("本机 试验.mp4" if mp4 else "本机 试验.webm")
+    encoder = ["libx264","-preset","veryfast"] if mp4 else ["libvpx-vp9","-speed","4","-b:v","0"]
+    font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 30)
+    def picture(k, shift=0):
+        p = Image.new("RGB", (960, 540), "#e4f2ed")
+        pen = ImageDraw.Draw(p)
+        pen.rectangle((0, 0, 959, 86), fill="#236b66")
+        pen.text((46, 20), ("不在选区", "珊瑚鱼　·　基础资料", "珊瑚鱼　·　科普资料", "蓝色小鱼　·　基础资料")[k],
+                 fill="white", font=font)
+        pen.rounded_rectangle((55, 130, 450, 435), 18, fill="#ffffff")
+        for i in range(5):
+            top = 155 + i*57-shift
+            pen.rectangle((520, top, 875-25*(i%3), top+11), fill="#659a91")
+        color=["#ffdc53", "#e77b43", "#e77b43", "#2380c1"][k]
+        pen.polygon([(175,280),(104,221),(104,343)], fill=color)
+        pen.ellipse((157,190,391,370), fill=color)
+        pen.ellipse((306,232,334,260), fill="#0b1f28")
+        pen.rectangle((480, 422, 520, 462), fill=["#ffffff","#ff0000","#00ff00","#0000ff"][k])
+        return p.tobytes()
+    pages=[picture(i) for i in range(4)]
+    # 0–1 and 7–8 are excluded, scrolling between the first two full stops.
+    parts=[(pages[0],10),(pages[1],15)]
+    parts.extend((picture(1, 9*(i+1)),1) for i in range(10))
+    parts.extend([(pages[2],15),(bytes(960*540*3),5),(pages[3],15),(pages[0],10)])
+    media=b"".join(frame*count for frame,count in parts)
+    subprocess.run(["ffmpeg","-v","error","-nostdin","-f","rawvideo","-pix_fmt","rgb24",
+                    "-s","960x540","-r","10","-i","pipe:0","-an","-c:v",*encoder,
+                    "-pix_fmt","yuv420p","-threads","2","-crf","24",str(file)],
+                   input=media, check=True, timeout=70)
+    return file
+
+
+def serve(location, root):
+    sys.path.insert(0,str(location))
+    from gui import app
+    from werkzeug.serving import make_server
+    import dataset
+    import proofdata
+    assert Path(app.__file__).resolve().is_relative_to(location)
+    assert root.name.startswith("Cutout-frames ") and root.is_dir()
+    out=root/"out"
+    out.mkdir()
+    app.ROOT=root
+    app.CONFIG=out/"gui_config.json"
+    app.LOGFILE=out/"gui.log"
+    app.NCFG=out/"notify_config.json"
+    app.SAVED=out/"gui"
+    app.UPLOADS=out/"uploads"
+    app.INBOX=root/"inbox"
+    dataset.DATA=proofdata.DATA=out/"wiki_data"
+    dataset.HIST=dataset.DATA/"_history"
+    proofdata.CORR=dataset.DATA/"corrections.json"
+    app.publish_inputs([])
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    service=make_server("127.0.0.1",0,app.app,threaded=True)
+    print(service.server_port,flush=True)
+    service.serve_forever()
+
+
+def exercise(browser,url,root,screens,mp4):
+    from PIL import Image
+    from playwright.sync_api import expect
+    sample=clip(root,mp4)
+    original=hashlib.sha256(sample.read_bytes()).hexdigest()
+    page=browser.new_page(viewport={"width":1250,"height":810})
+    errors,external,uploads=[],[],[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    def observe(req):
+        if req.url.startswith("http") and not req.url.startswith(url+"/"):external.append(req.url)
+        if req.url.endswith("/api/upload"):uploads.append(req)
+    page.on("request", observe)
+    page.set_default_timeout(14000)
+    def screen(label):
+        if screens:page.screenshot(path=screens/(label+".png"))
+    page.goto(url)
+    screen("opening")
+    def choose(file):
+        with page.expect_file_chooser() as picker:
+            page.locator("#recordingOpen").click()
+        picker.value.set_files(file)
+        expect(page.locator("#recordingDialog")).to_be_visible()
+    def open_clip():
+        choose(sample)
+        expect(page.locator("#recScan")).to_be_enabled()
+        page.locator("#recFrom").fill("1")
+        page.locator("#recTo").fill("7")
+    def candidates():
+        return page.locator("#recList .recItem")
+    def queue():return page.request.get(url+"/api/images").json()
+    assert queue()==[]
+    broken=root/"错误.webm"
+    broken.write_bytes(b"not a video")
+    choose(broken)
+    expect(page.locator("#recStatus")).to_contain_text("无法读取")
+    page.keyboard.press("Escape")
+    open_clip()
+    page.locator("#recTo").fill("15")
+    page.locator("#recScan").click()
+    expect(page.locator("#recStatus")).to_contain_text("有效")
+    page.locator("#recTo").fill("7")
+    page.locator("#recScan").click()
+    page.locator("#recStop").click()
+    expect(page.locator("#recStatus")).to_contain_text("已停止")
+    assert queue()==[] and not uploads and not (root/"out/uploads").exists()
+    page.locator("#recClose").click()
+    open_clip()
+    started=time.monotonic()
+    page.locator("#recScan").click()
+    expect(page.locator("#recBusy")).to_be_hidden(timeout=60000)
+    print("scan",round(time.monotonic()-started,2),"s",page.locator("#recStatus").inner_text(),
+          page.locator(".recStamp").all_text_contents(),flush=True)
+    expect(page.locator("#recGap")).to_be_visible()
+    page.locator("#recGap").click()
+    expect(page.locator("#recStatus")).to_contain_text("片段 1 / 1")
+    expect(page.locator("#recTime")).to_have_text("00:00:03.000")
+    screen("holds")
+    expect(candidates()).to_have_count(3)
+    expect(page.locator("#recAdd")).to_be_disabled()
+    for size in [(1250,810),(840,630)]:
+        page.set_viewport_size({"width":size[0],"height":size[1]})
+        for item in ("#recordingDialog",".recBody",".recLeft","#recList"):
+            assert page.locator(item).evaluate("e=>e.scrollWidth<=e.clientWidth+1"),item
+        expect(page.locator("#recAdd")).to_be_in_viewport(ratio=1)
+    page.locator("#recFrom").fill("3.5")
+    page.locator("#recFrom").blur()
+    expect(page.locator("#recGap")).to_be_hidden()
+    page.locator("#recFrom").fill("1")
+    page.locator("#recFrom").blur()
+    page.locator("#recAll").click()
+    page.locator("#recTo").fill("5")
+    page.locator("#recTo").blur()
+    expect(candidates().nth(2)).to_contain_text("范围外")
+    expect(candidates().nth(2).locator("input")).to_be_disabled()
+    expect(candidates().nth(2).locator("input")).not_to_be_checked()
+    page.locator("#recTo").fill("7")
+    page.locator("#recTo").blur()
+    candidates().nth(2).locator("input").check()
+    candidates().nth(1).locator('input').uncheck()
+    expect(page.locator("#recAdd")).to_contain_text("2")
+    expected={}
+    for idx in (2,0):
+        candidates().nth(idx).locator("button").click()
+        expect(page.locator("#recTime")).to_have_text(page.locator(".recStamp").nth(idx).text_content())
+        stamp=page.locator(".recStamp").nth(idx).text_content().replace(":","-")
+        content=page.locator("#recVideo").evaluate("""v=>{
+            const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
+            c.getContext('2d').drawImage(v,0,0);return c.toDataURL('image/png').split(',')[1];
+        }""")
+        with Image.open(io.BytesIO(base64.b64decode(content))) as im:
+            expected["录屏-"+stamp+".png"]=im.convert("RGBA").tobytes()
+    page.locator("#recKeep").click()
+    expect(page.locator("#recStatus")).to_contain_text("已保留")
+    expect(candidates()).to_have_count(3)
+    screen("selected")
+    assert not uploads and queue()==[]
+    # One changed full-size pixel, invisible to the reduced preview, must stop all writes.
+    page.evaluate("""()=>{
+        const proto=CanvasRenderingContext2D.prototype;
+        const draw=proto.drawImage;
+        proto.drawImage=function(...args){
+            draw.apply(this,args);
+            if(this.canvas.width===960){
+                this.fillStyle='#ff00ff';this.fillRect(0,0,1,1);
+                proto.drawImage=draw;
+            }
+        };
+    }""")
+    page.locator("#recAdd").click()
+    expect(page.locator("#recStatus")).to_contain_text("原尺寸画面与预览不一致")
+    assert not uploads and queue()==[]
+    page.locator("#recAdd").click()
+    expect(page.locator("#recordingDialog")).not_to_be_visible()
+    assert len(uploads)==1 and not external and not errors,(len(uploads),external,errors)
+    boost=page.locator("#fastCpu")
+    expect(boost).to_be_enabled()
+    expect(boost).not_to_be_checked()
+    screen("setup")
+    for control,option,normal in (("#mode","single_u2","single_ben2"),("#runMode","manual","auto"),
+                                  ("#runMode","assisted","auto")):
+        boost.check()
+        page.locator(control).select_option(option)
+        expect(boost).to_be_disabled()
+        expect(boost).not_to_be_checked()
+        page.locator(control).select_option(normal)
+        expect(boost).to_be_enabled()
+        expect(boost).not_to_be_checked()
+    files=queue()
+    assert len(files)==2,files
+    for i,item in enumerate(files):
+        path=Path(item["source"]).resolve()
+        assert path.is_relative_to(root/"out/uploads") and path.name.startswith("录屏-")
+        with Image.open(path) as im:
+            assert im.size==(960,540) and im.format=="PNG"
+            pixel=im.getpixel((500,440))
+            # YUV video conversion can shift RGB values. Check the page marker,
+            # then require every decoded preview pixel to equal the exported one.
+            assert pixel[2*i]>220 and max(pixel[k] for k in range(3) if k!=2*i)<48,pixel
+            assert im.convert("RGBA").tobytes()==expected[path.name]
+    assert not list((root/"out").rglob("*"+sample.suffix))
+    assert not (root/"out/wiki_data/_raw.json").exists()
+    assert hashlib.sha256(sample.read_bytes()).hexdigest()==original
+    print("PASS bad input, cancellation, private range, 3 stable pages, manual frame, range narrowed, unselected skipped, 2 pixel-exact PNGs, no network outside app",flush=True)
+    page.close()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app",type=Path,default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--python",type=Path)
+    parser.add_argument("--serve",type=Path)
+    parser.add_argument("--screenshots",type=Path)
+    parser.add_argument("--mp4", action="store_true", help="Use H.264 MP4 instead of VP9 WebM")
+    opt=parser.parse_args()
+    location=opt.app.resolve()
+    if opt.serve:
+        serve(location,opt.serve)
+        return
+    from playwright.sync_api import sync_playwright
+    if opt.screenshots:opt.screenshots.mkdir(parents=True,exist_ok=True)
+    worker=opt.python or location/"runtime/venv/Scripts/python.exe"
+    with tempfile.TemporaryDirectory(prefix="Cutout-frames ") as name:
+        server=subprocess.Popen([str(worker),"-I","-B","-X","utf8",str(Path(__file__).resolve()),
+                                 "--app",str(location),"--serve",name],stdout=subprocess.PIPE)
+        try:
+            url="http://127.0.0.1:"+str(int(server.stdout.readline()))
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(channel="msedge",headless=True)
+                try:
+                    exercise(browser,url,Path(name),opt.screenshots,opt.mp4)
+                finally:
+                    browser.close()
+        finally:
+            server.terminate()
+            server.wait(timeout=15)
+
+
+if __name__=="__main__":
+    main()

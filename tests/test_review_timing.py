@@ -69,6 +69,13 @@ class ReviewTiming(unittest.TestCase):
         for limit in (None,-1,0,True,1.3,9,"private"):
             self.assertEqual(self.save(ocr_threads=limit),{"available":False})
 
+    def test_cutout_budget_is_optional_and_restricted(self):
+        self.assertNotIn("cutout_threads", self.save())
+        for limit in (2, 4, 8):
+            self.assertEqual(self.save(cutout_threads=limit)["cutout_threads"], limit)
+        for limit in (None, -1, 0, True, 4.0, "private", 3, 9):
+            self.assertEqual(self.save(cutout_threads=limit), {"available":False})
+
     def test_buffer_reuse_reports_only_valid_runtime_states(self):
         self.assertNotIn("ocr_memory",self.save())
         for state in ("off","active","fallback"):

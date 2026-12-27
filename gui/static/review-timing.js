@@ -90,6 +90,7 @@ async function batchReceipt(host){
       if(!resp.ok||!p.available){message('本批没有可用的计时数据。导入的工作包不沿用其他批次的用时。');return}
       message(p.model+' · '+p.size+' px · '+p.pages+' 页 · 处理失败 '+p.failed+' 条'+
         (p.fallback?' · 发生设备回退':'')+' · 计划预取 '+p.prefetch+' 页'+
+        (p.cutout_threads?' · 抠图 CPU 线程上限 '+p.cutout_threads:'')+
         (p.ocr_threads?' · OCR 线程上限 '+p.ocr_threads:'')+
         (p.ocr_memory?' · OCR 缓冲复用'+({active:'已启用',off:'未启用',fallback:'已回退'})[p.ocr_memory]:''));
       message('总用时 '+seconds(p.wall_ms)+' · 首张 '+seconds(p.first_ms)+' · 进程峰值 '+

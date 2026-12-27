@@ -60,6 +60,11 @@ def current_timing():
             if key in data["phases"]:
                 phases[label]={k:number(data["phases"][key][k]) for k in ("n","sum_ms","p95_ms","span_ms")}
         result={key:number(data[key]) for key in ("wall_ms","pages","failed","prefetch","size")}
+        if "cutout_threads" in data:
+            limit=data["cutout_threads"]
+            if type(limit) is not int or limit not in (2,4,8):
+                return None
+            result["cutout_threads"]=limit
         if "ocr_threads" in data:
             limit=data["ocr_threads"]
             if type(limit) is not int or not 1<=limit<=8:

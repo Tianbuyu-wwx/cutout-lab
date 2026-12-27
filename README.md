@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**[v1.8.15](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.15)** 修复原图丢失时误用同名截图的问题。截图改名或移动后，可在校对页[按内容找回原图](docs/使用手册.md#找回原图)。另见[输入规则](docs/使用手册.md#导入与处理)、[科普补页](docs/使用手册.md#调整科普页序与补页)和[本地素材库](docs/使用手册.md#建立本地素材库)。[历史版本](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
+**[v1.9.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.9.0)** 提供两项自选试用。用[录屏选帧](docs/使用手册.md#录屏选帧)从本地视频中挑出图鉴页，勾选后才加入待处理。使用 BEN2 且电脑空闲时，可试用 [CPU 抠图加速](docs/使用手册.md#cpu-抠图加速)。另见[按内容找回原图](docs/使用手册.md#找回原图)、[输入规则](docs/使用手册.md#导入与处理)、[科普补页](docs/使用手册.md#调整科普页序与补页)和[本地素材库](docs/使用手册.md#建立本地素材库)。[历史版本](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

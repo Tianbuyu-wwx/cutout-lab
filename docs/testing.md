@@ -13,6 +13,13 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.9.0 录屏选帧与 CPU 加速
+
+- 用 `node --test tests/recording.test.cjs` 测时间范围、短停留、缓慢滚动、跨格微小标记、未选片段回看和候选上限。Windows CI 同步运行。
+- 本机另用装有 Pillow、Playwright 的测试解释器执行 `python tests/verify_recording_ui.py`，再加 `--mp4` 复测。需要 Edge、本地 FFmpeg（libvpx-vp9、libx264）和微软雅黑。用 `--app 路径` 指向解压版的 app，或 `--python 路径` 指向源码环境解释器。视频由测试临时生成，软件本身不调用 FFmpeg。
+- 两种格式都检查坏文件、停止、排除时间段、滚动和黑场、手动保留、范围缩小和缩略图回看。故意改动一个全尺寸像素后整批应停止写入。成功导入时检查两张 PNG 与对应预览逐像素一致，并检查没有发往本地应用之外的 HTTP 请求。合成视频不能代表实际录屏召回率。
+- `test_page_schedule.py` 和 `test_capture_sessions.py` 核对线程门槛、模拟 GPU、低内存和批处理结果。`test_cutout_regressions.py` 检查桌面请求参数，`test_review_timing.py` 检查旧计时记录和非法输入。实测速度时固定硬件、输入、模型、输出大小和 OCR 配置，交替运行开关两组，比较整批时间和图标像素。
+
 ## v1.8.15 原图归属与找回
 
 - `tests/test_original_identity.py` 复现原路径失效后显示另一张同名图、同路径内容替换、无摘要旧记录、弹窗、精修和批量重抠。核对排队后换图时子进程拒绝使用旧请求，失效项保留原成品和确认。检查导入导出、重命名、切换批次和临时找回。
