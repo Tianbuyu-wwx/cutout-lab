@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
-import json
 import os
 import socket
 import subprocess
@@ -16,6 +15,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 from urllib.request import urlopen
+
+from config_io import ConfigError, read_config
 
 ROOT = Path(__file__).resolve().parents[1]
 INBOX = ROOT / "wiki截图" / "inbox"
@@ -31,12 +32,10 @@ GROUP_WINDOW = 3.0      # 3 秒内连拍算一组
 
 def load_cfg() -> dict:
     try:
-        value = json.loads(CFG.read_text(encoding="utf-8"))
-        if isinstance(value, dict) and type(value.get("target_only", False)) is bool:
+        value = read_config(CFG, capture=True)
+        if value is not None:
             return value
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
+    except ConfigError:
         pass
     return {"capture_disabled": True}
 

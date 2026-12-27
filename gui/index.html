@@ -235,6 +235,7 @@
 <div class="modal" id="settingsModal">
   <div class="setting">
     <div class="sh"><b>设置</b><span style="flex:1"></span><button id="setClose">关闭</button></div>
+    <div id="settingsStatus" role="status" aria-live="polite"></div>
     <div class="sb">
       <div class="srow"><label for="defaultView">校对</label><select id="defaultView" aria-label="默认视图"><option value="desk">默认三栏工作台</option><option value="grid">默认整批缩略图</option></select><span class="viewNote hint">新批次生效</span></div>
       <div class="srow"><label>版式</label>
@@ -243,7 +244,7 @@
           <span>输入都是万象馆图鉴（跳过版式判断）</span>
         </label></div>
       <div class="srow"><label>快捷键</label>
-        <input id="setHotkey" placeholder="ctrl+alt+s" style="width:160px">
+        <input id="setHotkey" type="text" aria-label="截图快捷键" placeholder="ctrl+alt+s" style="width:160px">
         <span class="hint">重启软件后生效</span></div>
       <div class="srow"><label>提示窗位置</label>
         <button id="setPreview" class="ghost">预览提示窗</button>
@@ -774,8 +775,10 @@ $('calSave').onclick=async()=>{
     const last = await (await fetch('/api/last')).json();
     await refresh();
     await showProofEntry();
-    applyMuseumUI((await (await fetch('/api/layout')).json()).museum);
-    inputWarnings(last.errors || []);
+    const layout=await (await fetch('/api/layout')).json();
+    if(!layout.error)applyMuseumUI(layout.museum);
+    const damage=layout.damaged?'配置文件损坏。保存设置时会先备份原文件。':'';
+    inputWarnings([...(last.errors || []),last.error || layout.error || damage].filter(Boolean));
   } catch(e) {
     $('stat').textContent = '启动出错：' + e.message;
   }
@@ -818,30 +821,31 @@ async function captureInfo(){
     s=>[s.source,s.name,s.digest,s.duplicate?'同图，保留原件':s.tip].join(' · ')
   )).map(label=>{const p=document.createElement('p');p.textContent=label;return p}));
 }
-$('captureRefresh').onclick=captureInfo;
+$('captureRefresh').onclick=refreshCaptureInfo;
+async function refreshCaptureInfo(){
+  try{await captureInfo()}catch{$('captureTotal').textContent='采集记录读取失败，请刷新重试'}
+}
 $('resetTarget').onclick=async()=>{
-  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"reset_target":true}'});
-  await captureInfo();
+  if(await window.saveCaptureSettings({reset_target:true},()=>'已解除锁定'))await refreshCaptureInfo();
 };
 $('captureImport').onclick=async()=>{
   $('settingsModal').classList.remove('on');
   await $('toastImport').onclick();
 };
-$('settingsBtn').onclick=async()=>{
-  await window.loadViewPreference();
-  const c = await (await fetch('/api/settings')).json();
-  const L = await (await fetch('/api/layout')).json();
-  const P = await (await fetch('/api/parallel')).json();
-  $('setMuseum').checked = !!L.museum;
-  $('setParallel').checked = !!P.parallel3;
+function showCaptureSettings(c){
   $('setHotkey').value = c.hotkey || 'ctrl+alt+s';
   $('setScope').value=c.target_only?'target':'all';
   $('setStable').checked=!!c.stable;
   $('setMute').checked=!!c.mute_tips;
   $('setInboxPath').textContent = c.damaged?'截图配置损坏，保存时将备份原文件':(c.watch_folder || 'wiki截图/inbox');
-  await captureInfo();
-  applyMuseumUI(L.museum);
-  $('settingsModal').classList.add('on');
+}
+$('settingsBtn').onclick=async()=>{
+  $('settingsBtn').disabled=true;
+  try{
+    await window.openPreferences();
+    $('settingsModal').classList.add('on');
+    await refreshCaptureInfo();
+  }finally{$('settingsBtn').disabled=!!timer||launching}
 };
 $('setClose').onclick=()=>$('settingsModal').classList.remove('on');
 $('setCache').onclick=async()=>{
@@ -857,13 +861,6 @@ $('setCache').onclick=async()=>{
   const r=await query({clean:true,token:info.token});
   $('setInboxPath').textContent=r.error||('已释放缩略图 '+mb(r.freed)+'，跳过 '+r.skipped+' 张');
 };
-$('setParallel').onchange=async()=>{
-  const r=await (await fetch('/api/parallel',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({parallel3:$('setParallel').checked})})).json();
-  $('setInboxPath').textContent = r.ok
-    ? (r.parallel3 ? '已启用自动加速' : '融合使用 CPU')
-    : '保存失败';
-};
 $('setLog').onclick=async()=>{
   const r=await (await fetch('/api/log/export',{method:'POST'})).json();
   if(r.ok){
@@ -874,46 +871,30 @@ $('setLog').onclick=async()=>{
     $('setInboxPath').textContent = r.error || '导出失败';
   }
 };
-$('setMuseum').onchange=async()=>{
-  const checkbox=$('setMuseum');
-  checkbox.disabled=$('run').disabled=true;
-  try{
-    const res=await fetch('/api/layout',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({museum:checkbox.checked})});
-    const r=await res.json();
-    if(!res.ok||!r.ok)throw Error();
-    applyMuseumUI(r.museum);
-    $('setInboxPath').textContent= r.museum ? '已保存，全部按万象馆图鉴处理' : '已保存，按图片判断版式';
-  }catch{
-    checkbox.checked=museum;
-    $('setInboxPath').textContent='版式保存失败，已恢复原设置';
-  }finally{checkbox.disabled=false;$('run').disabled=!!timer||launching}
-};
 $('setSave').onclick=async()=>{
-  const r=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({hotkey:$('setHotkey').value.trim()||'ctrl+alt+s',target_only:$('setScope').value==='target',
-      stable:$('setStable').checked,mute_tips:$('setMute').checked})})).json();
-  $('setInboxPath').textContent = r.ok ? (r.backup?'原配置已备份。':'')+'已保存，快捷键组合重启后生效' : r.error||'保存失败';
-  await captureInfo();
+  const data={hotkey:$('setHotkey').value.trim()||'ctrl+alt+s',target_only:$('setScope').value==='target',
+    stable:$('setStable').checked,mute_tips:$('setMute').checked};
+  const ok=await window.saveCaptureSettings(data,r=>{
+    showCaptureSettings(r.config);
+    return '已保存，快捷键组合重启后生效';
+  });
+  if(ok)await refreshCaptureInfo();
 };
 $('setPreview').onclick=async()=>{
   const r=await (await fetch('/api/notify/preview',{method:'POST'})).json();
   $('setInboxPath').textContent = r.ok ? '已弹出，可直接拖动它' : (r.error||'提示窗未启动');
 };
-$('setResetPos').onclick=async()=>{
-  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({x:null,y:null})});
-  $('setInboxPath').textContent='位置已重置，下次显示时生效';
-};
+$('setResetPos').onclick=()=>window.saveCaptureSettings({x:null,y:null},()=>'位置已重置，下次显示时生效');
 $('setOpenInbox').onclick=async()=>{
   const r=await (await fetch('/api/inbox/open',{method:'POST'})).json();
   if(r.error) $('setInboxPath').textContent=r.error;
 };
 
-async function watchFolder(path){
-  const r=await (await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({watch_folder:path})})).json();
-  $('setInboxPath').textContent=r.ok?(path||'仅快捷键截图'):(r.error||'设置失败');
+function watchFolder(path){
+  return window.saveCaptureSettings({watch_folder:path},r=>{
+    $('setInboxPath').textContent=r.config.watch_folder||'仅快捷键截图';
+    return path?'已更新监听目录':'已停止监听';
+  });
 }
 $('watchFolder').onclick=async()=>{
   const result=await (await fetch('/api/pickfolder',{method:'POST'})).json();
@@ -939,6 +920,7 @@ $('toastClose').onclick = ()=>{
 $('toastImport').onclick = async ()=>{
   $('toast').classList.remove('on');
   const r = await (await fetch('/api/inbox/import',{method:'POST'})).json();
+  if(r.error){ inputWarnings([r.error]); return; }
   const j = await (await fetch('/api/inbox')).json();
   inboxSeen = j.count; localStorage.setItem('inboxSeen', inboxSeen);
   if(r.added){ await refresh(); $('stat').textContent = `已导入 ${r.added} 张截图`; }

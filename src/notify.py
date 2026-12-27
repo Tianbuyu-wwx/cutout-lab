@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ctypes
-import json
 import sys
 import threading
 import time
@@ -12,6 +11,8 @@ from queue import Empty, SimpleQueue
 from urllib.parse import parse_qs, urlparse
 
 import clr
+
+from config_io import ConfigError, capture_update, read_config, write_config
 
 clr.AddReference("System.Windows.Forms")
 clr.AddReference("System.Drawing")
@@ -29,22 +30,24 @@ DEFAULTS = {"x": None, "y": None, "alpha": 0.9, "w": 260, "h": 72}
 
 def load_cfg() -> dict:
     try:
-        return {**DEFAULTS, **json.loads(CFG.read_text(encoding="utf-8"))}
-    except (OSError, ValueError, TypeError):
+        saved = read_config(CFG, capture=True)
+        return {**DEFAULTS, **(saved or {})}
+    except ConfigError:
         return dict(DEFAULTS)
 
 
 def save_position(x, y):
-    # 拖动期间设置面板可能已修改热键或监听目录。
-    cfg = load_cfg()
-    cfg.update(x=x, y=y)
+    # Do not replace damaged screenshot settings with defaults while dragging.
     try:
-        CFG.parent.mkdir(parents=True, exist_ok=True)
-        from dataset import atomic_path
-        with atomic_path(CFG) as tmp:
-            tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+        with capture_update(CFG):
+            cfg = read_config(CFG, capture=True)
+            if cfg is None:
+                return False
+            cfg.update(x=x, y=y)
+            write_config(CFG, cfg, capture=True)
+            return True
+    except ConfigError:
+        return False
 
 
 class Toast:
@@ -101,7 +104,8 @@ class Toast:
     def drag_end(self, *_):
         if self.drag:
             self.drag = None
-            save_position(self.root.Left, self.root.Top)
+            if not save_position(self.root.Left, self.root.Top):
+                self.txt.Text = "位置未保存\n请检查截图设置及写入权限"
 
     def show(self, count=1, tip=""):
         cfg = load_cfg()

@@ -69,18 +69,20 @@ def bind_input_drop(window):
 
 
 def load_geom() -> dict:
+    from config_io import ConfigError, read_config
     try:
-        return json.loads(GEOM.read_text(encoding="utf-8"))
-    except Exception:
+        saved = read_config(GEOM) or {}
+    except ConfigError:
         return {}
+    return {k: saved[k] for k in ("w", "h") if type(saved.get(k)) is int and saved[k] > 0}
 
 
 def save_geom(win) -> None:
-    """只记尺寸；位置每次启动都居中（用户要求）。"""
+    """只记尺寸；位置每次启动都居中。"""
+    from config_io import ConfigError, write_config
     try:
-        GEOM.parent.mkdir(parents=True, exist_ok=True)
-        GEOM.write_text(json.dumps({"w": win.width, "h": win.height}), encoding="utf-8")
-    except Exception:
+        write_config(GEOM, {"w": int(win.width), "h": int(win.height)})
+    except (ConfigError, TypeError, ValueError):
         pass
 
 
@@ -133,6 +135,10 @@ def is_ours(port: int) -> bool:
         return False
 
 
+class NoFreePort(RuntimeError):
+    pass
+
+
 def pick_port() -> tuple[int, bool]:
     if not port_busy(PORT):
         return PORT, True
@@ -146,7 +152,7 @@ def pick_port() -> tuple[int, bool]:
         elif available is None:
             available = p
     if available is None:
-        raise RuntimeError("找不到可用于启动抠图窗口的本地端口")
+        raise NoFreePort("找不到可用于启动抠图窗口的本地端口")
     return available, True
 
 
@@ -225,9 +231,16 @@ if __name__ == "__main__":
                 main()
             finally:
                 faulthandler.disable()
-    except Exception:
+    except Exception as error:
         import traceback
-        target = GEOM.with_name("startup.log")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(traceback.format_exc(), encoding="utf-8")
+        try:
+            target = GEOM.with_name("startup.log")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(traceback.format_exc(), encoding="utf-8")
+        except OSError:
+            pass  # A read-only install must not mask the original startup failure.
+        if isinstance(error, NoFreePort):
+            raise SystemExit(21)
+        if isinstance(error, PermissionError):
+            raise SystemExit(22)
         raise

@@ -34,6 +34,7 @@ LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 from classify import LABELS, classify
+from config_io import ConfigError, capture_update, read_config, write_config
 from cutout import (ASSISTED_MODE, DEFAULT_FUSION_MODE, DEFAULT_OUTPUT_SIZE, GPU_ROTATION_BATCH, MODES, OUTPUT_SIZES,
                     SHARED_GPU_LIMIT_MIB, TEMPLATES, adapter_snapshot, align_icon_alpha,
                     healthy_inference_adapter, memory_reserve, model_box, model_memory_profile, plan_inference,
@@ -543,35 +544,28 @@ def send_original(src):
 CONFIG = ROOT / "out" / "gui_config.json"
 
 
-def read_config(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
-        if isinstance(value, dict):
-            return value
-    except FileNotFoundError:
-        return {}
-    except ValueError:
-        pass
-    return None
+@app.errorhandler(ConfigError)
+def config_failure(error):
+    return jsonify(ok=False, error=str(error)), error.status
 
 
 def load_cfg() -> dict:
-    return read_config(CONFIG) or {}
+    cfg = read_config(CONFIG) or {}
+    # Ignore malformed legacy values in memory. Keep other preferences and paths.
+    for field in ("input_files", "input_folders", "input_excluded"):
+        if field in cfg:
+            values = cfg[field] if isinstance(cfg[field], list) else []
+            cfg[field] = [s for s in values if isinstance(s, str) and s and "\x00" not in s]
+    if not isinstance(cfg.get("last_folder"), str):
+        cfg.pop("last_folder", None)
+    for key in ("museum_default", "parallel3"):
+        if key in cfg and type(cfg[key]) is not bool:
+            del cfg[key]
+    return cfg
 
 
-def write_config(path, value):
-    from dataset import atomic_path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if read_config(path) is None:
-        backup = path.with_suffix(".broken-"+uuid4().hex+".json")
-        with atomic_path(backup) as temp:
-            temp.write_bytes(path.read_bytes())
-    with atomic_path(path) as temp:
-        temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def save_cfg(d: dict) -> None:
-    write_config(CONFIG, d)
+def save_cfg(d: dict) -> bool:
+    return write_config(CONFIG, d)
 
 
 def commit_inputs(images, folders, excluded):
@@ -579,6 +573,10 @@ def commit_inputs(images, folders, excluded):
     cfg.update(input_files=[it["file"] for it in images], input_folders=folders, input_excluded=excluded,
                last_folder=folders[0] if folders else "", count=len(images))
     save_cfg(cfg)
+    publish_inputs(images)
+
+
+def publish_inputs(images):
     IMAGES[:] = images
     BY_ID.clear()
     BY_ID.update((it["id"], it) for it in images)
@@ -668,7 +666,15 @@ def rescan_inputs(*, discover=True):
             rescan=True, restoring=not discover,
         )
         if images:
-            commit_inputs(images, folders, excluded)
+            try:
+                commit_inputs(images, folders, excluded)
+            except ConfigError as exc:
+                if discover:
+                    raise
+                # Startup only restores files from the last saved selection. A failed
+                # manual import, rescan or reset must never replace the active queue.
+                publish_inputs(images)
+                info["errors"].insert(0, f"已恢复可读图片，未更新原列表。{exc}")
         elif discover and IMAGES:
             # 全部原图移走后同步清空预览和 ID，保留文件夹以供重新扫描。
             commit_inputs([], folders, excluded)
@@ -1493,40 +1499,81 @@ def api_gpu_budget():
     return response
 
 
+def config_revision(value):
+    data = json.dumps(value, sort_keys=True).encode("utf8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def config_reply(payload, state):
+    response = jsonify(payload)
+    response.set_etag(config_revision(state))
+    response.cache_control.no_store = True
+    return response
+
+
+def stale_config(state):
+    # Older callers do not send a precondition. The two settings panels always do.
+    return "If-Match" in request.headers and not request.if_match.contains(config_revision(state))
+
+
+def config_conflict():
+    return jsonify(ok=False, error="设置已在其他窗口更改。请重新打开设置核对后再试。"), 412
+
+
+def preference(key, field, default):
+    with INPUT_LOCK:
+        current = read_config(CONFIG)
+        cfg = current or {}
+        value = cfg.get(key, default)
+        if type(value) is not type(default) or (field == "view" and value not in ("desk", "grid")):
+            value = default
+        state = {field: value}
+        if current is None:
+            state["damaged"] = True
+        if request.method == "GET":
+            return config_reply(state, state)
+        body = request.get_json(silent=True) or {}
+        if set(body) != {field} or type(body[field]) is not type(default):
+            return jsonify(ok=False, error="设置格式无效"), 400
+        if field == "view" and body[field] not in ("desk", "grid"):
+            return jsonify(ok=False, error="请选择三栏工作台或整批缩略图"), 400
+        if stale_config(state):
+            return config_conflict()
+        cfg[key] = body[field]
+        backup = save_cfg(cfg)
+        state = {field: body[field]}
+        return config_reply(dict(state, ok=True, backup=backup), state)
+
+
 @app.route("/api/review-view", methods=["GET", "POST"])
 def review_view():
-    with INPUT_LOCK:
-        cfg = load_cfg()
-        if request.method == "POST":
-            mode = (request.json or {}).get("view")
-            if mode not in ("desk", "grid"):
-                return jsonify(error="请选择三栏工作台或整批缩略图"), 400
-            cfg["review_view"] = mode
-            save_cfg(cfg)
-        return jsonify(view="grid" if cfg.get("review_view") == "grid" else "desk")
+    return preference("review_view", "view", "desk")
 
 
-@app.get("/api/parallel")
-def api_parallel_get():
-    return jsonify({"parallel3": bool(load_cfg().get("parallel3", True))})
+@app.route("/api/parallel", methods=["GET", "POST"])
+def api_parallel():
+    return preference("parallel3", "parallel3", True)
 
 
-@app.post("/api/parallel")
-def api_parallel_set():
-    with INPUT_LOCK:
-        cfg = load_cfg()
-        cfg["parallel3"] = bool((request.json or {}).get("parallel3", False))
-        save_cfg(cfg)
-    return jsonify({"ok": True, "parallel3": cfg["parallel3"]})
+@app.route("/api/layout", methods=["GET", "POST"])
+def api_layout():
+    return preference("museum_default", "museum", False)
 
 
 @app.post("/api/log/export")
 def api_log_export():
     """Only numeric diagnostics. Neither local paths nor raw exception text are shareable."""
+    try:
+        return export_diagnostics()
+    except OSError:
+        return jsonify(ok=False, error="日志导出失败。请检查日志读取权限、下载目录和可用空间后重试。"), 503
+
+
+def export_diagnostics():
     import zipfile
     from dataset import atomic_path
     files = [ROOT / "out" / "gui.log", ROOT / "out" / "gui_run.log"]
-    files = [f for f in files if f.exists()]
+    files = [f for f in files if f.is_file() and f.resolve() == f and not f.is_symlink()]
     if not files:
         return jsonify({"error": "还没有日志文件"}), 404
     dst = Path.home() / "Downloads" / ("cutout-log_"+uuid4().hex[:12]+".zip")
@@ -1545,54 +1592,52 @@ def api_log_export():
                     "size": dst.stat().st_size})
 
 
-@app.get("/api/layout")
-def api_layout_get():
-    cfg = load_cfg()
-    return jsonify({"museum": bool(cfg.get("museum_default", False))})
+CAPTURE_FIELDS = {"hotkey", "x", "y", "watch_folder", "target_only", "stable", "mute_tips"}
 
 
-@app.post("/api/layout")
-def api_layout_set():
-    with INPUT_LOCK:
-        cfg = load_cfg()
-        cfg["museum_default"] = bool((request.json or {}).get("museum", False))
-        save_cfg(cfg)
-    return jsonify({"ok": True, "museum": cfg["museum_default"]})
+def capture_fields(value):
+    if value is None:
+        return dict(damaged=True, target_only=True)
+    return {k: value[k] for k in CAPTURE_FIELDS if k in value}
 
 
 @app.get("/api/settings")
 def api_settings_get():
-    value = read_config(NCFG)
-    return jsonify(value if value is not None else dict(damaged=True, target_only=True))
+    settings = capture_fields(read_config(NCFG, capture=True))
+    return config_reply(settings, settings)
 
 
 @app.post("/api/settings")
 def api_settings_set():
     from capture_scope import scope
-    d = request.json or {}
-    cur = read_config(NCFG)
-    damaged = cur is None
-    if damaged:
-        cur = dict(target_only=True)
-    allowed = {"hotkey","x","y","watch_folder","target_only","stable","mute_tips","reset_target"}
-    if set(d)-allowed or any(type(d[k]) is not bool for k in ("stable","mute_tips","target_only","reset_target") if k in d):
-        return jsonify(error="截图设置格式无效"),400
-    if any(d.get(k) is not None and type(d[k]) is not int for k in ("x","y")):
-        return jsonify(error="提示窗位置无效"),400
-    if "hotkey" in d and (not isinstance(d["hotkey"],str) or not re.fullmatch(r"(?i)(?:(?:ctrl|alt|win|shift)\+)*[a-z0-9]",d["hotkey"])):
-        return jsonify(error="请使用组合键加单个字母或数字"),400
-    reset = d.pop("reset_target",False) or ("target_only" in d and d["target_only"] != cur.get("target_only",False))
-    if d.get("watch_folder") and not isinstance(d["watch_folder"],str):
-        return jsonify(error="目录格式无效"),400
-    if d.get("watch_folder"):
-        watch_path=Path(d["watch_folder"])
-        if not watch_path.is_absolute() or not watch_path.is_dir():
-            return jsonify(error="请选择有效的本地图片目录"),400
-    cur.update({k: v for k, v in d.items() if v is not None or k in ("x", "y")})
-    write_config(NCFG,cur)
-    if reset:
-        scope.reset()
-    return jsonify({"ok": True, "config": cur, "backup": damaged})
+    d = request.get_json(silent=True)
+    if not d or set(d) - CAPTURE_FIELDS - {"reset_target"} or any(
+            type(d[k]) is not bool for k in ("stable", "mute_tips", "target_only", "reset_target") if k in d):
+        return jsonify(error="截图设置格式无效"), 400
+    if any(d.get(k) is not None and (type(d[k]) is not int or not -2**31 <= d[k] < 2**31) for k in ("x", "y")):
+        return jsonify(error="提示窗位置无效"), 400
+    if "hotkey" in d and (not isinstance(d["hotkey"], str) or not re.fullmatch(
+            r"(?i)(?:(?:ctrl|alt|win|shift)\+)*[a-z0-9]", d["hotkey"])):
+        return jsonify(error="请使用组合键加单个字母或数字"), 400
+    if "watch_folder" in d:
+        path = d["watch_folder"]
+        if not isinstance(path, str) or "\x00" in path:
+            return jsonify(error="目录格式无效"), 400
+        if path and not (Path(path).is_absolute() and Path(path).is_dir()):
+            return jsonify(error="请选择有效的本地图片目录"), 400
+    with capture_update(NCFG):
+        cur = read_config(NCFG, capture=True)
+        if stale_config(capture_fields(cur)):
+            return config_conflict()
+        if cur is None:
+            cur = dict(target_only=True)
+        reset = d.get("reset_target") or ("target_only" in d and d["target_only"] != cur.get("target_only", False))
+        cur.update({k: v for k, v in d.items() if k in CAPTURE_FIELDS})
+        backup = write_config(NCFG, cur, capture=True)
+        if reset:
+            scope.reset()
+        settings = capture_fields(cur)
+        return config_reply(dict(ok=True, config=settings, backup=backup), settings)
 
 
 @app.post("/api/notify/preview")

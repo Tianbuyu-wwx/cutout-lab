@@ -294,6 +294,7 @@
 <div class="picker" id="setModal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:80;align-items:center;justify-content:center">
   <div style="background:#fff;border-radius:12px;width:min(520px,92vw);padding:0;overflow:hidden">
     <div style="padding:12px 16px;border-bottom:1px solid #eee;font-weight:600">设置</div>
+    <div id="settingsStatus" role="status" aria-live="polite"></div>
     <div style="padding:14px 16px;font-size:13px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
        <label style="width:80px" for="defaultView">校对</label>
@@ -1135,24 +1136,13 @@ $('logBtn').onclick=async()=>{
 };
 
 $('setBtn').onclick=async()=>{
-  await window.loadViewPreference();
-  const L=await (await fetch('/api/layout')).json();
-  const P=await (await fetch('/api/parallel')).json();
-  $('pSetMuseum').checked=!!L.museum;
-  $('pSetParallel').checked=!!P.parallel3;
-  $('setModal').style.display='flex';
+  $('setBtn').disabled=true;
+  try{
+    await window.openPreferences();
+    $('setModal').style.display='flex';
+  }finally{$('setBtn').disabled=false}
 };
 $('pSetClose').onclick=()=>$('setModal').style.display='none';
-$('pSetMuseum').onchange=async()=>{
-  await fetch('/api/layout',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({museum:$('pSetMuseum').checked})});
-  $('pLogTip').textContent = $('pSetMuseum').checked ? '已切换：全部按万象馆图鉴' : '已切换：自动判断';
-};
-$('pSetParallel').onchange=async()=>{
-  const r=await (await fetch('/api/parallel',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({parallel3:$('pSetParallel').checked})})).json();
-  $('pLogTip').textContent = r.ok ? (r.parallel3?'已启用自动加速':'融合使用 CPU') : '保存失败';
-};
 $('pLog').onclick=async()=>{
   const r=await (await fetch('/api/log/export',{method:'POST'})).json();
   $('pLogTip').textContent = r.ok ? ('已导出：'+r.path) : (r.error||'导出失败');

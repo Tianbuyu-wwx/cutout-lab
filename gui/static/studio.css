@@ -83,11 +83,20 @@ html .source #grid .remove-input:hover{color:var(--danger)}
 .process #runBtns{margin-top:10px;justify-content:space-between}
 .home .input-warnings,.proof .notice{padding:10px 14px;border-radius:9px;background:var(--warnbg);color:var(--warn);overflow-wrap:anywhere}
 .home #runInfo{overflow-wrap:anywhere}
-.home .setting{max-height:90vh;overflow:auto}
+.home .setting{max-height:90vh}
+.home .setting .sb{overflow:auto;min-height:0}
+.home .setting :is(.sf,.sh),#settingsStatus{flex-shrink:0}
+#settingsStatus{color:var(--ac);background:var(--soft);font-size:13px;line-height:1.5;padding:9px 16px;overflow-wrap:anywhere}
+#settingsStatus:empty{display:none}
+#settingsStatus.failed{color:var(--warn);background:var(--warnbg)}
+.proof #setModal>div{max-height:94vh;overflow-y:auto!important}
 .appCredits{color:var(--mut);font-size:12px;font-weight:400;margin-right:auto;align-self:center}
 .proof #setModal>div>div:last-child{display:flex;align-items:center}
 .home .srow{flex-wrap:wrap}
 .home .srow .hint{overflow-wrap:anywhere}
+.home #setInboxPath{min-width:0;overflow-wrap:anywhere}
+.home .setting .srow{margin-bottom:9px}
+.home .setting .srow:last-child{margin-bottom:0}
 html body :is(.setting,.calib,.picker>div,#setModal>div,.fxbox,.top){background:var(--panel)!important;color:var(--fg)}
 html body #setModal span{color:var(--mut)!important}
 html body #setModal label span{color:var(--fg)!important}

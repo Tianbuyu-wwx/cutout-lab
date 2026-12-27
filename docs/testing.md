@@ -13,6 +13,18 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.8.12 设置与异常恢复
+
+- 运行 `python -B -X utf8 -m unittest discover -s tests -p test_settings_io.py -v`。独立临时目录覆盖配置写入、原子替换失败、输入队列恢复、窗口尺寸、端口选择、过期设置、损坏备份、诊断导出和通知窗口写入。
+- 在装有 Edge 与 Python Playwright 的 Windows 测试环境运行下列命令。将 `--python` 指向已装项目依赖的解释器。源码目录与便携包可分别测试。脚本从临时目录启动本机服务，仅把测试文件设为只读，结束后恢复权限。测试使用无界面 Edge，不会连接日常使用的项目数据库。
+
+```powershell
+py -3.12 tests/verify_settings_ui.py --python ./.venv/Scripts/python.exe
+py -3.12 tests/verify_settings_ui.py --app ./CutoutLab-1.8.12/app
+```
+
+- 两页的即时开关应回滚，截图设置应保留输入，恢复权限后重试并刷新。另查旧窗口冲突、错误响应、按钮是否恢复可用。可加 `--screenshots` 后跟本地测试目录检查渲染。自动化不能代替真实用户体验或低配设备验证。
+
 ## v1.8.11 同页识别与抠图
 
 - python -B -X utf8 -m unittest discover -s tests -p test_page_schedule.py -v 覆盖设备、可用内存、图片大小与模式限制，检查 GPU 未加载、显存读数丢失、设备变化、禁用预取、主体复用与按需补算。用同步屏障验证同页并行，混入坏图，按原图逐项回读图标和识别结果。

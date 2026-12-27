@@ -104,7 +104,7 @@ internal static class Launcher {
             foreach (var file in new[] { @"gui\desktop.py", @"gui\app.py", @"gui\static\review.js",
                     @"gui\static\studio.css", @"gui\static\studio.js", @"gui\proof.html", @"gui\index.html",
                     @"gui\library_api.py", @"gui\static\library.js", @"gui\static\library.css",
-                    @"src\title_evidence.py", @"src\library_verify.py" })
+                    @"src\title_evidence.py", @"src\library_verify.py", @"src\config_io.py" })
                 if (!File.Exists(Path.Combine(Root, file))) throw new FileNotFoundException("缺少文件 " + file);
             msg.Text = "正在打开 Cutout Lab…";
             clock.Restart();
@@ -115,8 +115,13 @@ internal static class Launcher {
                     Application.DoEvents();
                     if (ready.WaitOne(0) || clock.Elapsed.TotalSeconds > 20) break;
                 }
-                if (app.HasExited && app.ExitCode != 0)
-                    throw new Exception("桌面窗口启动失败，请检查 Microsoft Edge WebView2 和 out 下的启动日志。");
+                if (app.HasExited && app.ExitCode != 0) {
+                    if (app.ExitCode == 21)
+                        throw new Exception("本机服务端口已被占用。请关闭多余的窗口后重试，或按住 Shift 启动并选择「体检」。");
+                    if (app.ExitCode == 22)
+                        throw new Exception("程序目录无法写入。请检查 out 目录的权限，或解压到新的可写目录再试。");
+                    throw new Exception("桌面窗口启动失败。请检查目录权限和 Microsoft Edge WebView2，按住 Shift 启动后可选「体检」或「修复」。");
+                }
             }
         }
         return 0;

@@ -27,23 +27,115 @@
     path.setAttribute('d',shapes[node.dataset.ico]);
     icon.append(path);node.prepend(icon);
   }
-  const pref=document.getElementById('defaultView'), note=document.querySelector('.viewNote');
-  let last='desk';
-  async function sync(write){
-    pref.disabled=true;
-    try{
-      const response=await fetch('/api/review-view',write?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({view:pref.value})}:{cache:'no-store'});
-      if(!response.ok)throw Error();
-      last=(await response.json()).view;
-      pref.value=last;
-      note.textContent=write?'已保存，新批次生效':'新批次生效';
-    }catch{
-      pref.value=last;note.textContent=write?'未保存，请重试':'设置读取失败';
-    }finally{pref.disabled=false}
-    return last;
+  // Both windows share the same commit rules. Never show a pending value as saved.
+  const byId=id=>document.getElementById(id);
+  const home=!!byId('settingsModal');
+  const modal=byId(home?'settingsModal':'setModal');
+  const status=byId('settingsStatus');
+  const versions=new Map();
+  const controls=[
+    {id:'defaultView',route:'review-view',key:'view',prop:'value',saved:()=>'已保存，新批次生效'},
+    {id:home?'setMuseum':'pSetMuseum',route:'layout',key:'museum',prop:'checked',
+      saved:on=>on?'已保存，全部按万象馆图鉴处理':'已保存，按图片判断版式'},
+    {id:home?'setParallel':'pSetParallel',route:'parallel',key:'parallel3',prop:'checked',
+      saved:on=>on?'已启用自动加速':'融合使用 CPU'}
+  ];
+  function message(text, failed=false){
+    status.textContent=text;
+    status.classList.toggle('failed',failed);
   }
-  window.loadViewPreference=()=>sync(false);
-  pref.onchange=()=>sync(true);
+  async function request(route, update){
+    const write=update!==undefined;
+    const options={cache:'no-store'};
+    if(write){
+      if(!versions.has(route))throw Error('请重新打开设置，读取后再试。');
+      options.method='POST';
+      options.headers={'Content-Type':'application/json','If-Match':versions.get(route)};
+      options.body=JSON.stringify(update);
+    }
+    let response, data;
+    try{
+      response=await fetch('/api/'+route,options);
+      data=await response.json();
+    }catch{
+      throw Error(write?'无法确认保存结果。请重新打开设置核对。':'无法读取设置。请检查本机服务后重试。');
+    }
+    if(!response.ok || !data || data.error || (write && data.ok!==true))
+      throw Error(data?.error || '设置操作失败，请重新打开设置核对。');
+    const token=response.headers.get('ETag');
+    if(!token)throw Error('无法核对配置版本。请重新打开设置。');
+    versions.set(route,token);
+    return data;
+  }
+  function apply(item,value){
+    item.last=value;
+    byId(item.id)[item.prop]=value;
+    if(home && item.key==='museum')window.applyMuseumUI(value);
+  }
+  async function load(item){
+    const data=await request(item.route);
+    apply(item,data[item.key]);
+    return data;
+  }
+  window.loadViewPreference=async()=>{
+    try{return (await load(controls[0])).view}
+    catch{return controls[0].last || 'desk'}
+  };
+  function lock(){
+    const list=[...modal.querySelectorAll('input,select,button')].filter(el=>!el.disabled);
+    list.forEach(el=>el.disabled=true);
+    return ()=>list.forEach(el=>el.disabled=false);
+  }
+  async function open(){
+    versions.clear();
+    message('');
+    const close=byId(home?'setClose':'pSetClose');
+    const fields=[...modal.querySelectorAll('input,select,button')].filter(el=>el!==close);
+    fields.forEach(el=>el.disabled=true);
+    try{
+      const values=await Promise.all(controls.map(load));
+      const capture=home?await request('settings'):null;
+      if(home)window.showCaptureSettings(capture);
+      if(values.some(v=>v.damaged) || capture?.damaged)
+        message('配置文件损坏，保存时会先备份原文件。',true);
+      fields.forEach(el=>el.disabled=false);
+    }catch(error){
+      message(error.message,true);
+    }
+  }
+  async function save(route,update,success,rollback){
+    const unlock=lock();
+    message('正在保存…');
+    try{
+      const data=await request(route,update);
+      message((data.backup?'原配置已备份。':'')+success(data));
+      return true;
+    }catch(error){
+      if(rollback){
+        try{await load(rollback)}
+        catch{apply(rollback,rollback.last)}
+      }
+      message(error.message,true);
+      return false;
+    }finally{unlock()}
+  }
+  for(const item of controls){
+    const input=byId(item.id);
+    input.onchange=async()=>{
+      const value=input[item.prop];
+      const run=home?byId('run'):null;
+      const disabled=run?.disabled;
+      if(run)run.disabled=true;
+      try{
+        await save(item.route,{[item.key]:value},data=>{
+          apply(item,data[item.key]);
+          return item.saved(data[item.key]);
+        },item);
+      }finally{if(run)run.disabled=disabled}
+    };
+  }
+  window.openPreferences=open;
+  window.saveCaptureSettings=(update,success)=>save('settings',update,success);
   const theme=document.getElementById('theme');
   theme.addEventListener('click',()=>theme.setAttribute('aria-pressed',String(document.documentElement.classList.contains('dark'))));
 })();
