@@ -401,7 +401,8 @@ def main():
     from journal import Journal
     # 同一批次的图片顺序可以改变。模型、模板或识别逻辑变更后应重新计算。
     signature = sha256(json.dumps(sorted(str(f.resolve()) for f in files)).encode())
-    for dep in [Path(__file__), SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
+    signature.update(json.dumps(TPL, sort_keys=True).encode())
+    for dep in [Path(__file__), SRC / "calibration.py", SRC / "classify.py", SRC / "ocr_museum.py", SRC / "ocr_desc.py",
                 SRC / "cutout.py", SRC / "matting.py", SRC / "field_evidence.py", SRC / "info_row.py", SRC / "journal.py", SRC / "capture_watch.py",
                 SRC / "title_evidence.py", SRC / "title_reread.py", SRC / "edu_review.py", SRC / "originals.py",
                 *sorted((ROOT / "templates").glob("*.json"))]:

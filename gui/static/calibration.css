@@ -1,0 +1,19 @@
+#calibModal .calib {max-height:94vh; width:min(1180px,96vw)}
+#calibModal .cb {min-height:95px; padding:12px 16px; background:rgba(93,122,149,.08)}
+#calCanvas {margin:auto; max-height:calc(90vh - 234px); width:auto; height:auto; touch-action:none}
+#calibModal .cf, #calibModal .ch {flex-wrap:wrap; gap:8px}
+#calibModal .ch {justify-content:space-between}
+#calibModal .cal-tools {padding:10px 16px; display:flex; flex-wrap:wrap; align-items:center; gap:10px}
+#calCoords:not([hidden]) {display:flex; flex-wrap:wrap; gap:7px}
+#calCoords label {display:flex; align-items:center; gap:4px; font-size:12px}
+#calCoords input {font:13px ui-monospace,monospace; border:1px solid #92a5b9; border-radius:5px;
+  padding:5px; width:72px; color:inherit; background:transparent}
+#calSize.cal-warning {color:#b75405; font-weight:600}
+#calibModal .cal-note {padding:0 16px 8px; font-size:12px; line-height:1.5}
+#calibModal .modes {flex-wrap:wrap}
+#calibModal button:disabled {opacity:.48; cursor:default}
+@media(max-height:660px) {
+  #calibModal .ch,#calibModal .cf,#calibModal .cal-tools {padding:5px 10px; gap:5px}
+  #calibModal .cb {padding:6px}
+  #calCanvas {max-height:calc(95vh - 250px)}
+}

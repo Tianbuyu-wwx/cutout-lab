@@ -64,6 +64,7 @@ def local_only():
 
 
 import grid_tiles
+import calibration
 from gui import review_api, library_api, mask_api, project_api
 TPL_KEYS = {"v0": "A", "v1": "C", "v2": "B", "v3": "D", "single": "S"}
 LAYOUT_TPL = {LABELS[key]: tpl for tpl, key in TPL_KEYS.items()}
@@ -338,32 +339,7 @@ def api_status():
 @app.get("/api/template")
 def api_template():
     tpl_key = request.args.get("tpl", "B")
-    path = ROOT / ("templates/ui02.json" if tpl_key == "B" else "templates/ui01.json")
-    return jsonify(json.loads(path.read_text(encoding="utf-8")))
-
-
-@app.post("/api/calibrate")
-def api_calibrate():
-    """把界面上画的框存回模板。ref_size 用当前图片尺寸，其它分辨率按比例换算。"""
-    d = request.json or {}
-    tpl_key = d.get("tpl", "v2")
-    if tpl_key not in CALIB_TPL:
-        return jsonify({"error": "未知模板"}), 400
-    name = CALIB_TPL[tpl_key]
-    path = ROOT / "templates" / f"{name}.json"
-    if path.exists():
-        tpl = json.loads(path.read_text(encoding="utf-8"))
-    else:
-        tpl = {"ref_size": [1920, 1080]}
-    for k in ("icon_box", "desc_box", "crop_box"):
-        if d.get(k):
-            tpl[k] = [int(round(v)) for v in d[k]]
-    if d.get("ref_size"):
-        tpl["ref_size"] = [int(d["ref_size"][0]), int(d["ref_size"][1])]
-    path.write_text(json.dumps(tpl, ensure_ascii=False, indent=2), encoding="utf-8")
-    log(f"模板 {name} 已更新 ref_size={tpl.get('ref_size')}")
-    TEMPLATES[TPL_KEYS[tpl_key]] = tpl
-    return jsonify({"saved": str(path), "template": tpl})
+    return jsonify(TEMPLATES["B" if tpl_key == "B" else "C"])
 
 
 _proof_cache = {"rows": None, "ts": 0}
@@ -780,6 +756,25 @@ project_api.register(app, exclusive_inference)
 from gui import asset_api
 asset_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 mask_api.register(app, compute, tpl_key_of, exclusive_inference, lambda: _proof_cache.update(rows=None))
+
+
+@app.post("/api/calibrate")
+@exclusive_inference
+def api_calibrate():
+    """Only existing layouts and their editable boxes can be changed."""
+    try:
+        d = request.get_json(silent=True) or {}
+        template = calibration.save(ROOT, d)
+        key = d["tpl"]
+        TEMPLATES[TPL_KEYS[key]] = template
+        _proof_cache.update(rows=None)
+        return jsonify(saved=True, **calibration.preview(ROOT, key))
+    except calibration.Conflict as exc:
+        return jsonify(error=str(exc)), 409
+    except (ValueError, RecursionError) as exc:
+        return jsonify(error=str(exc) if type(exc) is ValueError else "校准记录无效，请检查本地副本"), 400
+    except OSError:
+        return jsonify(error="无法保存校准，请检查可用空间和目录权限"), 503
 
 
 @app.post("/api/runall")
@@ -1320,25 +1315,6 @@ def api_runlog():
     return jsonify({"lines": txt[-n:]})
 
 
-CALIB = ROOT / "out" / "calib"
-CALIB_TPL = {"v2": "ui02", "v1": "ui01", "v0": "ui00", "v3": "ui03"}
-
-
-@app.post("/api/calib/upload")
-def api_calib_upload():
-    """用户上传某一版式的示例截图，存成校准底图。"""
-    tpl = request.args.get("tpl", "v2")
-    f = request.files.get("file")
-    if not f:
-        return jsonify({"error": "没有文件"}), 400
-    CALIB.mkdir(parents=True, exist_ok=True)
-    dst = CALIB / f"{tpl}.png"
-    im = Image.open(f.stream).convert("RGB")
-    im.save(dst)
-    log(f"校准底图 {tpl} 已更新：{im.width}×{im.height}")
-    return jsonify({"ok": True, "w": im.width, "h": im.height})
-
-
 INBOX = ROOT / "wiki截图" / "inbox"
 
 
@@ -1692,31 +1668,25 @@ def api_inbox_open():
 
 @app.get("/api/calib/base")
 def api_calib_base():
-    """返回该版式的示例底图（用户上传的优先，没有就用文件夹第一张兜底）。"""
-    tpl = request.args.get("tpl", "v2")
-    fallback = False
-    src = CALIB / f"{tpl}.png"
-    if not src.exists():
-        if not IMAGES:
-            return jsonify({"error": "请先上传该版式的示例截图"}), 400
-        src = Path(IMAGES[0]["file"])
-        fallback = True
-    else:
-        fallback = False
-    im = Image.open(src).convert("RGB")
-    w, h = im.size
-    s = min(1.0, 1400 / w)
-    disp = im.resize((int(w * s), int(h * s)), Image.LANCZOS)
-    buf = io.BytesIO()
-    disp.save(buf, format="PNG")
-    tpl_file = ROOT / "templates" / f"{CALIB_TPL.get(tpl, 'ui02')}.json"
-    boxes = {}
-    if tpl_file.exists():
-        d = json.loads(tpl_file.read_text(encoding="utf-8"))
-        boxes = {"icon_box": d.get("icon_box"), "desc_box": d.get("desc_box"),
-                 "ref_size": d.get("ref_size")}
-    return jsonify({"img": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(),
-                    "w": w, "h": h, "fallback": fallback, **boxes})
+    """Prefer the user-selected queue item. The client also accepts an unsaved local image."""
+    key = request.args.get("tpl", "v2")
+    try:
+        info = calibration.preview(ROOT, key)
+    except (OSError, ValueError, RecursionError):
+        return jsonify(error="版式或校准记录无效，未修改文件。请检查 out/calib 中的副本"), 400
+    with INPUT_LOCK:
+        src = Path(IMAGES[0]["file"]) if IMAGES else None
+    if src is not None:
+        try:
+            with Image.open(src) as original:
+                w, h = original.size
+                original.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                original.convert("RGB").save(buf, format="PNG")
+                info.update(w=w, h=h, img="data:image/png;base64," + base64.b64encode(buf.getvalue()).decode())
+        except (OSError, ValueError, Image.DecompressionBombError):
+            pass
+    return jsonify(info)
 
 
 @app.post("/api/pickfolder")

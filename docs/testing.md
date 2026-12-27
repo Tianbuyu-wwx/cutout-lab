@@ -13,6 +13,11 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.9.2 高清校准
+
+- `tests/test_calibration.py` 覆盖四种版式可编辑范围、原模板保留、坐标与字段校验、处理中拒写、旧窗口冲突、原子替换失败、记录损坏及回退。
+- 使用已安装 Playwright 与 Edge 的环境运行 `python tests/verify_calibration_ui.py`。可传 `--app` 指向已解压的 app 目录，或用 `--python` 指定本地应用解释器。对一次性模板副本和合成图执行 1080p、1440p、4K 正反拖动、坐标微调、换图、预览和还原。校验无额外底图上传或页面外联。自动化给定目标框，不衡量真人定位速度或未知布局识别精度。
+
 ## v1.9.1 网格切图与多规格交付
 
 - 运行 `node --test tests/recording.test.cjs tests/grid-geometry.test.cjs`，检查坐标换算、边界取整、反向拖动和越界拦截。服务端 `test_grid_tiles.py` 独立按相同规则核算。批内任一项损坏、重复或摘要不符，队列与配置应保持原样。另测模拟磁盘不足、同名截图、重复提交、重启恢复、万象馆版式与独立素材的隔离。

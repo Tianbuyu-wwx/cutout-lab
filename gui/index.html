@@ -121,6 +121,8 @@
 <link rel="stylesheet" href="/static/recording.css">
 <script src="/static/recording-samples.js" defer></script>
 <script src="/static/recording.js" defer></script>
+<link rel="stylesheet" href="/static/calibration.css">
+<script src="/static/calibration.js" defer></script>
 <link rel="stylesheet" href="/static/grid-tiles.css">
 <script src="/static/grid-geometry.js" defer></script>
 <script src="/static/grid-tiles.js" defer></script>
@@ -390,23 +392,29 @@
       </div>
       <span style="flex:1"></span><button id="calClose">关闭</button>
     </div>
-    <div class="cb">
-      <div class="calEmpty" id="calEmpty">
-        <div style="font-size:15px;margin-bottom:6px">这一版式还没有示例截图</div>
-        <div class="hint" style="margin-bottom:12px">上传一张该版式的完整截图，然后在图上框出识别区域</div>
-        <label class="upload">选择截图<input type="file" id="calFile" accept="image/*" hidden></label>
+    <div class="cal-tools">
+      <div class="modes" id="calModes"></div>
+      <div id="calCoords" hidden>
+        <label>左<input type="number" min="0" step="1"></label>
+        <label>上<input type="number" min="0" step="1"></label>
+        <label>右<input type="number" min="0" step="1"></label>
+        <label>下<input type="number" min="0" step="1"></label>
       </div>
-      <canvas id="calCanvas" style="display:none"></canvas>
+      <span id="calSize" class="hint"></span>
+    </div>
+    <div class="cal-note">坐标按原图像素显示，保存时按模板尺寸取整。换图只用于对照，保存会影响后续相同版式的处理。</div>
+    <div class="cb">
+      <div id="calEmpty" class="calEmpty">请选取与当前版式一致的示例图</div>
+      <canvas id="calCanvas" aria-label="校准区域预览" style="display:none"></canvas>
     </div>
     <div class="cf">
-      <div class="modes" id="calModes">
-        <button data-cal="icon" class="on">图标框</button>
-        <button data-cal="desc">描述区</button>
-      </div>
-      <span class="hint" id="calMsg">在图上拖出方框</span>
+      <button id="calReplace" class="ghost">换图对照</button>
+      <input id="calFile" type="file" accept=".png,.jpg,.jpeg,.bmp,.webp" hidden>
+      <span class="hint" id="calMsg" role="status"></span>
       <span style="flex:1"></span>
-      <button id="calReplace" class="ghost">换一张截图</button>
-      <button id="calSave" class="primary">保存到模板</button>
+      <button id="calDefault">预览默认框</button>
+      <button id="calPrev">预览上一版</button>
+      <button id="calSave" class="primary" disabled>保存本地副本</button>
     </div>
   </div>
 </div>
@@ -767,119 +775,6 @@ $('openRun').onclick = async () => {
   await loadRunLog();
 };
 $('rpFold').onclick = () => $('runModal').classList.remove('on');
-
-/* ---------- 校准识别区 ---------- */
-let calImg=null, calSrc=null, calTpl='v2', calMode='icon', calDrag=null;
-let calRect={v2:{icon:null,desc:null}, v1:{icon:null,desc:null}, v0:{icon:null,desc:null}, v3:{icon:null,desc:null}};
-const calc=$('calCanvas'), calctx=calc.getContext('2d');
-const CAL_COLOR={icon:'#2f6fed', desc:'#e8a33d'};
-
-function calLabel(){
-  if(calTpl==='v0') return calMode==='icon'?'图标框':'文案区';
-  return calMode==='icon'?'图标框':'描述区';
-}
-
-function drawCal(){
-  if(!calImg) return;
-  calctx.clearRect(0,0,calc.width,calc.height);
-  calctx.drawImage(calImg,0,0);
-  const sx=calc.width/calImg.naturalWidth;
-  const cur=calRect[calTpl];
-  ['icon','desc'].forEach(k=>{
-    const r=cur[k]; if(!r) return;
-    const col=CAL_COLOR[k];
-    calctx.save(); calctx.strokeStyle=col; calctx.lineWidth=2; calctx.setLineDash([7,5]);
-    calctx.strokeRect(r[0]*sx,r[1]*sx,(r[2]-r[0])*sx,(r[3]-r[1])*sx);
-    calctx.fillStyle=col+'22'; calctx.fillRect(r[0]*sx,r[1]*sx,(r[2]-r[0])*sx,(r[3]-r[1])*sx);
-    calctx.restore();
-  });
-}
-
-async function loadCalib(){
-  $('calMsg').textContent='加载底图…';
-  const r=await (await fetch(`/api/calib/base?tpl=${calTpl}`)).json();
-  if(r.error){
-    $('calEmpty').style.display='flex'; calc.style.display='none';
-    $('calMsg').textContent=r.error;
-    return;
-  }
-  calSrc=r;
-  // 用模板里已有的框做初值，方便对照微调
-  if(r.icon_box) calRect[calTpl].icon=r.icon_box.slice();
-  if(r.desc_box) calRect[calTpl].desc=r.desc_box.slice();
-  const img=new Image();
-  img.onload=()=>{
-    calImg=img; calc.width=img.width; calc.height=img.height;
-    $('calEmpty').style.display='none'; calc.style.display='block';
-    drawCal();
-    $('calMsg').textContent = r.fallback
-      ? '这是文件夹里的图，建议上传该版式的标准截图'
-      : '在图上拖出方框';
-  };
-  img.src=r.img;
-}
-
-$('calib').onclick=async()=>{
-  $('calibModal').classList.add('on');
-  await loadCalib();
-};
-$('calClose').onclick=()=>$('calibModal').classList.remove('on');
-
-$('calTabs').addEventListener('click',async e=>{
-  const b=e.target.closest('[data-tpl]'); if(!b) return;
-  calTpl=b.dataset.tpl;
-  document.querySelectorAll('[data-tpl]').forEach(x=>x.classList.toggle('on',x===b));
-  const descBtn=document.querySelector('[data-cal="desc"]');
-  if(descBtn) descBtn.textContent = calTpl==='v0'?'文案区':'描述区';
-  calImg=null; await loadCalib();
-});
-$('calModes').addEventListener('click',e=>{
-  const b=e.target.closest('[data-cal]'); if(!b) return;
-  calMode=b.dataset.cal;
-  document.querySelectorAll('[data-cal]').forEach(x=>x.classList.toggle('on',x===b));
-  $('calMsg').textContent=`拖出${calLabel()}`;
-});
-
-$('calFile').addEventListener('change',async e=>{
-  const f=e.target.files[0]; if(!f) return;
-  const fd=new FormData(); fd.append('file', f);
-  $('calMsg').textContent='上传中…';
-  const r=await (await fetch(`/api/calib/upload?tpl=${calTpl}`,{method:'POST',body:fd})).json();
-  if(r.error){ $('calMsg').textContent=r.error; return; }
-  calRect[calTpl]={icon:null,desc:null};
-  await loadCalib();
-});
-$('calReplace').onclick=()=>$('calFile').click();
-
-calc.addEventListener('mousedown',e=>{
-  if(!calImg) return;
-  const r=calc.getBoundingClientRect();
-  calDrag={x:(e.clientX-r.left)*(calc.width/r.width), y:(e.clientY-r.top)*(calc.height/r.height)};
-});
-calc.addEventListener('mousemove',e=>{
-  if(!calDrag||!calImg) return;
-  const r=calc.getBoundingClientRect();
-  const x=(e.clientX-r.left)*(calc.width/r.width), y=(e.clientY-r.top)*(calc.height/r.height);
-  const sx=calc.width/calImg.naturalWidth;
-  calRect[calTpl][calMode]=[Math.min(calDrag.x,x)/sx, Math.min(calDrag.y,y)/sx,
-                            Math.max(calDrag.x,x)/sx, Math.max(calDrag.y,y)/sx];
-  drawCal();
-});
-window.addEventListener('mouseup',()=>{ calDrag=null; });
-
-$('calSave').onclick=async()=>{
-  const cur=calRect[calTpl];
-  if(!cur.icon && !cur.desc){ $('calMsg').textContent='还没画框'; return; }
-  const body={tpl:calTpl, ref_size:[calSrc.w, calSrc.h]};
-  if(cur.icon) body.icon_box=cur.icon.map(Math.round);
-  if(cur.desc){
-    if(calTpl==='v0') body.crop_box=cur.desc.map(Math.round);
-    else body.desc_box=cur.desc.map(Math.round);
-  }
-  const r=await (await fetch('/api/calibrate',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body)})).json();
-  $('calMsg').textContent = r.saved ? '已保存到模板' : (r.error||'保存失败');
-};
 
 (async () => {
   try {

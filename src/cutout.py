@@ -1,7 +1,6 @@
 """Shared geometry, model selection and finishing for every cutout entry point."""
 from __future__ import annotations
 
-import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -13,6 +12,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from calibration import load as load_calibration
 from hardware import Adapter, available_ram_mib, video_adapters
 from matting import (BiRefNet, border_flood_key, defringe, disc_color, drop_border_blobs,
                      estimate_bg, expand_box, fit_square, flood_disc,
@@ -22,7 +22,7 @@ from matting import (BiRefNet, border_flood_key, defringe, disc_color, drop_bord
                      restore_museum_broken_edge, tight_box, to_rgba)
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATES = {key: json.loads((ROOT / "templates" / f"ui0{i}.json").read_text(encoding="utf-8"))
+TEMPLATES = {key: load_calibration(ROOT, f"v{i}")
              for i, key in enumerate(("A", "C", "B", "D"))}
 MODELS = {"ben2": ("ben2.onnx", 1024, False), "lite": ("birefnet_lite_fp16.onnx", 1024, True),
           "u2": ("u2netp.onnx", 320, False)}
