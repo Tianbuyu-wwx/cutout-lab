@@ -182,3 +182,89 @@ class ScientificSpacing(unittest.TestCase):
         self.assertTrue(library_match._conflicts(page,dict(latin="Abcd efghi")))
         self.assertTrue(library_match._conflicts(page,dict(latin="Abcdefghi")))
         self.assertFalse(library_match._conflicts(page,dict(latin="")))
+
+
+class MultiPageReadings(unittest.TestCase):
+    def group(self, **kwargs):
+        def page(digest, value, **extra):
+            return dict(名称="测试", 编号="100", 类别="鱼", 版式="万象馆图鉴", 学名=value,
+                        原图摘要=digest, id=digest, 字段来源={"学名":[dict(box=[1,2,30,9])]}, **extra)
+        rows=[page("a",""),page("b","Abcdefghi",学名间距复核="Abcd efghi"),
+              page("c","Abcd efghi")]
+        rows[-1].update(kwargs)
+        join_pages(rows,lambda a,b:a+b)
+        return rows[0]
+
+    def test_cross_page_prefill_keeps_identity_veto_and_raw_values(self):
+        row=self.group()
+        import copy
+        before=copy.deepcopy(row)
+        om.apply_spacing([row])
+        self.assertTrue(row["学名跨页复核"])
+        self.assertEqual(row["学名"],"Abcd efghi")
+        self.assertEqual(row["学名初读"],"Abcdefghi")
+        for k in ("id","疑点","字段冲突","证据页"):
+            self.assertEqual(before[k],row[k])
+        for name in ("Abcd efghi","Abcdefghi"):
+            self.assertTrue(library_match._conflicts(row,dict(latin=name)))
+        again=copy.deepcopy(row)
+        om.apply_spacing([row])
+        self.assertEqual(row,again)
+
+    def test_disagreement_missing_box_same_image_or_non_letter_stays_unresolved(self):
+        for bad in (dict(原图摘要=""),dict(原图摘要="b"),dict(字段来源={}),
+                    dict(学名="Abcd efghi."),dict(学名="Abcd Efghi"),dict(学名="Ab cdefghi"),
+                    dict(学名="Abcd efghi",学名间距复核="Abc defghi")):
+            with self.subTest(bad=bad):
+                row=self.group(**bad)
+                om.apply_spacing([row])
+                self.assertEqual(row["学名"],"")
+                self.assertNotIn("学名跨页复核",row)
+                self.assertIn("学名有冲突",row["疑点"])
+        for name in ('A. sp.','Abcd “efghi”','Abcd 12'):
+            row=self.group(学名=name)
+            row["证据页"][1].update(学名=name.replace(" ",""),学名间距复核=name)
+            om.apply_spacing([row])
+            self.assertFalse(row["学名"])
+
+    def test_never_replace_nonempty_primary(self):
+        row=self.group()
+        row["学名"]="Abcdefghi"
+        om.apply_spacing([row])
+        self.assertEqual(row["学名"],"Abcdefghi")
+        self.assertNotIn("学名跨页复核",row)
+
+    def parse(self,*lines):
+        parts=[dict(text=t,left=15,right=500,top=210+i*44,h=19) for i,t in enumerate(lines)]
+        with patch.dict(om.TPL,edu_halves=[[0,0,1200,720]]),patch.object(om,"_read_box",return_value=parts), \
+                patch.object(om,"latin_words",side_effect=lambda im,parts,text:text):
+            return om.parse_edu(screen())
+
+    def test_navigation_only_above_scientific_name(self):
+        name="学名：Abcd efghi"
+        menu="基础信息收藏纪录万象科普"
+        for line in (menu,"基础信息 收藏记录 万象科普","基础信息收藏纪录万家科普"):
+            parsed,lines=self.parse(line,name,"只保留这里。")
+            self.assertEqual(parsed["科普"],"只保留这里。")
+            self.assertEqual(parsed["学名"],"Abcd efghi")
+            self.assertEqual(parsed["科普页签"],line.replace(" ",""))
+            fields=fe.annotate(lines,(1280,720))["字段来源"]
+            self.assertEqual(fields["科普页签"][0]["raw"],line)
+            self.assertEqual(len(fields["科普"]),1)
+        parsed,_=self.parse(menu,"万象馆 > 花园区",name,"正文")
+        self.assertEqual(parsed["万象馆分区"],"花园区")
+        self.assertEqual(parsed["科普"],"正文")
+        for sequence in ((menu,"开头"),(menu,"一段",name),(name,menu),(menu+"正文",name),("万象科普",name)):
+            parsed,_=self.parse(*sequence)
+            self.assertNotIn("科普页签",parsed)
+            self.assertIn("万象科普",parsed["科普"])
+
+    def test_ignoring_navigation_does_not_change_icon_or_duplicate_text(self):
+        common=dict(名称="测试",编号="100",类别="鱼",科普="同一段",标签页="万象科普")
+        rows=[dict(common,id="x",图标="x.png"),dict(common,id="y",图标="y.png",科普页签="基础信息收藏纪录万象科普")]
+        join_pages(rows,lambda a,b:a+b)
+        self.assertEqual(rows[0]["id"],"y")
+        self.assertEqual(rows[0]["图标"],"y.png")
+        self.assertEqual(rows[0]["科普"],"同一段")
+        self.assertIn("科普重复页待核",rows[0]["疑点"])
+        self.assertEqual(len(rows[0]["证据页"]),2)

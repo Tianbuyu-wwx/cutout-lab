@@ -464,6 +464,14 @@ def parse_edu(img: Image.Image):
             part["field"] = "科普"
         body.append(t)
 
+    # Only detach a standalone tab bar above the scientific name. Retain the
+    # line and its coordinates for review, including misread characters.
+    leading = [row["items"][0].get("field") for row in rows[:3]]
+    if (leading[:2] == ["科普", "学名"] or leading == ["科普", "万象馆分区", "学名"]) and (
+            re.fullmatch(r"基础信息收藏[纪记]录万[象家]科普", "".join(body[0].split()))):
+        d["科普页签"] = "".join(body.pop(0).split())
+        for part in rows[0]["items"]:
+            part["field"] = "科普页签"
     text = ""
     for part in body:
         part = re.sub(r"\s+", "", part)
@@ -496,14 +504,45 @@ def parse_edu(img: Image.Image):
     return d, merged
 
 
+def _spacing_agrees(pages, text):
+    """A boxed re-read and a different source page must agree exactly."""
+    if not re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)+", text):
+        return False
+    joined = text.replace(" ", "")
+    reread, separate = set(), set()
+    for page in pages:
+        value = page.get("学名")
+        if not value:
+            if page.get("学名间距复核"):
+                return False
+            continue
+        digest = page.get("原图摘要")
+        boxes = page.get("字段来源", {}).get("学名", [])
+        if not digest or not any(b.get("box") for b in boxes):
+            return False
+        if value == joined and page.get("学名间距复核") == text:
+            reread.add(digest)
+        elif value == text and not page.get("学名间距复核"):
+            separate.add(digest)
+        else:
+            return False
+    return bool(reread and separate and reread.isdisjoint(separate))
+
+
 def apply_spacing(groups):
     """Keep old page conflicts and first readings intact when formatting the display."""
     for row in groups:
         pages = row.get("证据页") or [row]
         readings = {p["学名间距复核"] for p in pages if p.get("学名间距复核")}
-        if len(readings) != 1 or "学名" in (row.get("字段冲突") or {}):
+        if len(readings) != 1:
             continue
         text = readings.pop()
+        if "学名" in (row.get("字段冲突") or {}):
+            # Fill an empty display only. Preserve both original readings,
+            # the conflict and its manual resolution requirement.
+            if not row.get("学名") and _spacing_agrees(pages, text):
+                row.update(学名初读=text.replace(" ", ""), 学名=text, 学名跨页复核=True)
+            continue
         if (row.get("学名") and text != row["学名"] and text.replace(" ", "") == row["学名"]
                 and all(not p.get("学名") or p.get("学名间距复核")==text for p in pages)):
             row.update(学名初读=row["学名"], 学名=text)

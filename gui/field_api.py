@@ -189,6 +189,10 @@ def register(app):
                     result["second"]=page["字形复读"]
                 if field=="学名" and result.get("boxes") and page.get("学名间距复核"):
                     result["spaced"]=as_text(page["学名间距复核"])
+                if field=="学名" and result.get("boxes") and row.get("学名跨页复核"):
+                    result["spacing_agrees"]=True
+                if field=="科普" and result.get("boxes") and page.get("科普页签"):
+                    result["navigation"]=as_text(page["科普页签"])
             except (OSError,ValueError,SyntaxError) as exc:
                 result["notice"]=str(exc) if isinstance(exc,ValueError) else "无法读取原图"
         with LOCK:

@@ -526,6 +526,8 @@ def main():
                 })
                 if md.get("学名初读"):
                     details[-1].update(学名=md["学名初读"], 学名间距复核=md["学名"])
+                if md.get("科普页签"):
+                    details[-1]["科普页签"] = md["科普页签"]
                 if md.get("简介补读"):
                     details[-1]["简介补读"] = True
                 reading = times.run("title_reread", title_reread.inspect, img, details[-1])

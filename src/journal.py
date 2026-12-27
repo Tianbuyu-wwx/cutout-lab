@@ -67,7 +67,8 @@ def _primary_rank(page):
     # Supplemental OCR improves text only. Changing the primary also changes
     # the record ID, icon and evidence used to search the asset library.
     original_note = bool(page.get("简介")) and not page.get("简介补读")
-    return bool(page.get("图标")), original_note, len(page.get("科普", ""))
+    original_length = len(page.get("科普", "")) + len(page.get("科普页签", ""))
+    return bool(page.get("图标")), original_note, original_length
 
 
 def join_pages(rows, join):

@@ -175,6 +175,8 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
         }
       }
       if(data.notice)source.append(el('p',data.notice,'fieldNotice'));
+      if(data.navigation)source.append(el('small','已分离页签「'+data.navigation+'」，可在整页核对。'));
+      if(data.spacing_agrees)source.append(el('p','连写页分词与另一页一致。请对照原图，选定后写入草稿并保存。','fieldNotice'));
       source.append(el('p','原始读数　'+(data.raw||data.source||'未留存')),
                     el('small',[...new Set([data.title_method,data.method].filter(Boolean))].join(' · ')));
       if(key==='学名'&&data.spaced){
@@ -254,7 +256,19 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
         source.append(chars,zoom,el('small','点击文字放大估计字位。若有缺字，请按整行核对。'));
       }
       options.append(el('b',r.conflicts.includes(key)?'来源值有冲突':'逐页记录'));
-      if(key==='科普')for(const s of r.seams)options.append(el('small','第 '+(s['页']+1)+' 页 · '+s['状态']+' · 重叠 '+s['重叠']+' 字'));
+      const old=Array.from(initial);
+      if(key==='科普')for(const s of r.seams){
+        const label='第 '+(s['页']+1)+' 页 · '+s['状态']+' · 重叠 '+s['重叠']+' 字';
+        const part=data.options[s['页']]?.value;
+        const offset=old.slice(0,s['位置']).join('').length;
+        if(s['状态']==='未连接'&&part&&initial.startsWith(part,offset)){
+          const jump=action(options,'定位接缝 · '+label,()=>{
+            if(draft.value!==initial)throw Error('正文已变，请对照逐页记录。');
+            draft.focus();draft.setSelectionRange(offset,offset+part.length);
+          });
+          jump.classList.add('fieldSeam');
+        }else options.append(el('small',label));
+      }
       for(const o of data.options){
         const box=el('section','',o.index===selected?'activePage':'');
         const actions=el('div','','fieldBtns');box.append(actions);
@@ -267,12 +281,20 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
           }
         }
         const diff=el('pre');
-        const old=Array.from(initial);
-        for(const [i,ch] of Array.from((o.value||'未读到').slice(0,2048)).entries()){
-          if(o.value&&ch!==old[i])diff.append(el('mark',ch));
+        const letters=Array.from(o.value||'未读到');
+        let prefix=0,suffix=0;
+        const limit=Math.min(old.length,letters.length);
+        while(prefix<limit&&letters[prefix]===old[prefix])prefix++;
+        while(prefix+suffix<limit&&letters.at(-1-suffix)===old.at(-1-suffix))suffix++;
+        if(o.value&&prefix+suffix===letters.length&&letters.length<old.length){
+          const missing=old.slice(prefix,old.length-suffix).join('');
+          box.append(el('small',missing===' '?'此页初读少一个空格':'此页初读比当前值少 '+(old.length-letters.length)+' 字'));
+        }
+        for(const [i,ch] of letters.slice(0,2048).entries()){
+          if(o.value&&i<letters.length-suffix&&ch!==old[i])diff.append(el('mark',ch));
           else diff.append(ch);
         }
-        if(o.value.length>2048)diff.append(o.value.slice(2048));
+        if(letters.length>2048)diff.append(letters.slice(2048).join(''));
         box.append(diff);options.append(box);
       }
       for(const t of data.terms.filter(t=>t.enabled))action(options,'词典建议 · '+t.value,()=>set(t.value));
