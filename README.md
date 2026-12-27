@@ -9,7 +9,7 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
-**v1.8.4** 新批次在发现万象馆名称可能漏字或错字时，会用本机字体复读标题。点「名称」旁的来源按钮，对照截图选择初读或复读。带复读提示的条目需要单独确认，不会据此推荐素材。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。下方链接指向已公开发行的版本，请以发行页版本号为准。
+**[v1.8.5](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.8.5)** 遇到窗口边框导致的万象馆基础页错位，会按分隔线重新定位五列。学名粘连时可在「看原文」对照分词与初读。保存超时会停在当前条目，保留输入。首次使用请先[导入并核准参考图](docs/使用手册.md#建立本地素材库)。[历史版本和更新记录](https://github.com/Tianbuyu-wwx/cutout-lab/releases)可按版本号查找。
 
 **[下载 Windows x64 便携 EXE](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.exe)** · [完整 ZIP](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest/download/CutoutLab-Windows-x64.zip) · [发布说明和校验值](https://github.com/Tianbuyu-wwx/cutout-lab/releases/latest)
 

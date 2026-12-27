@@ -41,6 +41,12 @@ def active(data):
     return rows[0]
 
 
+def source_value(page,field):
+    if field=="学名" and page.get("学名初读"):
+        return as_text(page["学名初读"])
+    return as_text(page.get("原始标题") if field=="名称" else page.get(field))
+
+
 def risk(card):
     flags = card["flags"]
     groups = []
@@ -162,7 +168,7 @@ def register(app):
             options=[dict(index=i,name=p.get("标签页",""),value=as_text(p.get(field)),
                           has_box=bool(p.get("字段来源",{}).get(field) or
                                        (field=="名称" and p.get("字形复读")))) for i,p in enumerate(pages)]
-            source=as_text(page.get("原始标题") if field=="名称" else page.get(field))
+            source=source_value(page,field)
             key=scope(row,field)
             terms=[t for t in state().get("terms",[]) if t["scope"]==key and t["from"]==source]
             result=dict(page=index, options=options, source=source, terms=terms,
@@ -181,6 +187,8 @@ def register(app):
                 result.update(field_evidence.excerpt(page,rows,field))
                 if field=="名称" and result.get("boxes") and isinstance(page.get("字形复读"),dict):
                     result["second"]=page["字形复读"]
+                if field=="学名" and result.get("boxes") and page.get("学名间距复核"):
+                    result["spaced"]=as_text(page["学名间距复核"])
             except (OSError,ValueError,SyntaxError) as exc:
                 result["notice"]=str(exc) if isinstance(exc,ValueError) else "无法读取原图"
         with LOCK:
@@ -203,7 +211,7 @@ def register(app):
                 if type(index) is not int or not 0<=index<len(pages):
                     raise ValueError("来源页无效")
                 page=pages[index]
-                source=as_text(page.get("原始标题") if field=="名称" else page.get(field))
+                source=source_value(page,field)
                 value=data.get("value")
                 key=scope(row,field)
                 if not source or not isinstance(value,str) or not value.strip() or len(value)>4096 or value==source:

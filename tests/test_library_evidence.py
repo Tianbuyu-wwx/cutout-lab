@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
@@ -145,6 +146,80 @@ class MuseumEvidenceTests(unittest.TestCase):
         self.reject(reading(),self.red)
         self.refs[0].update(number="001",size="2-4",category="鱼")
         self.assertEqual(self.lookup(reading(),self.red)["status"],"candidate")
+
+    def near_copy(self, *, ft=None, distance=.0002, status=None, header=None, **fields):
+        r = dict(self.r, 原图摘要="a"*64, 原始标题=self.r["名称"])
+        r.update(fields)
+        idx = lm.prepare_references(self.refs)
+        check = lv.Verifier([r], idx, lambda row: None)
+        check.originals.inspect = lambda row: header or reading()
+        ft = ft or self.query
+        result = lm.match(ft, idx, r)
+        if status:
+            result["status"] = status
+        result["candidates"][0].update(distance=distance, shape=.999, texture=.0004)
+        return check.verify(r, ft, result)
+
+    @patch.object(te, "can_verify_characters", return_value=True)
+    @patch.object(te.Originals, "native_characters", return_value="彩虹鱥")
+    def test_near_copy_uses_native_band_only_for_clean_abstention(self, native, font):
+        checked = self.near_copy()
+        self.assertEqual(checked["status"], "candidate")
+        self.assertTrue(checked["native_character_check"])
+        native.assert_called_once()
+        native.reset_mock()
+        cases = [dict(distance=0), dict(ft=self.red), dict(原始标题=""), dict(原始标题="彩虹"),
+                 dict(证据页=[self.r]), dict(身份字段已修订=True), dict(字形复读={"名称":"彩虹鱥"}),
+                 dict(status="insufficient"), dict(header=reading(number="")), dict(疑点=[lv.TEXT_FLAG])]
+        for fields in cases:
+            with self.subTest(fields=fields.keys()):
+                self.assertNotEqual(self.near_copy(**fields)["status"], "candidate")
+        with patch.object(te, "read_characters", return_value="彩虹鲷"):
+            self.assertNotEqual(self.near_copy()["status"], "candidate")
+        self.refs[0].update(name="旧名称", aliases=["彩虹鱥"])
+        self.assertNotEqual(self.near_copy()["status"], "candidate")
+        native.assert_not_called()
+
+    @patch.object(te, "can_verify_characters", return_value=True)
+    def test_native_read_never_beats_conflicting_character_or_competitor(self, font):
+        with patch.object(te.Originals, "native_characters", return_value="彩虹鲷"):
+            self.assertNotEqual(self.near_copy()["status"], "candidate")
+        with patch.object(te.Originals, "native_characters", return_value="彩虹鱥"):
+            self.refs[1].update(aliases=["彩虹鲷"], feature=feature((210,40,25)))
+            self.assertNotEqual(self.near_copy()["status"], "candidate")
+            self.refs[1].update(aliases=[], feature=self.red)
+            self.assertNotEqual(self.near_copy()["status"], "candidate")
+
+    @patch.object(te, "_alphabet", return_value=np.eye(2, dtype=np.float32))
+    def test_native_score_and_runner_up_must_pass_for_every_character(self, font):
+        mask = np.ones((50,100), dtype=np.float32)
+        for second, expected in [([.88,.92], "一丁"), ([.9,.92], ""), ([.2,.74], "")]:
+            with patch.object(te, "_vector", side_effect=[[.9,.1],second]):
+                self.assertEqual(te._read_mask(mask, 2, .03), expected)
+
+    @patch.object(te, "_alphabet", return_value=True)
+    def test_native_verification_requires_exact_file_and_stable_full_resolution(self, font):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "image.png"
+            Image.new("RGB",(64,64),"white").save(path)
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            row = dict(id=te.path_key(path), 源文件路径=str(path), 源文件=path.name, 原图摘要=sha)
+            originals = te.Originals([row])
+            mask = np.eye(56,168,dtype=np.float32)
+            h = reading(sha=sha, glyph=te._pack_glyph(mask, 3.))
+            with patch.object(te,"title_region",return_value=(mask,3.,[])) as band, \
+                    patch.object(te,"_read_mask",side_effect=["彩虹鱥","彩虹鱥","彩虹鱥","彩虹鲷"]) as read:
+                self.assertEqual(originals.native_characters(row,h),"彩虹鱥")
+                self.assertEqual(originals.native_characters(row,h),"")
+                self.assertEqual(originals.native_characters(dict(row,id="other"),h),"")
+                self.assertEqual(originals.native_characters(dict(row,原图摘要=""),h),"")
+                self.assertEqual(originals.native_characters(row,dict(h,glyph=stamp(51))),"")
+                band.return_value = (mask[:30],3.,[])
+                self.assertEqual(originals.native_characters(row,h),"")
+                Image.new("RGB",(64,64),"black").save(path)
+                band.return_value = (mask,3.,[])
+                self.assertEqual(originals.native_characters(row,h),"")
+                self.assertEqual(read.call_count,4)
 
     @patch("title_evidence.can_verify_characters", return_value=True)
     def test_neighbouring_alias_and_official_name(self, _font):

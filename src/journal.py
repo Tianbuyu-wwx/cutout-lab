@@ -63,6 +63,13 @@ class Journal:
             tmp.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
 
 
+def _primary_rank(page):
+    # Supplemental OCR improves text only. Changing the primary also changes
+    # the record ID, icon and evidence used to search the asset library.
+    original_note = bool(page.get("简介")) and not page.get("简介补读")
+    return bool(page.get("图标")), original_note, len(page.get("科普", ""))
+
+
 def join_pages(rows, join):
     """保留每张证据，不根据编号单独推断归属。"""
     groups = {}
@@ -86,7 +93,7 @@ def join_pages(rows, join):
     result = []
     for key, pages in groups.items():
         pages.sort(key=lambda r: (r.get("_ts") or "", r.get("源文件") or ""))
-        base = max(pages, key=lambda r: (bool(r.get("图标")), bool(r.get("简介")), len(r.get("科普","")))).copy()
+        base = max(pages, key=_primary_rank).copy()
         flags = [f for row in pages for f in row.get("疑点", [])]
         if isinstance(key, tuple) and len(identities[key[:2]]) > 1:
             flags.append("同编号名称冲突" if len({v[0] for v in identities[key[:2]]})>1 else "同编号版本或变体不同")

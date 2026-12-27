@@ -41,6 +41,10 @@ class ReviewTiming(unittest.TestCase):
         self.file.write_text(json.dumps({**self.row,**changes}),"utf8")
         return self.read()
 
+    def test_show_separate_title_reread_without_leaking_words(self):
+        report=self.save(phases={"title_reread":dict(n=3,p95_ms=10,sum_ms=30,span_ms=90,words="private")})
+        self.assertEqual(report["phases"],{"标题字形复读":dict(n=3,p95_ms=10,sum_ms=30,span_ms=90)})
+
     def test_only_sanitized_timings_for_current_batch(self):
         self.assertEqual(self.read(),{"available":False})
         report=self.save()

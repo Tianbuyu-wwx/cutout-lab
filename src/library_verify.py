@@ -264,8 +264,19 @@ class Verifier:
                 # Near copies need full independent character recognition in addition
                 # to OCR. Exact duplicates above still need a registered second source.
                 clear=all(h.get(k) for k in ("number","size","category"))
-                if (not clear or not first["distance"] or lm._text(h["title"])!=title
-                        or lm._text(title_evidence.read_characters(h))!=title):
+                if not clear or not first["distance"] or lm._text(h["title"])!=title:
+                    return _block(result,"图标与样图极为接近，需核对完整字形和编号")
+                letters = title_evidence.read_characters(h)
+                # Only an abstention can use the original band. Never override a
+                # conflicting read, promote a rejected match, or resolve an alias.
+                if (not letters and result["status"] == "candidate" and not flags
+                        and not completed and not row.get("证据页") and _complete(row,h)
+                        and row.get("原始标题") == h["title"] == row.get("名称") == item["name"]):
+                    letters = self.originals.native_characters(row,h)
+                    if letters != item["name"]:
+                        return _block(result,"原图逐字识别不确定，请手动核对名称")
+                    result = {**result,"native_character_check":True}
+                if lm._text(letters)!=title:
                     return _block(result,"图标与样图极为接近，需核对完整字形和编号")
                 result["character_check"]=True
             hist,_=image_features.unpack(ft)

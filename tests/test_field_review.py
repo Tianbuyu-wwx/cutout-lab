@@ -191,6 +191,17 @@ class ReviewTests(unittest.TestCase):
         self.post("confirm",409,bulk=True,versions={r["id"]:r["rev"] for r in self.cards})
         self.assertFalse(proofdata.load_corr())
 
+    def test_spaced_latin_has_separate_initial_transcript(self):
+        row = self.rows[0]
+        row.update(学名="Abcd efghi",学名初读="Abcdefghi",学名间距复核="Abcd efghi")
+        row["字段来源"]["学名"]=[dict(box=[10,10,100,30],raw="学名 Abcdefghi",kind="学名间距复核")]
+        self.write()
+        info=self.post("field",field="学名")
+        self.assertEqual(info["source"],"Abcdefghi")
+        self.assertEqual(info["spaced"],"Abcd efghi")
+        self.assertEqual(info["raw"],"学名 Abcdefghi")
+        self.assertFalse(proofdata.load_corr())
+
     def test_reread_preserves_raw_and_requires_individual_review(self):
         row = self.rows[0]
         row.update(名称="原初始", 名称来源="OCR 字形复读", 字段来源={},

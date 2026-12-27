@@ -78,6 +78,10 @@ def glyph(im):
     if region is None:
         return None
     mask, ratio, _ = region
+    return _pack_glyph(mask, ratio)
+
+
+def _pack_glyph(mask, ratio):
     raw = cv2.resize(mask, (192,32), interpolation=cv2.INTER_AREA)
     values = np.rint(raw*3).astype(np.uint8).reshape(-1,4)
     packed = (values[:,0]<<6) | (values[:,1]<<4) | (values[:,2]<<2) | values[:,3]
@@ -233,6 +237,39 @@ class Originals:
             # A decoder, OCR provider or missing original must not block manual review.
             return None
 
+    def native_characters(self, row, reading):
+        """Verify the unquantized band from the exact page, without a proposed name."""
+        digest = reading.get("sha")
+        g = reading.get("glyph")
+        if not digest or digest != row.get("原图摘要") or not g:
+            return ""
+        try:
+            length = _character_count(g)
+            if not length or _alphabet() is None:
+                return ""
+            path = self.find(row)
+            if path is None or path_key(path) != row.get("id"):
+                return ""
+            blob = file_bytes(path)
+            if hashlib.sha256(blob).hexdigest() != digest:
+                return ""
+            with Image.open(io.BytesIO(blob)) as im:
+                if im.width * im.height > 32 * 1024 * 1024 or getattr(im, "is_animated", False):
+                    return ""
+                region = title_region(im)
+            if region is None:
+                return ""
+            mask, ratio, _ = region
+            if mask.shape[0] < 40 or _pack_glyph(mask, ratio) != g:
+                return ""
+            # Require stable winners and a larger lead than for stored 2-bit masks.
+            raw = _read_mask(mask, length, .03)
+            if raw and raw == _read_mask(cv2.GaussianBlur(mask, (5,5), 1), length, .03):
+                return raw
+        except (OSError, ValueError, TypeError, KeyError, cv2.error, Image.DecompressionBombError):
+            pass
+        return ""
+
 
 # A second, independent read for rare characters. Compare each position with the
 # full basic CJK block, never with a shortlist derived from the user's catalogue.
@@ -260,26 +297,33 @@ def _alphabet():
         return None
 
 
+def _character_count(g):
+    if not g or not 1.7 <= g["width"] <= 9.3:
+        return 0
+    length = round(g["width"])
+    return length if abs(g["width"]-length) <= .34 else 0
+
+
 def read_characters(reading):
     g = reading.get("glyph")
-    if not g or not 1.7 <= g["width"] <= 9.3:
-        return ""
-    length = round(g["width"])
-    if abs(g["width"]-length) > .34:
-        return ""
-    if _alphabet() is None:
+    length = _character_count(g)
+    if not length or _alphabet() is None:
         return ""
     return _recognize(g["bits"], g["width"], length)
 
 
 @lru_cache(maxsize=512)
 def _recognize(bits, width, length):
-    alphabet = _alphabet()
     mask = unpack(dict(bits=bits, width=width))
+    return _read_mask(mask, length, .008)
+
+
+def _read_mask(mask, length, margin):
+    alphabet = _alphabet()
     parts = [_vector(x) for x in np.array_split(mask,length,axis=1)]
     scores = np.stack(parts) @ alphabet.T
     two = np.partition(scores,-2,axis=1)[:,-2:]
-    if np.min(two[:,1]) < .75 or np.min(two[:,1]-two[:,0]) < .008:
+    if np.min(two[:,1]) < .75 or np.min(two[:,1]-two[:,0]) < margin:
         return ""
     return "".join(chr(int(i)+0x4e00) for i in scores.argmax(axis=1))
 

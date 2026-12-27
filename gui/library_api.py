@@ -266,7 +266,7 @@ def _search(data, evidence_icons):
             continue
         source = before[rid]
         evidence = {k:source.get(k) for k in ("版式","名称来源","编号","尺寸","类别","学名","疑点",
-                                                "name_suspect","处理错误","version")}
+                                                "name_suspect","处理错误","version","学名初读")}
         if library_match.has_reread(source):
             evidence["字形复读"] = True
         elif (source.get("名称来源") == "OCR" and source.get("版式") != "独立素材"

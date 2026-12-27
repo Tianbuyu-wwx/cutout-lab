@@ -228,7 +228,8 @@ def page_identity(fields):
 def remember_primary(primaries, row):
     key = page_identity(row)
     metrics = row.get("cutout",{})
-    if (key and row.get("标签页")=="基础信息" and row.get("简介") and row.get("图标")
+    if (key and row.get("标签页")=="基础信息" and row.get("简介") and not row.get("简介补读")
+            and row.get("图标")
             and metrics.get("contrast_coverage",1)>=.90 and max(metrics.get("edge_hits") or [0])<3):
         primaries.setdefault(key,row["id"])
 
@@ -344,7 +345,7 @@ def main():
     available = available_ram_mib()
     ocr_threads = ocr_thread_budget(args.fast_ocr, args.mode, args.model, os.cpu_count(), available)
     progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
-                              args.cpu, args.defer_pages, ocr_threads, 2])
+                              args.cpu, args.defer_pages, ocr_threads, 3])
     pending, ready, keys_by_path = [], {}, {}
     for f in files:
         try:
@@ -523,6 +524,10 @@ def main():
                     "_ts": ts.isoformat() if ts else None,
                     "cutout": metrics, "首次获得文案": "", "匹配方式": "",
                 })
+                if md.get("学名初读"):
+                    details[-1].update(学名=md["学名初读"], 学名间距复核=md["学名"])
+                if md.get("简介补读"):
+                    details[-1]["简介补读"] = True
                 reading = times.run("title_reread", title_reread.inspect, img, details[-1])
                 if reading:
                     details[-1]["字形复读"] = reading
@@ -626,6 +631,7 @@ def main():
         reserved = {r.get("名称") for r in details if r.get("版式") != MUSEUM}
         reserved.update(c.get(key) for c in captures for key in ("name", "match"))
         title_reread.prefill(museum, reserved)
+        ocr_museum.apply_spacing(museum)
         details = [r for r in details if r["版式"] != MUSEUM] + museum
         print(f"\n万象馆合并：{n_before} → {len(museum)} 条", flush=True)
     if not captures and all("处理错误" in row for row in details):

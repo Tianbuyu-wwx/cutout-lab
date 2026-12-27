@@ -39,10 +39,18 @@
   observeReview(clock);
   async function call(path,body){
     const finish=clock.pending();
-    try{return await request(path,body)}finally{finish()}
+    const saving=body&&['/api/review/item','/api/review/workspace','/api/review/confirm'].includes(path);
+    const controller=saving?new AbortController():null;
+    const deadline=saving?setTimeout(()=>controller.abort(),15000):null;
+    try{
+      return await request(path,body,controller?.signal);
+    }catch(error){
+      if(controller?.signal.aborted)throw Error('本地服务响应超时，操作结果待核实。请保留当前输入，重试或重新打开核对。');
+      throw error;
+    }finally{clearTimeout(deadline);finish()}
   }
-  async function request(path,body){
-    const resp=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
+  async function request(path,body,signal){
+    const resp=await fetch(path,body?{signal,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'});
     let data;
     try{data=await resp.json()}catch{throw Error('本地服务未返回有效结果，请检查磁盘空间或重试。')}
     if(!resp.ok || data.error && !data.rev) throw Error(data.error||'请求失败，请重试');
@@ -340,6 +348,11 @@
       if(updated.rev===current.rev)updated.audit_selected=current.audit_selected;
       replace(updated);draft={};
       updateDraft();syncCounts();
+    }catch(error){
+      fields.inert=false;
+      const target=Array.from(fields.querySelectorAll('[data-field]')).find(el=>Object.hasOwn(changes,el.dataset.field));
+      target?.focus();
+      throw error;
     }finally{fields.inert=false}
   }
   async function afterSave(fn){

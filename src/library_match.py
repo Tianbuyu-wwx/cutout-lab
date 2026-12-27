@@ -126,6 +126,10 @@ def _conflicts(evidence, row):
     for key, label in (("category", "类别"), ("number", "编号"), ("size", "尺寸"),
                        ("latin", "学名"), ("version", "version")):
         original, reference = _text(evidence.get(label)), _text(row.get(key))
+        if key == "latin" and reference and evidence.get("学名初读"):
+            if _text(evidence["学名初读"]) != reference:
+                problems.append("学名初读不一致")
+                continue
         if not original or not reference:
             continue
         if key == "number" and original.isdecimal() and reference.isdecimal():

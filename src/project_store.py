@@ -15,6 +15,7 @@ from PIL import Image
 from dataset import atomic_path
 
 SCHEMA = 1
+STORE_ID = re.compile("[a-f0-9]{32}")
 DDL = """
 CREATE TABLE events(seq INTEGER PRIMARY KEY, rev TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
   stamp TEXT NOT NULL, parent TEXT REFERENCES events(rev), body BLOB NOT NULL, digest TEXT NOT NULL);
@@ -181,7 +182,7 @@ class Store:
         self.root=Path(root)
 
     def path(self,pid):
-        if not isinstance(pid,str) or not re.fullmatch("[a-f0-9]{32}",pid):
+        if not isinstance(pid,str) or not STORE_ID.fullmatch(pid):
             raise ValueError("项目标识无效")
         path=self.root/(pid+".sqlite3")
         if path.is_symlink():
@@ -216,6 +217,10 @@ class Store:
     def list(self):
         projects=[]
         for p in sorted(self.root.glob("*.sqlite3")):
+            # After a crash atomic_path can leave an unpublished temporary file.
+            # Keep it on disk. Only committed IDs can be opened as projects.
+            if not STORE_ID.fullmatch(p.stem):
+                continue
             try:
                 with self.connect(p.stem) as db:
                     event=_read(db)
@@ -260,6 +265,8 @@ class Store:
         self.path(pid)
         result=[]
         for p in (self.root/"backups").glob("*.json"):
+            if not STORE_ID.fullmatch(p.stem):
+                continue
             try:
                 meta=json.loads(p.read_text("utf-8"))
                 if meta.get("project")==pid:
@@ -269,7 +276,7 @@ class Store:
         return sorted(result,key=lambda x:x["time"],reverse=True)
 
     def restore(self,pid,key):
-        if not isinstance(key,str) or not re.fullmatch("[0-9a-f]{32}",key):
+        if not isinstance(key,str) or not STORE_ID.fullmatch(key):
             raise ValueError("备份标识无效")
         src=self.root/"backups"/(key+".sqlite3")
         info=json.loads(src.with_suffix(".json").read_text("utf-8"))

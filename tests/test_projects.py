@@ -198,6 +198,22 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.record(other)["icon"],self.record(first)["official"])
         self.assertFalse(self.record(other)["verified"])
 
+    def test_unpublished_files_are_retained_but_not_listed(self):
+        backup = self.store.backup(self.pid)
+        folder = self.store.root / "backups"
+        payload = (folder / (backup + ".json")).read_bytes()
+        with dataset.atomic_path(self.store.path(uuid4().hex)) as pending, \
+                dataset.atomic_path(folder / (uuid4().hex + ".json")) as meta:
+            pending.write_bytes(b"partial")
+            meta.write_bytes(payload)
+            self.assertEqual([p["id"] for p in self.store.list()], [self.pid])
+            self.assertEqual([b["key"] for b in self.store.backups(self.pid)], [backup])
+            self.assertEqual(pending.read_bytes(), b"partial")
+            self.assertEqual(meta.read_bytes(), payload)
+        damaged = [p for p in self.store.list() if p.get("damaged")]
+        self.assertEqual(len(damaged), 1)
+        self.assertNotEqual(damaged[0]["id"], self.pid)
+
     def test_integrity_restore_and_unknown_schema(self):
         key=self.archive()
         backup=self.post("backup")["backup"]

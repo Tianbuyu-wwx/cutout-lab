@@ -208,14 +208,49 @@ def _info_icon(img, label, field):
     return None
 
 
-def parse_info(img: Image.Image):
+def _table_anchor(img):
+    """Locate the dotted horizontal rule, allowing for a captured window frame."""
+    w, h = img.size
+    if w < 900 or not 1.49 <= w / h <= 2.35:
+        return None
+    start = round(h*.70)
+    band = np.asarray(img.crop((0, start, w, round(.89*h))).convert("L"), np.int16)
+    edges = np.diff(band, axis=1) > 18
+    y = int(edges.sum(axis=1).argmax())
+    xs = np.flatnonzero(edges[y])
+    if len(xs) < 140:
+        return None
+    # A few text strokes must not count as a rule. Require a regular run
+    # across almost the full width, ignoring the large end dots.
+    step = np.diff(xs)
+    dense = np.flatnonzero((step >= w*.0018) & (step <= w*.006))
+    if len(dense) < 140:
+        return None
+    left, right = int(xs[dense[0]]), int(xs[dense[-1]+1])
+    scale = (right-left) / 2200
+    if not (.79*w < right-left < .98*w and .025*w < left < .105*w):
+        return None
+    return left, start+y, scale
+
+
+def _table_box(box, anchor, size):
+    left, top, scale = anchor
+    x, y, r, b = box
+    # Positions in the reference image are measured from the first small dot.
+    return (max(0, round(left+(x-179)*scale)), max(0, round(top+(y-1100)*scale)),
+            min(size[0], round(left+(r-179)*scale)), min(size[1], round(top+(b-1100)*scale)))
+
+
+def _info_columns(img, anchor=None):
     """五列固定顺序，标签读不全也不影响：按列号对字段。"""
     d = {k: "" for k in INFO_FIELDS}
     d["简介"] = ""
     lines = []
-    narrow = img.width / img.height < 1.49
+    narrow = anchor is None and img.width / img.height < 1.49
     for i, box in enumerate(TPL["info_cols"]):
         x0, y0, x1, y1 = scale_box(img, box, TPL["ref_size"])
+        if anchor:
+            x0, y0, x1, y1 = _table_box(box, anchor, img.size)
         if narrow:
             y0, y1 = round(img.height * .835), round(img.height * .918)
         ls = _read_box(img, (x0, y0, x1, y1))
@@ -238,6 +273,8 @@ def parse_info(img: Image.Image):
         d[field] = val.strip()
 
     x0, y0, x1, y1 = scale_box(img, TPL["info_note"], TPL["ref_size"])
+    if anchor:
+        x0, y0, x1, y1 = _table_box(TPL["info_note"], anchor, img.size)
     if narrow:
         x0 = max(0, x0 - round(img.width * .0015))
         y0, y1 = round(img.height * .928), round(img.height * .965)
@@ -256,6 +293,96 @@ def parse_info(img: Image.Image):
     return d, lines
 
 
+def _realign_info(img):
+    anchor = _table_anchor(img)
+    if anchor:
+        info, lines = _info_columns(img, anchor)
+        headers = {l["text"] for l in lines if l["text"] in INFO_FIELDS and not l.get("field")}
+        if (len(headers) >= 3 and sum(bool(info[k]) for k in INFO_FIELDS) >= 3
+                and not any(info[k] in INFO_FIELDS or info[k] in ("基础信息","万象科普","收藏纪录")
+                            for k in INFO_FIELDS)):
+            for line in lines:
+                if line.get("field"):
+                    line["method"] = "表格重定位 · " + line.get("method", "OCR")
+            return info, lines
+    return None
+
+
+def _missing_cell(img, label, field):
+    """Read an isolated short value only when a verified heading has no value."""
+    x, y, h = label["left"], label["top"], label["h"]
+    ref_x = TPL["info_cols"][INFO_FIELDS.index(field)][0] / TPL["ref_size"][0]
+    if (h < 6 or not 48 <= img.width/h <= 80 or abs(x/img.width-ref_x) > .05
+            or not .70*img.height < y < .91*img.height):
+        return None
+    x0, y0 = round(x-.17*h), round(y+1.14*h)
+    x1, y1 = round(x+.14*img.width), round(y+2.79*h)
+    if x0 < 0 or y1 > img.height or x1 > img.width:
+        return None
+    band = np.asarray(img.crop((x0,y0,x1,y1)).convert("RGB"), np.int16)
+    ink = (np.median(band,axis=1,keepdims=True)-band).mean(axis=2) > 35
+    yy, xx = np.where(ink)
+    if not len(xx):
+        return None
+    l, t, r, b = int(xx.min()), int(yy.min()), int(xx.max())+1, int(yy.max())+1
+    if not (.08*h <= l <= .52*h and t > 0 and r < band.shape[1] and b < band.shape[0]):
+        return None
+    box = dict(left=x0+l, top=y0+t, right=x0+r, h=b-t, field=field)
+    if field == "出没时间" and 1.05*h < b-t < 1.45*h and abs((r-l)-(b-t)) < .15*h:
+        # The outer rays of the sun can extend past the first, narrow icon crop.
+        stats = cv2.connectedComponentsWithStats(ink.astype(np.uint8))[2][1:]
+        parts = sorted((p for p in stats if p[4] >= .009*h*h), key=lambda p:p[4], reverse=True)
+        if len(parts) == 9:
+            cx, cy, w, height, area = parts[0]
+            if (.50*h <= w <= .86*h and .50*h <= height <= .86*h and area >= .62*w*height
+                    and abs(cx+w/2-(l+r)/2) < .12*h and abs(cy+height/2-(t+b)/2) < .12*h
+                    and all(.08*h <= min(p[2:4]) <= max(p[2:4]) <= .36*h for p in parts[1:])):
+                return dict(box, text="白天", method="图形补读", original="")
+    if not (.62*h <= b-t <= 1.02*h and 1.45*h <= r-l <= 4.4*h):
+        return None
+    cuts = []
+    for pad in (round(.10*h), round(.23*h)):
+        tile = img.crop((x0+l-pad, y0+t-pad, x0+r+pad, y0+b+pad)).convert("RGB")
+        cuts.append(np.ascontiguousarray(np.asarray(tile)[:,:,::-1]))
+    results, _ = get_ocr().text_recognizer(cuts)
+    if len(results) != 2 or results[0][0] != results[1][0] or not all(c >= .45 for _,c in results):
+        return None
+    value = results[0][0]
+    if (re.fullmatch("[一-鿿]{2,4}", value) and .72*h <= (r-l)/len(value) <= 1.1*h
+            and value not in (*INFO_FIELDS, "基础信息", "万象科普", "收藏纪录")):
+        return dict(box, text=value, method="空白格补读")
+    return None
+
+
+def parse_info(img):
+    info, lines = _info_columns(img)
+    invalid = set(INFO_FIELDS) | {"基础信息", "万象科普", "收藏纪录"}
+    if any(info[k] in invalid for k in INFO_FIELDS) or sum(bool(info[k]) for k in INFO_FIELDS)<3:
+        aligned = _realign_info(img)
+        if aligned:
+            initial_note = info.get("简介")
+            info, lines = aligned
+            if info.get("简介") and not initial_note:
+                info["简介补读"] = True
+        for k in INFO_FIELDS:
+            if info[k] in invalid:
+                info[k] = ""
+                for line in lines:
+                    if line.get("field") == k:
+                        line.pop("field")
+    if sum(bool(info[k]) for k in INFO_FIELDS) >= 3:
+        for field in INFO_FIELDS:
+            if info[field]:
+                continue
+            headings = [l for l in lines if l["text"] == field and not l.get("field")]
+            if len(headings) == 1:
+                cell = _missing_cell(img, headings[0], field)
+                if cell:
+                    info[field] = cell["text"]
+                    lines.append(cell)
+    return info, lines
+
+
 def latin_words(img, parts, text):
     """只在可见空隙和重新识别的文字一致时恢复被 OCR 吃掉的空格。"""
     if not re.fullmatch("[A-Z][a-zA-Z. ]{5,}",text):
@@ -267,7 +394,16 @@ def latin_words(img, parts, text):
     gray = np.asarray(line.convert("L"),dtype=float)
     ink = ((np.percentile(gray,89,axis=1)[:,None]-gray)>33).any(axis=0)
     cols = np.flatnonzero(ink)
-    gaps = [int((l+r)//2) for l,r in zip(cols,cols[1:]) if l>1.5*h and r-l>max(.245*h, img.width*.0046)]
+    spans = [(int(r-l),int((l+r)//2)) for l,r in zip(cols,cols[1:])
+             if l>1.5*h and r-l>max(.245*h, img.width*.0046)]
+    gaps = [pos for _,pos in spans]
+    # The dots of the label's colon can form their own OCR block on small
+    # screenshots. Do not send that fragment as the first Latin word.
+    if (len(spans)==3 and re.fullmatch("[A-Z][a-z]{5,}",text)
+            and gaps[1]-gaps[0] < h and gaps[1] < 3.5*h and gaps[2]-gaps[1] > 2*h
+            and spans[1][0] >= 1.5*spans[0][0]):
+        gaps = gaps[1:]
+        parts[0]["间距核验"] = True
     if len(gaps)<2 or len(gaps)>5:
         return text
     # 第一段为“学名”标签。
@@ -312,6 +448,9 @@ def parse_edu(img: Image.Image):
             if " " not in sci:           # Onthophagusgagates -> Onthophagus gagates
                 sci = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", sci)
             d["学名"] = latin_words(img, row["items"], sci)
+            if row["items"][0].get("间距核验") and d["学名"] != sci:
+                d["学名初读"] = sci
+                row["items"][0]["method"] = "学名间距复核"
             continue
         area = re.search(r"万象馆[>＞一—\s·:/：-]*([一-鿿]{1,10}区)$", t)
         if area:
@@ -352,7 +491,22 @@ def parse_edu(img: Image.Image):
                        "right": max(x["right"] for x in parts),
                        "top": min(x["top"] for x in parts),
                        "h": max(x["top"]+x["h"] for x in parts)-min(x["top"] for x in parts)})
+        if parts[0].get("method"):
+            merged[-1]["method"] = parts[0]["method"]
     return d, merged
+
+
+def apply_spacing(groups):
+    """Keep old page conflicts and first readings intact when formatting the display."""
+    for row in groups:
+        pages = row.get("证据页") or [row]
+        readings = {p["学名间距复核"] for p in pages if p.get("学名间距复核")}
+        if len(readings) != 1 or "学名" in (row.get("字段冲突") or {}):
+            continue
+        text = readings.pop()
+        if (row.get("学名") and text != row["学名"] and text.replace(" ", "") == row["学名"]
+                and all(not p.get("学名") or p.get("学名间距复核")==text for p in pages)):
+            row.update(学名初读=row["学名"], 学名=text)
 
 
 def infer_kind(img):
@@ -385,7 +539,15 @@ def parse(img: Image.Image) -> dict:
     else:
         edu, edu_lines = parse_edu(img)
 
-    if bool(edu["学名"]) or len(edu["科普"]) > 60:
+    # A shifted basic page can put all five headers in the long-text band.
+    table = (not edu["学名"] and len(edu["科普"]) > 60 and any("".join(l["text"].split()) == "".join(INFO_FIELDS)
+                                    for l in edu_lines))
+    if table:
+        info, info_lines = _realign_info(img) or ({k: "" for k in INFO_FIELDS}, [])
+        if info.get("简介"):
+            info["简介补读"] = True
+        edu["科普"] = ""
+    elif bool(edu["学名"]) or len(edu["科普"]) > 60:
         info, info_lines = {k: "" for k in INFO_FIELDS} | {"简介": ""}, []
     else:
         info, info_lines = parse_info(img)

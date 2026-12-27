@@ -177,6 +177,13 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       if(data.notice)source.append(el('p',data.notice,'fieldNotice'));
       source.append(el('p','原始读数　'+(data.raw||data.source||'未留存')),
                     el('small',[...new Set([data.title_method,data.method].filter(Boolean))].join(' · ')));
+      if(key==='学名'&&data.spaced){
+        const line=el('div','','fieldBtns');
+        line.append(el('span','按间距复核　'+data.spaced));
+        action(line,'选用分词',()=>set(data.spaced)).id='fieldSpaced';
+        action(line,'保留初读',()=>set(data.source)).id='fieldJoined';
+        source.append(line);
+      }
       if(key==='名称'&&data.second){
         const {初读:first,读数:word,字位:edits}=data.second;
         const panel=el('section','','gapHint'),line=el('div','','fieldBtns');
