@@ -219,3 +219,17 @@ class SettingsIO(unittest.TestCase):
             with patch("os.replace", side_effect=PermissionError):
                 desktop.save_geom(SimpleNamespace(width=1440, height=900))
             self.assertEqual(desktop.load_geom()["w"], 1080)
+
+    def test_diagnostics_normalizes_root_but_rejects_redirected_log_directory(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "gui.log").write_text("[1/1] 9ms | private path", encoding="utf8")
+        alias = out / ".."
+        self.assertTrue(alias.samefile(self.root))
+        with patch.object(Path, "home", return_value=self.root), patch.object(app, "ROOT", alias):
+            response = self.client.post("/api/log/export")
+            self.assertEqual(response.status_code, 200)
+            Path(response.json["path"]).unlink()
+            with patch.object(Path, "is_junction", return_value=True):
+                self.assertEqual(self.client.post("/api/log/export").status_code, 403)
+            self.assertFalse(list((self.root / "Downloads").iterdir()))

@@ -1572,8 +1572,13 @@ def api_log_export():
 def export_diagnostics():
     import zipfile
     from dataset import atomic_path
-    files = [ROOT / "out" / "gui.log", ROOT / "out" / "gui_run.log"]
-    files = [f for f in files if f.is_file() and f.resolve() == f and not f.is_symlink()]
+    # Resolve the base as well as the file: Windows TEMP may use a short 8.3 name.
+    out = ROOT / "out"
+    if out.is_symlink() or out.is_junction():
+        return jsonify(ok=False, error="日志目录是链接，已取消导出"), 403
+    directory = out.resolve()
+    files = [directory / name for name in ("gui.log", "gui_run.log")]
+    files = [f for f in files if not f.is_symlink() and f.is_file() and f.resolve().parent == directory]
     if not files:
         return jsonify({"error": "还没有日志文件"}), 404
     dst = Path.home() / "Downloads" / ("cutout-log_"+uuid4().hex[:12]+".zip")
