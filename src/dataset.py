@@ -15,6 +15,26 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "out" / "wiki_data"
 HIST = DATA / "_history"
 KEEP = 5
+IMG_EXT = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+
+
+def folder_images(folder: Path):
+    """The GUI preview and the batch command accept the same image paths."""
+    return [child for child in sorted(folder.rglob("*"))
+            if child.suffix.lower() in IMG_EXT and child.is_file()]
+
+
+def unique_paths(paths):
+    """Preserve selection order. Resolve aliases before --limit and resume keys."""
+    seen = set()
+    result = []
+    for path in paths:
+        full = path.resolve()
+        key = os.path.normcase(str(full))
+        if key not in seen:
+            seen.add(key)
+            result.append(full)
+    return result
 
 
 def backup() -> str:

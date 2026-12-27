@@ -34,6 +34,7 @@ LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 from classify import LABELS, classify
+from dataset import IMG_EXT, folder_images
 from config_io import ConfigError, capture_update, read_config, write_config
 from cutout import (ASSISTED_MODE, DEFAULT_FUSION_MODE, DEFAULT_OUTPUT_SIZE, GPU_ROTATION_BATCH, MODES, OUTPUT_SIZES,
                     SHARED_GPU_LIMIT_MIB, TEMPLATES, adapter_snapshot, align_icon_alpha,
@@ -83,7 +84,6 @@ UPLOADS = ROOT / "out" / "uploads"
 for d in (SAVED, UPLOADS):
     d.mkdir(parents=True, exist_ok=True)
 
-IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 IMAGES: list[dict] = []
 BY_ID: dict[str, dict] = {}
 INPUT_LOCK = threading.RLock()
@@ -624,7 +624,7 @@ def collect_inputs(sources, *, existing=(), folders=(), excluded=(), rescan=Fals
         if path.is_dir():
             try:
                 path = path.resolve(strict=True)
-                candidates = [child for child in sorted(path.rglob("*")) if child.suffix.lower() in IMG_EXT and child.is_file()]
+                candidates = folder_images(path)
             except OSError as exc:
                 errors.append(f"{path.name}：无法读取文件夹（{exc}）")
                 continue

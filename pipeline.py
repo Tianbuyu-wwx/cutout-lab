@@ -44,7 +44,7 @@ import title_reread
 TPL = TEMPLATES
 MUSEUM = LABELS["D"]
 OUT = ROOT / "out" / "wiki_data"
-IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+IMG_EXT = dataset_mod.IMG_EXT
 
 
 def parse_time(name: str):
@@ -358,7 +358,7 @@ def main():
             paths = json.loads(args.input_list.read_text(encoding="utf-8"))
             if not isinstance(paths, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in paths):
                 raise ValueError("清单必须包含图片绝对路径")
-            files = list(dict.fromkeys(Path(path) for path in paths))
+            files = dataset_mod.unique_paths(Path(path) for path in paths)
             if any(p.suffix.lower() not in IMG_EXT for p in files):
                 raise ValueError("清单中有不支持的图片格式")
         except (OSError, ValueError) as exc:
@@ -368,8 +368,7 @@ def main():
         folder = Path(args.folder)
         if not folder.is_dir():
             ap.error("截图目录不存在")
-        files = [p for p in sorted(folder.rglob("*"))
-                 if p.is_file() and p.suffix.lower() in IMG_EXT and "快速测试" not in str(p)]
+        files = dataset_mod.unique_paths(dataset_mod.folder_images(folder))
         source = str(folder)
     if args.limit:
         files = files[:args.limit]
