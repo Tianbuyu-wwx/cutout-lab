@@ -117,6 +117,54 @@ class Assets(unittest.TestCase):
         self.assertIsNone(self.api("open")["groups"])
         self.assertFalse(proofdata.load_corr())
 
+    def test_faint_nonempty_support_is_not_lost_or_drawn_into_clear_holes(self):
+        from PIL import ImageDraw
+        im=Image.new("RGBA",(2400,1200))
+        draw=ImageDraw.Draw(im)
+        draw.ellipse((155,150,766,1003),fill=(104,37,77,200))
+        draw.ellipse((112,110,2247,1109),outline=(91,187,231,1))
+        draw.point((2372,8),fill=(45,72,120,3))
+        buf=io.BytesIO()
+        im.save(buf,"PNG")
+        source=im.crop(im.getchannel("A").getbbox())
+        for size in (256,512,1024):
+            raw,info=tools.render(buf.getvalue(),size,86)
+            x,y=info["偏移"]
+            w,h=info["尺寸"]
+            with Image.open(io.BytesIO(raw)) as pic:
+                self.assertEqual(pic.mode,"RGBA")
+                self.assertEqual(pic.size,(size,size))
+                self.assertEqual(pic.getchannel("A").getbbox(),(x,y,x+w,y+h))
+                self.assertLessEqual(abs(max(w,h)-.86*size),.5)
+                self.assertLessEqual(abs(h-w*source.height/source.width),.5)
+                crop=pic.crop((x,y,x+w,y+h))
+                self.assertEqual(crop.getpixel((w//2,h//2))[3],0)
+                ordinary=source.resize((w,h),Image.Resampling.LANCZOS)
+                mask=ordinary.getchannel("A").point(lambda a:255 if a else 0)
+                self.assertEqual(Image.composite(crop,ordinary,mask).tobytes(),ordinary.tobytes())
+                self.assertGreater(info["微透明边缘像素"],0)
+                self.assertEqual(crop.getpixel((w-1,0)),(45,72,120,1))
+
+    def test_visual_size_from_single_source_at_all_resolutions(self):
+        from PIL import ImageDraw
+        for dims in [(4050,1),(1,3500),(5,8),(107,201),(3072,1740)]:
+            w,h=dims
+            image=Image.new("RGBA",(w+24,h+17))
+            d=ImageDraw.Draw(image)
+            d.rectangle((17,11,16+w,10+h),fill=(165,43,17,82))
+            buf=io.BytesIO()
+            image.save(buf,"PNG")
+            for n,pct in ((256,50),(512,86),(1024,98)):
+                raw,stats=tools.render(buf.getvalue(),n,pct)
+                ref=image.crop((17,11,17+w,11+h)).resize(stats["尺寸"],Image.Resampling.LANCZOS)
+                with Image.open(io.BytesIO(raw))as p:
+                    box=p.getchannel("A").getbbox()
+                    self.assertEqual(p.crop(box).tobytes(),ref.tobytes())
+                    self.assertEqual(stats["微透明边缘像素"],0)
+                    self.assertEqual(stats["原始主体"],dims)
+                    self.assertLessEqual(abs(max(ref.size)-pct*n/100),.5)
+                    self.assertEqual(stats["放大"],max(dims)<max(ref.size))
+
     def test_multi_export_render_and_manifest(self):
         self.confirm()
         opts=dict(sizes=[256,512,1024],percent=80,overrides={"1":92})

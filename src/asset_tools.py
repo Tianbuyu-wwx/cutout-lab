@@ -109,6 +109,42 @@ def group_edits(data, ids):
     return data
 
 
+def _resize_subject(subject, dims):
+    """Keep the usual filtered pixels. Recover coverage only if an outer edge rounded away."""
+    scaled=subject.resize(dims, Image.Resampling.LANCZOS)
+    w,h=dims
+    bbox=scaled.getchannel("A").getbbox()
+    if bbox==(0,0,w,h):
+        return scaled,0
+    import numpy as np
+    # Projection of source pixel centres. A contributing speck below the first
+    # representable opacity level gets just 1/255 and its own unassociated RGB.
+    # Limit the repair to the lost fringe, never fill a hole in the surviving box.
+    left,top,right,bottom=bbox or (0,0,0,0)
+    sw,sh=subject.size
+    out=np.array(scaled)
+    px=((2*np.arange(sw,dtype=np.int64)+1)*w)//(2*sw)
+    count=0
+    for y0 in range(0,sh,128):
+        y1=min(sh,y0+128)
+        py=((2*np.arange(y0,y1,dtype=np.int64)+1)*h)//(2*sh)
+        fringe=((px<left)|(px>=right))[None,:] | ((py<top)|(py>=bottom))[:,None]
+        if not fringe.any():
+            continue
+        src=np.asarray(subject.crop((0,y0,sw,y1)))
+        sy,sx=np.nonzero(fringe & (src[:,:,3]>0))
+        if not len(sx):
+            continue
+        dest,first=np.unique(py[sy]*w+px[sx],return_index=True)
+        dy,dx=divmod(dest,w)
+        keep=out[dy,dx,3]==0
+        dy,dx,first=dy[keep],dx[keep],first[keep]
+        out[dy,dx,:3]=src[sy[first],sx[first],:3]
+        out[dy,dx,3]=1
+        count+=len(first)
+    return Image.fromarray(out),count
+
+
 def render(blob,size,percent):
     if type(size)!=int or size not in (256,512,1024) or type(percent)!=int or not 50<=percent<=98:
         raise ValueError("请选择 256、512 或 1024，主体占比为 50 到 98")
@@ -124,15 +160,15 @@ def render(blob,size,percent):
     longest=round(size*percent/100)
     factor=longest/max(subject.size)
     dims=tuple(max(1,round(n*factor)) for n in subject.size)
-    scaled=subject.resize(dims,Image.Resampling.LANCZOS)
-    if not scaled.getchannel("A").getbbox():
-        raise ValueError("缩放后主体消失，请提高规格")
+    scaled,restored=_resize_subject(subject,dims)
+    if scaled.getchannel("A").getbbox()!=(0,0,*dims):
+        raise ValueError("缩放后无法保留主体外沿，请提高规格")
     out=Image.new("RGBA",(size,size))
     offset=tuple((size-n)//2 for n in dims)
     out.paste(scaled,offset)
     stream=io.BytesIO()
     out.save(stream,format="PNG")
-    return stream.getvalue(),dict(放大=factor>1,占比=percent,偏移=offset,原始主体=subject.size,尺寸=dims)
+    return stream.getvalue(),dict(放大=factor>1,占比=percent,偏移=offset,原始主体=subject.size,尺寸=dims,微透明边缘像素=restored)
 
 
 def render_plan(rows, options, batch):

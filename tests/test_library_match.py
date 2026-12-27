@@ -55,6 +55,17 @@ class LibraryMatchTests(unittest.TestCase):
         self.refs = [item("红果", self.red), item("蓝果", icon("blue"))]
         self.ev = {"名称": "红果", "名称来源": "OCR", "版式": "万象馆图鉴"}
 
+    def test_grid_positions_are_not_identity_even_with_verified_title(self):
+        self.assertEqual(match(self.red,self.refs,self.ev)["status"],"candidate")
+        for label in ("未命名-格图-R02C01","红果","红菓","红果·新"):
+            ev=dict(名称=label,版式="独立素材",名称来源="格图位置")
+            for proof in ("","红果"):
+                result=match(self.red,self.refs,ev,verified_title=proof)
+                self.assertEqual(result["status"],"insufficient")
+                self.assertIn("格子",result["reason"])
+            shared=self.refs+[item("同图不同物",self.red)]
+            self.assertEqual(match(self.red,shared,ev)["status"],"ambiguous")
+
     def test_reread_never_authenticates_even_an_exact_icon(self):
         from library_verify import Verifier
         original = match(self.red, self.refs, self.ev)

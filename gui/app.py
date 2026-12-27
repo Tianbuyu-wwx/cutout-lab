@@ -63,6 +63,7 @@ def local_only():
         return jsonify(error="请求内容应为对象"), 400
 
 
+import grid_tiles
 from gui import review_api, library_api, mask_api, project_api
 TPL_KEYS = {"v0": "A", "v1": "C", "v2": "B", "v3": "D", "single": "S"}
 LAYOUT_TPL = {LABELS[key]: tpl for tpl, key in TPL_KEYS.items()}
@@ -94,7 +95,7 @@ def image_item(path: Path) -> dict:
     with Image.open(path) as image:
         image.load()
         w, h = image.size
-        layout = classify(image)[0]
+        layout = "S" if grid_tiles.is_tile(image) else classify(image)[0]
     stat = path.stat()
     key = os.path.normcase(str(path))
     iid = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
@@ -1795,6 +1796,35 @@ def api_input_remove(image_id):
         excluded = set(cfg.get("input_excluded", [])) | {os.path.normcase(item["file"])}
         commit_inputs([it for it in IMAGES if it["id"] != image_id], cfg.get("input_folders", []), sorted(excluded))
         return jsonify({"total": len(IMAGES)})
+
+
+@app.post("/api/grid/import")
+def grid_import():
+    if not request.content_length or request.content_length > grid_tiles.MAX_BODY:
+        return jsonify(error="单批上限 64 MiB，请分批导入"), 413
+    try:
+        plan = json.loads(request.form["grid"])
+        files = request.files.getlist("tiles")
+        if not _plain(UPLOADS):
+            return jsonify(error="请检查导入目录"), 400
+        with PROCESS_LOCK, INPUT_LOCK:
+            if inference_busy():
+                return jsonify(error="正在处理，请稍后再试"), 409
+            with grid_tiles.stage(plan, files, UPLOADS) as paths:
+                cfg = load_cfg()
+                images, folders, excluded, info = collect_inputs(
+                    paths, existing=IMAGES, folders=cfg.get("input_folders", []),
+                    excluded=cfg.get("input_excluded", []))
+                if info["added"] != len(paths) or info["errors"]:
+                    raise ValueError("未能完整读取所选格子")
+                commit_inputs(images, folders, excluded)
+        return jsonify(**info, total=len(images))
+    except (KeyError, TypeError, ValueError, RecursionError, SyntaxError, Image.DecompressionBombError):
+        return jsonify(error="请核对框选、行列和所选格图，排除空白或损坏的图片"), 400
+    except FileExistsError:
+        return jsonify(error="该批格图已保存，请先检查待处理列表"), 409
+    except OSError:
+        return jsonify(error="本批未导入，请检查格图、存储空间与写入权限"), 400
 
 
 @app.post("/api/upload")

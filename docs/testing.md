@@ -13,6 +13,13 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.9.1 网格切图与多规格交付
+
+- 运行 `node --test tests/recording.test.cjs tests/grid-geometry.test.cjs`，检查坐标换算、边界取整、反向拖动和越界拦截。服务端 `test_grid_tiles.py` 独立按相同规则核算。批内任一项损坏、重复或摘要不符，队列与配置应保持原样。另测模拟磁盘不足、同名截图、重复提交、重启恢复、万象馆版式与独立素材的隔离。
+- 使用安装 Pillow、Playwright 及 Edge 的测试环境运行 `python tests/verify_grid_ui.py`。可用 `--app 路径` 指向解压版的 app。测试自动生成网格，检查两档视口、放大镜、重画、取消、Shift 连选和导入像素。只测试合成界面，不估计真实背包格的检出率或人工节省。
+- `test_asset_tools.py` 覆盖细线、微透明外沿、孤立点、空白、偏心图块、放大和缩小。检查每档可见外框在目标的一像素以内，已经可见的像素不改写。透明外沿按非零 alpha 计算，不能代表人眼感知的大小。
+- `test_library_match.py` 使用同图、近似字、同名和外部补入标题，验证格图位置不能作为身份凭证。未加入自动命名、自动确认或在线发布。
+
 ## v1.9.0 录屏选帧与 CPU 加速
 
 - 用 `node --test tests/recording.test.cjs` 测时间范围、短停留、缓慢滚动、跨格微小标记、未选片段回看和候选上限。Windows CI 同步运行。

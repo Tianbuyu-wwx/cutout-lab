@@ -175,7 +175,9 @@ async function openAssets({items,refresh,call}) {
     const pct=el('input');pct.type='number';pct.value=86;pct.min=50;pct.max=98;pct.setAttribute('aria-label','主体占比');
     options.append(el('span','主体占比 %'),pct);
     const selected=new Set(ready.map(r=>r.id)),overrides={};
+    let revision=0;
     function count(){
+      revision++;
       summary.textContent='全批 '+rows.length+' 项，已确认 '+ready.length+' 项，本次选中 '+selected.size+' 项。';
       preview.replaceChildren();
     }
@@ -194,12 +196,18 @@ async function openAssets({items,refresh,call}) {
         sizes:sizes.filter(([,c])=>c.checked).map(([s])=>s),percent:Number(pct.value),
         categories:categories.checked,named:named.checked,overrides:{...overrides}}};
       if(!data.rows.length)throw Error('请先确认并选中至少一项');
-      const result=await api('preview_export',data);
+      const requested=++revision;
+      preview.replaceChildren(note('正在从工作图生成各档预览…'));
+      let result;
+      try{result=await api('preview_export',data)}catch(e){if(requested===revision)preview.replaceChildren();throw e}
+      if(requested!==revision)return;
       const list=el('div','','assetPlan'),examples=line();
       preview.replaceChildren(note('共 '+result.files.length+' 个 PNG 和一份 JSON 清单，前六张预览如下。'),examples,list);
       for(const f of result.files){
         if(f.thumb){const im=el('img');im.alt=f.文件;im.src='data:image/png;base64,'+f.thumb;examples.append(im)}
-        list.append(el('p',f.文件+' · 主体 '+f.尺寸.join(' × ')+(f.放大?' · 已放大':'')));
+        const pct=(Math.max(...f.尺寸)*100/f.规格).toFixed(1);
+        list.append(el('p',f.文件+' · 主体 '+f.尺寸.join(' × ')+' · 实际占比 '+pct+'%'+(f.放大?' · 已放大':'')+
+          (f.微透明边缘像素?' · 已保留微透明外沿':'')));
       }
       button(preview,'生成多规格包',async()=>{
         const resultFile=await api('export',{...data,fingerprint:result.fingerprint});

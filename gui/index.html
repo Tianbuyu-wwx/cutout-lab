@@ -121,6 +121,9 @@
 <link rel="stylesheet" href="/static/recording.css">
 <script src="/static/recording-samples.js" defer></script>
 <script src="/static/recording.js" defer></script>
+<link rel="stylesheet" href="/static/grid-tiles.css">
+<script src="/static/grid-geometry.js" defer></script>
+<script src="/static/grid-tiles.js" defer></script>
 <link rel="stylesheet" href="/static/library.css">
 <link rel="stylesheet" href="/static/projects.css">
 <link rel="stylesheet" href="/static/versions.css">
@@ -144,6 +147,56 @@
   </div>
 </header>
 <main>
+<input id="tilesFile" type="file" accept=".png,.jpeg,.jpg,.webp,.bmp" hidden>
+<dialog id="tilesDialog" aria-labelledby="tilesTitle">
+  <div class="tilesHead">
+    <div><h2 id="tilesTitle">网格切图</h2><span id="tilesInfo">正在读取图片…</span></div>
+    <button id="tilesClose" aria-label="关闭网格切图">关闭</button>
+  </div>
+  <div class="tilesBody">
+    <div class="tilesLeft">
+      <div class="tilesGuide" id="tilesGuide"></div>
+      <div id="tilesStage">
+        <canvas id="tilesView" aria-label="在截图上拖出整格，或在右侧输入像素坐标"></canvas>
+        <canvas width="148" height="148" id="tilesZoom" hidden></canvas>
+      </div>
+      <div class="tilesNote"><span id="tilesPointer">仅在本机读取</span><label><input type="checkbox" id="tilesZoomOn" checked> 4 倍放大镜</label></div>
+    </div>
+    <div class="tilesRight">
+      <fieldset id="tilesEditor">
+        <legend>1　只数完整格</legend>
+        <div class="tilesPair">
+          <label>行数<input id="tilesRows" type="number" min="2" max="12" value="4"></label>
+          <label>列数<input id="tilesCols" type="number" min="2" max="12" value="6"></label>
+        </div>
+        <p>每边 2 至 12 格。跳过滚动时露出的半格，最多 120 格。</p>
+        <b>2　框出两个角格</b>
+        <div class="tilesPair tilesWhich">
+          <button id="tilesFirst" aria-pressed="true">左上格</button>
+          <button id="tilesLast" aria-pressed="false">右下格</button>
+        </div>
+        <div class="tilesPair">
+          <label>左边<input id="tilesX0" type="number" min="0"></label>
+          <label>上边<input id="tilesY0" type="number" min="0"></label>
+          <label>右边<input id="tilesX1" type="number" min="0"></label>
+          <label>下边<input id="tilesY1" type="number" min="0"></label>
+        </div>
+        <p>在左图拖动，或按原图像素微调。右边和下边不计入。</p>
+        <div class="tilesPair"><button id="tilesReset">重新框选</button><button id="tilesPreview" class="primary">预览切图</button></div>
+      </fieldset>
+      <div id="tilesReview" hidden>
+        <div class="tilesNote"><b id="tilesSummary">勾选需要的格子</b><button id="tilesEdit">调整网格</button></div>
+        <p>检查边缘后点选，按住 Shift 连选。跳过空格、锁位和数量遮挡。灰色格不能导入。</p>
+        <div id="tilesList" aria-label="按行排列的切图" tabindex="0"></div>
+        <button id="tilesNone">清空选择</button>
+      </div>
+    </div>
+  </div>
+  <div class="tilesFoot">
+    <span id="tilesStatus" role="status"></span>
+    <button id="tilesAdd" class="primary">加入待处理</button>
+  </div>
+</dialog>
 <input id="recordingFile" type="file" accept=".mp4,.webm,.mov,.m4v" hidden>
 <dialog id="recordingDialog" aria-labelledby="recTitle">
   <header class="recHead">
@@ -188,6 +241,7 @@
   <input id="bundleFile" type="file" accept=".zip" hidden>
   <div class="pagehead"><div><h1 id="inputLabel">图片导入</h1><span id="stat" role="status">正在读取待处理列表…</span></div>
     <div class="recEntry">
+      <button id="tilesOpen" title="从整齐排列的物品截图中手动选格">网格切图 <small>试用</small></button>
       <button id="recordingOpen" title="从本地录屏中选出稳定画面">录屏选帧 <small>试用</small></button>
       <button id="importBundleBtn" data-ico="box">打开成果包</button>
     </div>
@@ -527,7 +581,7 @@ async function readDirectory(entry, files){
   window.addEventListener(t, e=>{
     if(!Array.from(e.dataTransfer?.types || []).includes('Files')) return;
     e.preventDefault();
-    if(document.querySelector('#libraryDialog[open],#recordingDialog[open]')){e.dataTransfer.dropEffect='none';return}
+    if(document.querySelector('#libraryDialog[open],#recordingDialog[open],#tilesDialog[open]')){e.dataTransfer.dropEffect='none';return}
     e.dataTransfer.dropEffect = 'copy';
     document.body.classList.add('file-drag');
   });
@@ -541,7 +595,7 @@ window.addEventListener('drop', async e=>{
   if(!files.length && !dragged.length) return;
   e.preventDefault();
   document.body.classList.remove('file-drag');
-  if(document.querySelector('#libraryDialog[open],#recordingDialog[open]'))return;
+  if(document.querySelector('#libraryDialog[open],#recordingDialog[open],#tilesDialog[open]'))return;
   if(timer || launching) return;
   const entries = dragged.map(item=>item.webkitGetAsEntry?.());
   if(files.length === 1 && !entries[0]?.isDirectory && /\.zip$/i.test(files[0].name)){
@@ -585,7 +639,7 @@ $('runMode').onchange = () => {
 let timer = null, launching = false;
 function lockInputs(busy){
   document.body.classList.toggle('pending',busy);
-  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #recordingOpen, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
+  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #tilesOpen, #recordingOpen, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
   if(!busy) $('mode').disabled=$('runMode').value!=='auto';
   syncFastCpu(busy);
   $('fastOcr').disabled=busy || $('runMode').value!=='auto';

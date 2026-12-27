@@ -207,6 +207,8 @@ def match(query, references, evidence=None, *, verified_title=""):
         problems.append("轮廓不符")
     if first["texture"] > MAX_TEXTURE:
         problems.append("局部花纹或配色不符")
+    if evidence.get("名称来源") == "格图位置":
+        return result("insufficient", "格子位置不能证明身份，请查看原图并手动核对")
     if has_reread(evidence):
         return result("insufficient", "字形复读仅供校对，请按原图确认身份")
     title = _title(evidence) or _text(verified_title)
