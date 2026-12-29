@@ -43,3 +43,23 @@
 .recItem small{color:var(--mut);font-size:12px}
 @media(max-height:720px){#recordingDialog .recHead,#recordingDialog .recFoot{padding:9px 16px}.recBody{padding:10px 16px;gap:12px}#recVideo{height:clamp(170px,35vh,248px)}.recTime{margin:6px 0 8px}.recRange{padding:4px 10px 8px}}
 @media(max-width:760px){.recBody{grid-template-columns:1fr}.recRight{max-height:42vh}.recControls{grid-template-columns:1fr auto}.recFoot,.pagehead{flex-wrap:wrap}}
+
+.recBookmark,.recIssues{display:flex;gap:6px;flex-wrap:wrap}
+.recBookmark{margin-left:auto;margin-right:8px}
+.recHead{flex-wrap:wrap}
+.recGroup:hover{text-decoration:underline}
+.recIssues:not(:has(button:not([hidden]))){display:none}
+#recordingDialog .recBookmark button,#recordingDialog .recIssues button{font-size:12px;flex:1;padding:5px 7px}
+#recordingDialog #recIssue{color:var(--warn)}
+.recListHead{flex-wrap:wrap;gap:6px}
+.recListHead b{font-size:13px}
+#recordingDialog .recGroup{display:flex;align-items:center;justify-content:space-between;gap:5px;flex:none;border:0;background:var(--bg);color:var(--mut);font-size:12px;font-weight:600;text-align:left;white-space:normal}
+#recordingDialog .recGroup.problem{color:var(--warn)}
+.recGroup span:last-child{font-weight:400}
+.recItem{flex:none}
+#recordingDialog .recAlt{display:block;color:var(--ac);font-size:12px;border:0;padding:1px 0;background:transparent;text-align:left}
+#recordingDialog .recAlt:hover{text-decoration:underline}
+.recItem:has(.recAlt){display:grid;grid-template-columns:16px minmax(55px,1fr) minmax(108px,1.35fr);column-gap:8px;row-gap:2px}
+#recordingDialog .recItem:has(.recAlt) .recThumb{min-width:0;width:100%}
+.recAlt{grid-column:3}
+.recItem.recTarget{outline:2px solid var(--ac);outline-offset:-2px}

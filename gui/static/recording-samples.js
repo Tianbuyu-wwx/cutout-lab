@@ -89,15 +89,55 @@ const RecordingSamples=(()=>{
     }
     return false;
   }
+  // Display-only groups. Anchor the entire run to its first title and number.
+  // Tabs and scrolled text stay as distinct source pages, even within a group.
+  function sameHeading(a,b){
+    let changed=0;
+    for(let y=3;y<22;y++)for(let x=12;x<62;x++){
+      if(delta(a.rgba,b.rgba,(y*width+x)*4)>27&&++changed>5)return false;
+    }
+    return true;
+  }
+  function groupPages(items){
+    const result=[];
+    for(const item of items){
+      const last=result.at(-1),page=item.sample.page;
+      if(!page||!last?.first.page||item.ms-last.end>12000||
+         !sameHeading(last.first,item.sample)||!sameHeading(last.last,item.sample)){
+        result.push({first:item.sample,items:[],tabs:new Set()});
+      }
+      const group=result.at(-1);
+      group.items.push(item);
+      group.last=item.sample;group.end=item.ms;
+      if(page&&!item.warning&&!item.excluded)group.tabs.add(page);
+    }
+    for(const group of result){
+      group.warning=group.items.find(x=>x.warning);
+      group.missing=group.first.page?['基础','科普'].filter(k=>!group.tabs.has(k)):[];
+    }
+    return result;
+  }
+  // Edges on the static text matter more than animation or the cursor.
+  function textFocus(s){
+    const pixels=s.rgba;
+    let total=0;
+    for(const [x0,y0,x1,y1] of [[12,3,62,22],[12,83,180,103]]){
+      for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+        const i=(y*width+x)*4+1;
+        const d=Math.max(Math.abs(pixels[i]-pixels[i-4]),Math.abs(pixels[i]-pixels[i-4*width]));
+        if(d>16)total+=Math.min(d,120)**2;
+      }
+    }
+    return total;
+  }
   function samePage(a,b){
     if(!a.page||a.page!==b.page)return false;
     // Only ignore motion in the model and controls. Preserve title, size,
     // rare glyphs, table changes and scrolling text as page boundaries.
-    for(const [x0,y0,x1,y1,limit] of [[12,3,62,22,5],[12,83,180,103,12]]){
-      let changed=0;
-      for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)
-        if(delta(a.rgba,b.rgba,(y*width+x)*4)>27&&++changed>limit)return false;
-    }
+    if(!sameHeading(a,b))return false;
+    let changed=0;
+    for(let y=83;y<103;y++)for(let x=12;x<180;x++)
+      if(delta(a.rgba,b.rgba,(y*width+x)*4)>27&&++changed>12)return false;
     return true;
   }
   class Holds{
@@ -127,6 +167,12 @@ const RecordingSamples=(()=>{
       if(a.count>=2){
         // A banner can linger a frame after a notification disappears.
         const risk=this.museum?(a.last.obstructed?2:a.previousBlocked||s.obstructed?1:0):0;
+        if(this.museum&&!risk){
+          const candidate={sample:a.last,score:textFocus(a.last)};
+          // Keep two clean interior candidates. No full-resolution video buffers.
+          if(!a.sharp||candidate.score>a.sharp.score){a.second=a.sharp;a.sharp=candidate;}
+          else if(!a.second||candidate.score>a.second.score)a.second=candidate;
+        }
         if(!a.best||risk<a.risk||(risk===a.risk&&a.last.focus>a.best.focus)){
           a.best=a.last;a.risk=risk;
         }
@@ -135,9 +181,9 @@ const RecordingSamples=(()=>{
       a.count++;a.last=s;
     }
     async checkBrief(read){
-      const accepted=new Set();
+      const accepted=new Set(),proposals=[];
       for(const [from,to,recent] of this.brief){
-        if(this.pages.length>=this.cap){this.truncated=true;break;}
+        if(this.pages.length+proposals.length>=this.cap){this.truncated=true;break;}
         const sample=await read(Math.floor((from+to)/2));
         if(museumPage(sample)!=='科普')continue;
         sample.page='科普';
@@ -145,9 +191,10 @@ const RecordingSamples=(()=>{
         left.page=museumPage(left);right.page=museumPage(right);
         if(!samePage(left,right)||!samePage(left,sample)||!samePage(right,sample))continue;
         const warning=recent||[left,sample,right].some(obstructed);
-        this.pages.push({sample,from,to,brief:true,warning});
+        proposals.push({sample,from,to,brief:true,warning});
         accepted.add(from);accepted.add(to);
       }
+      this.pages.push(...proposals);
       this.brief=[];
       this.skipped=this.skipped.filter(ms=>!accepted.has(ms));
       this.pages.sort((a,b)=>a.sample.ms-b.sample.ms);
@@ -167,7 +214,10 @@ const RecordingSamples=(()=>{
         return;
       }
       if(this.pages.length>=this.cap){this.truncated=true;return;}
-      this.pages.push({sample:a.best,from:a.first.ms,to:a.last.ms,warning:a.risk>0});
+      const sample=a.sharp&&a.sharp.score>1.12*textFocus(a.best)?a.sharp.sample:a.best;
+      const other=sample===a.sharp?.sample?a.second:a.sharp;
+      this.pages.push({sample,from:a.first.ms,to:a.last.ms,warning:a.risk>0,
+        alternative:other?.sample.ms,improved:sample!==a.best});
     }
   }
   function gaps(stamps){
@@ -178,6 +228,35 @@ const RecordingSamples=(()=>{
       else blocks.push({from:ms,to:ms});
     }
     return blocks;
+  }
+  function validateState(data,duration,size){
+    const invalid=()=>{throw Error('选帧进度无效或录屏不匹配，未恢复。');};
+    const bool=x=>typeof x==='boolean';
+    const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+    if(!data||data.version!==1||data.duration!==duration||data.size!==size||!bool(data.grouped)||
+       !digest(data.source)||!Number.isSafeInteger(data.start)||!Number.isSafeInteger(data.end)||
+       data.start<0||data.start>=data.end||data.end>duration||!Array.isArray(data.frames)||
+       !data.frames.length||data.frames.length>museumItems||
+       !Array.isArray(data.skipped)||data.skipped.length>museumLimit/step)invalid();
+    const inside=ms=>Number.isSafeInteger(ms)&&data.start<=ms&&ms<data.end;
+    let last=-1;
+    for(const ms of data.skipped){
+      if(!inside(ms)||ms<=last)invalid();
+      last=ms;
+    }
+    last=-1;
+    for(const x of data.frames){
+      if(!x||!inside(x.ms)||x.ms<=last||!digest(x.digest)||
+         !Number.isSafeInteger(x.from)||!Number.isSafeInteger(x.to)||
+         x.from<0||x.from>x.ms||x.to<x.ms||x.to>=duration||
+         ![x.manual,x.warning,x.selected,x.excluded,x.brief].every(bool)||
+         x.selected&&(x.excluded||x.warning))invalid();
+      if(x.alternative!==undefined){
+        if(!inside(x.alternative)||!bool(x.swapped)||!data.grouped||x.warning||x.manual||
+           x.alternative<=x.from||x.alternative>=x.to||x.ms===x.alternative)invalid();
+      }else if(x.swapped!==undefined)invalid();
+      last=x.ms;
+    }
   }
   const groupSize=16,maxBytes=96*1024*1024;
   // Caller confirms each write before requesting more frames. Ordinary mode
@@ -200,7 +279,7 @@ const RecordingSamples=(()=>{
     }
     if(files.length)yield files;
   }
-  return {width,height,step,limit,maxItems,museumLimit,museumItems,museumPage,samePage,clock,times,describe,same,gaps,Holds,
-    groupSize,maxBytes,batches};
+  return {width,height,step,limit,maxItems,museumLimit,museumItems,museumPage,samePage,sameHeading,groupPages,textFocus,obstructed,clock,times,describe,same,gaps,Holds,
+    groupSize,maxBytes,batches,validateState};
 })();
 if(typeof module!=='undefined')module.exports=RecordingSamples;

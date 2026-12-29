@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.12.0 录屏分组和恢复
+
+- `node --test tests/recording.test.cjs` 覆盖标题和编号差异、滚动页、重复访问、通知、文字清晰度、短停复核中断以及进度文件的字段和边界。
+- `tests/verify_recording_ui.py` 用合成视频检查停止续扫、选区变化、遮挡优先、换帧与还原、保存和重开进度、源摘要错误、末帧不一致、队列未写入以及丢回执。采用本地浏览器及独立临时目录。
+- 独立录屏按人工标注的有效页统计召回、重复、误并和遮挡漏报。相同录屏重复扫描或仅比对相邻标题不得当作独立验证。
+
 ## v1.11.0 审核中心
 
 - `node --test tests/review-guide.test.cjs` 检查多组疑点、去重、暂存、已确认的历史疑点、抽查与恢复条件。Python 的 `test_field_review` 覆盖批次变化、图标替换、草稿隔离和错误定位请求。

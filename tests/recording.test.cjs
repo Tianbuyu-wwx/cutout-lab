@@ -188,3 +188,76 @@ test('ordinary selection and failed frames never yield an unchecked partial grou
   await assert.rejects(failed.next(),/frame changed/);
   assert.equal((await failed.next()).done,true);
 });
+
+// Compare whole headings even when the player hovers a different tab.
+function candidate(ms,props={},extra={}){
+  const sample=museum(ms,props);
+  sample.page=s.museumPage(sample);
+  return {ms,sample,...extra};
+}
+test('group adjacent views only, preserve scrolls and do not bridge a return or a long pause',()=>{
+  const entries=[candidate(0),candidate(1000,{tab:'edu',move:9}),candidate(2000,{tab:'edu',shift:2}),
+    candidate(2700,{title:2}),candidate(3500),candidate(15501),candidate(16100,{tab:'locked'}),candidate(17400)];
+  const groups=s.groupPages(entries);
+  assert.deepEqual(groups.map(g=>g.items.length),[3,1,1,1,1,1]);
+  assert.deepEqual(groups[0].missing,[]);
+  assert.deepEqual(groups[1].missing,['科普']);
+  assert.deepEqual(groups[4].missing,[]);
+  assert.deepEqual(groups.flatMap(g=>g.items),entries);
+  assert.deepEqual(s.groupPages([]),[]);
+});
+test('same illustration or name with a different number splits, skipped tabs cannot fill a gap',()=>{
+  const a=candidate(10),b=candidate(1000),c=candidate(1200,{tab:'edu'},{warning:true});
+  for(let x=38;x<46;x++)b.sample.rgba.fill(0,(5*s.width+x)*4,(5*s.width+x)*4+3);
+  assert.equal(s.groupPages([a,b]).length,2);
+  const g=s.groupPages([a,c])[0];
+  assert.equal(g.warning,c);
+  assert.deepEqual(g.missing,['科普']);
+  a.excluded=true;
+  assert.deepEqual(s.groupPages([a,c])[0].missing,['基础','科普']);
+});
+test('keep crisp text over a high global focus and offer a safe alternate within the same hold',()=>{
+  const h=new s.Holds(true);
+  for(let j=0;j<5;j++){
+    const f=museum(j*250);
+    if(j!==2){
+      for(let i=0;i<f.rgba.length;i+=4)if(f.rgba[i]===32)f.rgba.fill(55,i,i+3);
+      f.focus=1e8;
+    }
+    h.add(f);
+  }
+  h.finish();
+  const [entry]=h.pages;
+  assert.equal(entry.sample.ms,500);
+  assert.ok(entry.improved);
+  assert.equal(entry.alternative,250);
+  assert.equal(scanMuseum([{}, {}, {}]).pages[0].alternative,undefined);
+});
+
+test('check brief holds transactionally so a paused verification never duplicates an earlier page',async()=>{
+  const pair=[{tab:'edu'},{tab:'edu'}];
+  const h=scanMuseum([...pair,{}, {}, ...pair]);
+  await assert.rejects(h.checkBrief(async ms=>{
+    if(ms>500)throw Error('interrupted');
+    return museum(ms,{tab:'edu'});
+  }),/interrupted/);
+  assert.deepEqual(h.pages,[]);
+  await h.checkBrief(async ms=>museum(ms,{tab:'edu'}));
+  assert.deepEqual(h.pages.map(p=>p.sample.ms),[125,1125]);
+});
+test('progress is bounded and refuses unordered, invalid, obstructed or out of range choices',()=>{
+  const digest='7'.repeat(64);
+  const frame={ms:1000,from:750,to:1500,selected:true,manual:false,warning:false,brief:false,excluded:false,digest};
+  const st={version:1,grouped:true,duration:3000,size:97,source:digest,start:250,end:2000,skipped:[260,510],frames:[frame]};
+  const check=o=>s.validateState({...st,...o},3000,97);
+  check({});
+  check({frames:[{...frame,alternative:1250,swapped:false}]});
+  for(const value of [null,false,5,{},[],{...st,size:98},{...st,source:'x'}])
+    assert.throws(()=>s.validateState(value,3000,97));
+  for(const o of [{end:3001},{skipped:[700,620]},{skipped:[0]},{duration:2010},{grouped:1},
+                   {frames:Array(321).fill(frame)},{frames:[frame,frame]},{frames:[]}])
+    assert.throws(()=>check(o));
+  for(const o of [{warning:true},{excluded:true},{selected:'true'},{ms:2000},{digest:'x'},{ms:200},
+                   {alternative:750,swapped:false},{alternative:1200,swapped:4},{swapped:true}])
+    assert.throws(()=>check({frames:[{...frame,...o}]}));
+});

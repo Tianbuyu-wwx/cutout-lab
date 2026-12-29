@@ -299,6 +299,32 @@ def exercise_museum(browser, url, root, mp4, screens):
     page.locator("#recTo").fill("3")
     page.locator("#recEnd").click()
     expect(page.locator("#recTo")).to_have_value("20")
+    # Interrupt in the middle of a hold and verify that resume starts there.
+    page.evaluate("""()=>{
+        const v=document.getElementById('recVideo');
+        window.scanTimes=[];
+        function tick(){
+            window.scanTimes.push(v.currentTime);
+            if(window.scanTimes.length===12){
+                document.getElementById('recStop').click();
+                v.removeEventListener('seeked',tick);
+            }
+        }
+        v.addEventListener('seeked',tick);
+    }""")
+    page.locator("#recScan").click()
+    expect(page.locator("#recStatus")).to_contain_text("已停止")
+    expect(page.locator("#recScan")).to_contain_text("继续分析")
+    page.locator("#recFrom").fill("1")
+    page.locator("#recFrom").blur()
+    expect(page.locator("#recScan")).not_to_contain_text("继续分析")
+    page.locator("#recFrom").fill("0")
+    page.locator("#recFrom").blur()
+    expect(page.locator("#recScan")).to_contain_text("继续分析")
+    page.evaluate("""()=>{
+        const v=document.getElementById('recVideo');
+        v.addEventListener('seeked',()=>window.resumedAt=v.currentTime,{once:true});
+    }""")
     page.locator("#recScan").click()
     expect(page.locator("#recBusy")).to_be_hidden(timeout=30000)
     items=page.locator(".recItem")
@@ -311,6 +337,72 @@ def exercise_museum(browser, url, root, mp4, screens):
     expect(page.locator("#recAdd")).to_be_disabled()
     def queue():return page.request.get(url+"/api/images").json()
     before=len(queue())
+    assert page.evaluate("window.resumedAt>=2.625")
+    expect(page.locator(".recGroup")).to_have_count(19)
+    page.locator("#recIssue").click()
+    expect(page.locator("#recStatus")).to_contain_text("疑似通知")
+    expect(warned).to_have_class("recItem recTarget")
+    alt=items.filter(has=page.locator(".recAlt")).first
+    original=alt.locator("input").get_attribute("id")
+    alt.locator("input").check()
+    alt.locator(".recAlt").click()
+    expect(alt.locator(".recAlt")).to_have_text("还原主帧")
+    expect(alt.locator("input")).not_to_be_checked()
+    assert original!=alt.locator("input").get_attribute("id")
+    alt.locator(".recAlt").click()
+    expect(alt.locator("input")).to_have_attribute("id",original)
+    page.locator("#recAll").click()
+    items.first.locator("input").uncheck()
+    page.set_viewport_size({"width":840,"height":630})
+    expect(page.locator("#recSave")).to_be_in_viewport(ratio=1)
+    with page.expect_download() as transfer:
+        page.locator("#recSave").click()
+    save=root/"progress.json"
+    transfer.value.save_as(save)
+    import json
+    state=json.loads(save.read_bytes())
+    assert len(state["frames"])==19 and "mock" not in save.read_text("utf8")
+    assert state["frames"][0]["excluded"] and sum(x["warning"] for x in state["frames"])==1
+    assert len(queue())==before
+    page.locator("#recClose").click()
+    page.reload()
+    with page.expect_file_chooser() as picker:
+        page.locator("#recordingOpen").click()
+    picker.value.set_files(clip_path)
+    expect(page.locator("#recLoad")).to_be_enabled()
+    def load(path):
+        with page.expect_file_chooser() as pick:
+            page.locator("#recLoad").click()
+        pick.value.set_files(path)
+        expect(page.locator("#recBusy")).to_be_hidden(timeout=15000)
+    changed=root/"mismatch.json"
+    changed.write_text(json.dumps({**state,"source":"0"*64}),encoding="utf8")
+    load(changed)
+    expect(page.locator("#recStatus")).to_contain_text("录屏内容已变")
+    expect(items).to_have_count(0)
+    state["frames"][-1]["digest"]="0"*64
+    changed.write_text(json.dumps(state),encoding="utf8")
+    load(changed)
+    expect(page.locator("#recStatus")).to_contain_text("画面与原进度不一致")
+    expect(items).to_have_count(0)
+    load(save)
+    expect(page.locator("#recStatus")).to_contain_text("已恢复 19 张")
+    expect(mode).to_be_checked()
+    expect(page.locator(".recItem input:checked")).to_have_count(15)
+    expect(items.first).to_contain_text("已排除")
+    expect(warned.locator("input")).to_be_disabled()
+    assert len(queue())==before
+    page.locator("#recClose").click()
+    with page.expect_file_chooser() as picker:
+        page.locator("#recordingOpen").click()
+    picker.value.set_files(clip_path)
+    mode.check()
+    page.locator("#recEnd").click()
+    page.locator("#recScan").click()
+    expect(page.locator("#recBusy")).to_be_hidden(timeout=30000)
+    expect(page.locator(".recItem input:checked")).to_have_count(0)
+    print("PASS pause across hold, range change, warning priority, alternative, progress reload, "
+          "wrong source and frame mismatch, no implicit writes",flush=True)
     page.locator("#recAll").click()
     expect(page.locator(".recItem input:checked")).to_have_count(16)
     items.first.locator("input").uncheck()

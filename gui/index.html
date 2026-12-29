@@ -203,6 +203,11 @@
 <dialog id="recordingDialog" aria-labelledby="recTitle">
   <header class="recHead">
     <div><h2 id="recTitle">录屏选帧</h2><span id="recInfo">正在读取录屏…</span></div>
+    <div class="recBookmark">
+      <button id="recSave" hidden title="本机保存当前选区的候选位置、选择和校验信息">保存选帧进度</button>
+      <button id="recLoad" title="先选择原录屏，再打开之前保存的进度文件">打开选帧进度</button>
+      <input id="recFile" type="file" accept=".json" hidden>
+    </div>
     <button id="recClose" aria-label="关闭录屏选帧">关闭</button>
   </header>
   <div class="recBody">
@@ -234,7 +239,10 @@
     <div class="recRight">
       <div class="recListHead"><b id="recCount">候选画面</b><button id="recAll">全选</button></div>
       <button id="recSelectAll" hidden>勾选全部可选帧</button>
-      <button id="recGap" hidden title="跳到没有稳定候选的画面，检查快翻或动画">回看未选片段</button>
+      <div class="recIssues">
+        <button id="recIssue" hidden>定位疑点</button>
+        <button id="recGap" hidden title="跳到没有稳定候选的画面，检查快翻或动画">回看未选片段</button>
+      </div>
       <div id="recList" tabindex="0" aria-label="按时间排序的候选帧"></div>
       <p id="recReview">点击缩略图回看。短暂停留或动画可能漏选，可暂停后手动补帧。</p>
     </div>
