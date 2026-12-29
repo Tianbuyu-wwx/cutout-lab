@@ -109,6 +109,41 @@ def exercise(browser,url,root,screens):
     def accept(value=True):
         page.once("dialog",lambda dialog:dialog.accept() if value else dialog.dismiss())
 
+    # The focused name queue may suggest text, but neither skipping nor
+    # closing a dirty input should silently edit a record.
+    q("#reviewTools").click()
+    q("#checkNames").click()
+    modal=q('.fieldDialog[aria-label="集中核名"]')
+    expect(modal.locator(".namePages img")).to_be_visible()
+    expect(q("#nameSave")).to_be_disabled()
+    q(".nameChoice").press("Space")
+    expect(modal.locator("input")).to_have_value("蓝鱼")
+    modal.locator("input").fill("手动名称")
+    accept(False)
+    q(".nameChoice").click()
+    expect(modal.locator("input")).to_have_value("手动名称")
+    accept()
+    q(".nameChoice").click()
+    expect(modal.locator("input")).to_have_value("蓝鱼")
+    if screens:
+        modal.screenshot(path=screens/"name-check.png")
+    accept(False)
+    page.keyboard.press("Escape")
+    expect(modal).to_be_visible()
+    source = root/"title/1.png"
+    original = source.read_bytes()
+    source.write_bytes(b"changed")
+    q("#nameSave").click()
+    expect(modal.locator('[role="status"]')).to_contain_text("原图")
+    expect(modal.locator("input")).to_have_value("蓝鱼")
+    source.write_bytes(original)
+    accept()
+    modal.get_by_role("button", name="跳过", exact=True).click()
+    expect(modal).to_contain_text("已保存名称 0 条")
+    modal.get_by_role("button", name="返回校对").click()
+    expect(q("#edit-名称")).to_have_value("未命名002")
+    assert page.request.get(url+"/api/review").json()[0]["status"]=="待校对"
+    print("PASS name queue keyboard, cancel, changed source and skip",flush=True)
     before = snapshot()
     page.route("**/api/library/preview/*/0",lambda route:route.abort())
     q("#libraryBtn").click()

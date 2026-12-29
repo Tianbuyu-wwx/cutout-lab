@@ -151,14 +151,52 @@ def risk(card):
     return groups or ["待确认"]
 
 
+def title_issue(row):
+    """Only route unresolved names. Already prefilled names keep their normal review flags."""
+    if (row.get("版式") != "万象馆图鉴" or row.get("身份字段已修订")
+            or row.get("处理错误") or row.get("名称来源", "OCR") != "OCR"):
+        return ""
+    pages = row.get("证据页") or [row]
+    if len(pages) > 8 or any(not p.get("原图摘要") or p.get("身份字段已修订")
+                             or p.get("名称来源", "OCR") != "OCR" for p in pages):
+        return ""
+    name = row.get("名称") or ""
+    if not name or name.startswith("未命名"):
+        return "未读出名称"
+    if any(p.get("标题估计字数") == len(name)+1 for p in pages):
+        return "可能漏字"
+    if any(isinstance(p.get("字形复读"), dict) and p["字形复读"].get("读数") not in (None, "", name)
+           for p in pages):
+        return "字形复读不同"
+    return ""
+
+
+def protected_title(rid, edits, info):
+    return (rid in edits.get("__review", {}) or rid in edits.get("__links", {})
+            or any(k in edits.get(rid, {}) for k in ("名称", "类别", "编号", "尺寸", "学名"))
+            or bool(info.get("draft") or info.get("held")))
+
+
+def checked_title(data):
+    row = active(data)
+    edits = proofdata.load_corr()
+    info = state().get("batches", {}).get(data["batch"], {}).get(data["id"], {})
+    if not title_issue(row) or protected_title(data["id"], edits, info):
+        raise RuntimeError("该条已有核对记录、修改或草稿，请回到校对页查看")
+    return row, edits
+
+
 def decorate(cards, full=False):
     b = batch()
     data = state()
     bucket = data.get("batches",{}).get(b,{})
+    edits = proofdata.load_corr()
     strata = defaultdict(list)
     for card in cards:
         rid = card["id"]
         info = bucket.get(rid,{})
+        if card.get("title_issue") and protected_title(rid, edits, info):
+            card["title_issue"] = ""
         card.update(batch=b, risks=risk(card), has_draft=bool(info.get("draft")),
                     sampled=info.get("sampled")==card["rev"], held=info.get("held")==card["rev"])
         if card["risks"] == ["待确认"]:
@@ -188,7 +226,7 @@ def scope(row,field):
             row.get("编号",""),field]
 
 
-def register(app):
+def register(app, invalidate):
     def route(path):
         def decorate_route(fn):
             @app.post("/api/review/"+path)
@@ -205,6 +243,42 @@ def register(app):
                     return jsonify(error=str(exc) if isinstance(exc,ValueError) else "无法读取本地记录或原图"),400
             return api
         return decorate_route
+
+    @route("name-check")
+    def review_name_check(data):
+        op = data.get("op")
+        if op not in ("preview", "save") or not isinstance(data.get("id"), str) or data["id"].startswith("__"):
+            raise ValueError("请逐条核对名称")
+        with LOCK:
+            row, _ = checked_title(data)
+            rows, pages = pages_for(data["id"])
+        # Read outside the editor lock. Recheck every page on save, including
+        # non-primary screenshots, and never use browser-supplied paths.
+        if op == "preview":
+            previews = [field_evidence.title_preview(p, rows) for p in pages]
+            for p, preview in zip(pages, previews):
+                if not preview["reading"] and p.get("标题估计字数") and p.get("名称") == row.get("名称"):
+                    with OCR_LOCK:
+                        preview["gap"] = field_evidence.spelling(p, rows)
+        else:
+            value = data.get("value")
+            if (not isinstance(value, str) or not 1 <= len(value.strip()) <= 64 or not value.isprintable()
+                    or value.strip().startswith("未命名") or value.strip() == row.get("名称")):
+                raise ValueError("请核对后填写新名称，保留当前值可跳过")
+            for page in pages:
+                field_evidence.title_preview(page, rows)
+        with LOCK:
+            row, edits = checked_title(data)
+            if op == "preview":
+                return dict(pages=previews)
+            rid = data["id"]
+            edits.setdefault(rid, {})["名称"] = value.strip()
+            proofdata.save_corr(edits)
+            invalidate()
+            from gui.review_api import card_for
+            updated = card_for(dict(row, 名称=value.strip()), edits.get("__review", {}))
+            decorate([updated])
+            return updated
 
     @route("workspace")
     def review_workspace(data):

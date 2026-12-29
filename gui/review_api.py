@@ -23,7 +23,9 @@ def current_rows():
 
 
 def card_for(row, saved):
+    from gui import field_api
     item = review.card(row, dataset.DATA, proofdata.flags_of(row))
+    item["title_issue"] = field_api.title_issue(row)
     old = saved.get(item["id"])
     item["status"] = "已确认" if old == item["rev"] else "需重核" if old else "待校对"
     item["assisted"] = (row.get("cutout") or {}).get("method") == "assist_cpu"
@@ -117,7 +119,7 @@ def current_timing():
 
 def register(app, send_original, invalidate):
     from gui import field_api
-    field_api.register(app)
+    field_api.register(app, invalidate)
 
     @app.get("/api/review/timing")
     def review_timing():

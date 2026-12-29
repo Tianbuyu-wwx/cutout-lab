@@ -113,6 +113,96 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(resp.status_code,status,resp.data[:180])
         return resp.get_json()
 
+    def title_case(self):
+        row=self.rows[0]
+        row.update(字形复读=dict(初读="原始", 读数="原始鱼", box=[12,20,100,41],
+                           字位=[dict(char="鱼", position=3)]))
+        row["证据页"]=[dict(row,标签页="基础信息"),dict(self.rows[1],标签页="万象科普")]
+        self.write()
+
+    def test_name_check_only_updates_one_correction_and_preserves_pages(self):
+        self.title_case()
+        before=(self.data/"_raw.json").read_bytes()
+        self.assertEqual([r["title_issue"] for r in self.cards],["字形复读不同","",""])
+        res=self.post("name-check",op="preview")
+        self.assertEqual([p["reading"] for p in res["pages"]],["原始鱼",""])
+        self.assertTrue(all(p["image"] for p in res["pages"]))
+        self.assertNotIn(str(self.paths[0].parent),str(res))
+        self.assertFalse(proofdata.correction_path().exists())
+        result=self.post("name-check",op="save",value="原始鱼",fields={"编号":"099"})
+        self.assertEqual(result["status"],"待校对")
+        self.assertEqual(result["title_issue"],"")
+        self.assertEqual(result["fields"][0][1],"原始鱼")
+        self.assertEqual(proofdata.load_corr(),{"0":{"名称":"原始鱼"}})
+        self.assertEqual((self.data/"_raw.json").read_bytes(),before)
+        self.assertEqual(self.get()[0]["rev"],result["rev"])
+        self.post("name-check",409,op="save",value="重复提交")
+        self.key["rev"]=result["rev"]
+        self.post("name-check",409,op="save",value="覆盖手改")
+
+    def test_name_check_does_not_substitute_the_number_band_for_invalid_title_pixels(self):
+        self.title_case()
+        self.rows[0]["证据页"][0]["字形复读"]["box"]=[0,0,501,80]
+        self.write()
+        self.post("name-check",400,op="preview")
+        self.post("name-check",400,op="save",value="新名")
+        self.assertFalse(proofdata.correction_path().exists())
+
+    def test_name_check_rechecks_every_original_and_late_conflicts(self):
+        self.title_case()
+        self.post("name-check",op="preview")
+        old=self.paths[1].read_bytes()
+        self.paths[1].write_bytes(self.paths[0].read_bytes())
+        self.post("name-check",400,op="save",value="新名")
+        self.post("name-check",400,op="preview")
+        self.paths[1].write_bytes(old)
+        self.post("name-check",409,op="save",value="新名",batch="old")
+        self.post("name-check",409,op="save",value="新名",rev="old")
+        self.post("workspace",op="draft",owner="other",fields={"名称":"另一个窗口"})
+        self.assertFalse(self.get()[0]["title_issue"])
+        self.post("name-check",409,op="save",value="新名")
+        self.assertFalse(proofdata.correction_path().exists())
+
+    def test_name_check_rejects_changed_state_while_reading(self):
+        self.title_case()
+        read=fe.read_bytes
+        def changed(*args,**kwargs):
+            proofdata.save_corr({"0":{"名称":"其他窗口已改"}})
+            return read(*args,**kwargs)
+        with patch.object(fe,"read_bytes",side_effect=changed):
+            self.post("name-check",409,op="save",value="别名")
+        self.assertEqual(proofdata.load_corr(),{"0":{"名称":"其他窗口已改"}})
+
+    def test_name_check_excludes_prefill_linked_confirmed_held_and_missing_evidence(self):
+        self.title_case()
+        row=self.rows[0]
+        for extra in [dict(名称来源="OCR 字形复读"),dict(版式="独立素材"),dict(身份字段已修订=True),
+                      dict(证据页=[dict(row,原图摘要="")]),dict(处理错误="失败")]:
+            self.assertFalse(field_api.title_issue(dict(row,**extra)))
+        self.assertTrue(field_api.title_issue(dict(row,名称="未命名001")))
+        for edits in [{"__links":{"0":{"item_id":"sample"}}},{"__review":{"0":"any"}},{"0":{"名称":"原始"}}]:
+            proofdata.save_corr(edits)
+            self.post("name-check",409,op="save",value="新名")
+            self.assertEqual(proofdata.load_corr(),edits)
+        proofdata.save_corr({})
+        self.post("workspace",op="held",enabled=True)
+        self.post("name-check",409,op="preview")
+        self.post("name-check",409,op="save",value="新名")
+
+    def test_name_check_missing_character_follows_original_only(self):
+        row=self.rows[0]
+        row.update(标题估计字数=3)
+        self.write()
+        self.assertEqual(self.cards[0]["title_issue"],"可能漏字")
+        suggestion=dict(position=1,letters=["名","字"],original="原始")
+        with patch.object(fe,"spelling",return_value=suggestion) as spell:
+            data=self.post("name-check",op="preview",value="其他")
+            self.assertEqual(data["pages"][0]["gap"],suggestion)
+            self.assertEqual(spell.call_args.args[0]["名称"],"原始")
+        for value in (None,"","原始","未命名000","改\n名","x"*65):
+            self.post("name-check",400,op="save",value=value)
+        self.assertFalse(proofdata.correction_path().exists())
+
     def extra_page(self):
         self.rows[0]["标签页"]="万象科普"
         self.write()

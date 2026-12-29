@@ -1,6 +1,6 @@
 // Local-only source comparison. Only the editor can save or confirm a proposed value.
 'use strict';
-function ReviewTools({clock,call,identity,message,current,changes,items,refresh,apply}){
+function ReviewTools({clock,call,identity,message,current,changes,items,refresh,updateName,apply}){
   const owner=crypto.randomUUID();
   const risk=document.getElementById('riskFilter'), undoButton=document.getElementById('undoBulk');
   const categories=['身份冲突','待补拍','待精修','待补资料','待确认'];
@@ -421,12 +421,132 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     }
     show().catch(e=>{if(modal.open)notice.textContent=e.message});
   }
+  function checkNames(queue){
+    if(Object.keys(changes()).length||window.saveQueue.size||[...window.unsavedReview].some(x=>x.isConnected))
+      throw Error('请先保存当前修改，再集中核名。');
+    const host=open('集中核名'),modal=dialog,status=notice,close=modal.querySelector('header button');
+    host.className='nameCheck';
+    let index=0,count=0,saving=false,changed=false;
+    function leave(){
+      return !saving&&(!changed||confirm('放弃本条未保存的名称？'));
+    }
+    close.onclick=()=>{if(leave())modal.close()};
+    modal.oncancel=e=>{if(!leave())e.preventDefault()};
+    function dirty(value){
+      changed=value;
+      if(value)window.unsavedReview.add(modal);
+      else window.unsavedReview.delete(modal);
+    }
+    modal.addEventListener('close',()=>dirty(false));
+    function show(){
+      const r=queue[index],n=++serial;
+      const live=()=>modal.open&&serial===n;
+      status.textContent='';
+      dirty(false);
+      host.replaceChildren();
+      modal.scrollTop=0;
+      if(!r){
+        host.append(el('h3','本轮核名结束'),el('p','已保存名称 '+count+' 条，跳过 '+(queue.length-count)+' 条。未确认任何条目。'));
+        action(host,'返回校对',()=>modal.close(),'primary').focus();
+        return;
+      }
+      const currentName=r.fields[0][1];
+      const info=el('div','','nameSummary');
+      info.append(el('b',(index+1)+' / '+queue.length+'　'+r.title_issue),
+        el('span',[r.kind,r.number,r.range].filter(Boolean).join(' · ')));
+      host.append(info,el('p','当前名称　'+(currentName||'未填写'),'nameCurrent'));
+      if(r.flags.some(f=>f.includes('同编号')))host.append(el('p','同编号有不同记录。请对照每一页，修改名称不会合并条目。','fieldNotice'));
+      const pages=el('div','','namePages'),choices=el('div','','fieldBtns nameChoices');
+      const form=el('div','','nameEdits'),buttons=el('div','','fieldBtns');
+      const input=el('input');
+      input.type='text';input.maxLength=64;input.autocomplete='off';
+      input.setAttribute('aria-label','核对后的名称');input.placeholder='选用上方候选，或对照原图输入';
+      const skip=action(buttons,'跳过',()=>{if(leave()){index++;show()}});
+      const save=action(buttons,'保存名称并继续',async()=>{
+        if(saving||!live()||!changed)return;
+        status.textContent='';
+        saving=true;close.disabled=skip.disabled=input.disabled=true;choices.inert=true;
+        try{
+          const card=await call('/api/review/name-check',{...identity(r),op:'save',value:input.value.trim()});
+          if(!live())return;
+          dirty(false);count++;updateName(card);index++;
+        }finally{
+          saving=false;close.disabled=skip.disabled=input.disabled=false;choices.inert=false;
+        }
+        show();
+      },'primary');
+      save.id='nameSave';save.disabled=true;input.disabled=true;
+      function edit(){
+        dirty(!!input.value);
+        save.disabled=!input.value.trim()||input.value.trim()===currentName;
+      }
+      let typed=false;
+      input.oninput=()=>{typed=true;edit()};
+      form.append(input,buttons);
+      host.append(pages,choices,form,el('small','仅保存当前名称。不会确认条目、写入素材库或修改原始读数。'));
+      pages.append(el('p','正在核对来源页…'));
+      const request=op=>call('/api/review/name-check',{...identity(r),op});
+      request('preview').then(async data=>{
+        if(!live())return;
+        const values=new Set(),images=[];
+        let gap=false;
+        pages.replaceChildren();
+        for(const [i,p] of data.pages.entries()){
+          const tile=el('figure'),img=el('img');
+          img.alt='第 '+(i+1)+' 页标题原图';img.src='data:image/png;base64,'+p.image;
+          images.push(img.decode());
+          tile.append(el('figcaption','第 '+(i+1)+' 页 · '+(p.tab||'原图')),img,
+            el('small','初读　'+(p.initial||'未读出')+(p.reading?'　／　'+(p.hint?'仅供对照':'复读')+'　'+p.reading:'')));
+          pages.append(tile);
+          if(p.reading)values.add(p.reading);
+          if(p.gap){
+            gap=true;
+            const {original,letters,position}=p.gap;
+            for(const ch of letters)values.add(original.slice(0,position)+ch+original.slice(position));
+          }
+        }
+        await Promise.all(images);
+        if(!live())return;
+        if(!images.length)throw Error('未找到原图，请回到校对页逐条检查。');
+        if(gap)choices.append(el('small','补字候选按字码排列，请核对笔画'));
+        else if(values.size>1)choices.append(el('small','各页读数不同，请逐页核对'));
+        for(const word of values){
+          if(word===currentName)continue;
+          const choice=action(choices,'',()=>{
+            if(!live()||saving)return;
+            if(typed&&input.value&&input.value!==word&&!confirm('用所选候选替换手动输入的名称？'))return;
+            typed=false;input.value=word;edit();save.focus();
+          },'nameChoice');
+          const before=Array.from(currentName),after=Array.from(word);
+          let first=0,last=0;
+          while(first<before.length&&before[first]===after[first])first++;
+          while(last+first<Math.min(before.length,after.length)&&before.at(-1-last)===after.at(-1-last))last++;
+          choice.append(after.slice(0,first).join(''),el('mark',after.slice(first,after.length-last).join('')),
+            after.slice(after.length-last).join(''));
+          choice.setAttribute('aria-label',word);
+        }
+        input.disabled=false;
+        (choices.querySelector('button')||input).focus({preventScroll:true});
+      }).catch(e=>{
+        if(!live())return;
+        status.textContent=e.message||'原图不可用，请回到校对页逐条检查。';
+        pages.replaceChildren();
+        action(pages,'重新核对原图',show);
+      });
+    }
+    show();
+  }
   function menu(){
     const host=open('校对工具'),r=current(),rows=items();
     host.append(el('b','本批进度'));
     for(const [label,list] of [['已抽查',rows.filter(r=>r.sampled)],['已暂存',rows.filter(r=>r.held)],
         ['已确认',rows.filter(r=>r.status==='已确认')]])host.append(el('p',label+'　'+list.length+' / '+rows.length));
     host.append(el('p','按类别固定抽取至少一条、约 10% 无疑点记录。抽查标记与确认分开保存。'));
+    const names=rows.filter(x=>x.title_issue&&!x.has_draft&&!x.held&&!x.binding&&x.status==='待校对');
+    if(names.length){
+      action(host,'集中核名 · '+names.length,()=>checkNames(names),'primary').id='checkNames';
+      host.append(el('small','全批次中仍缺字、缺名或复读不一致的记录。已有手改、草稿、暂存或关联的条目请单独核对。'));
+    }
     if(r)action(host,'管理更正词典',()=>dictionary(r));
     if(rows.length)action(host,'离线协作 · 试用',async()=>{
       if(Object.keys(changes()).length||window.saveQueue.size||[...window.unsavedReview].some(e=>e.isConnected))

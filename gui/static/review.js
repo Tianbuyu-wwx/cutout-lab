@@ -42,7 +42,7 @@
   observeReview(clock);
   async function call(path,body){
     const finish=clock.pending();
-    const saving=body&&['/api/review/item','/api/review/workspace','/api/review/confirm'].includes(path);
+    const saving=body&&['/api/review/item','/api/review/workspace','/api/review/confirm','/api/review/name-check'].includes(path);
     const controller=saving?new AbortController():null;
     const deadline=saving?setTimeout(()=>controller.abort(),15000):null;
     try{
@@ -72,7 +72,7 @@
   const rawURL=(r,i)=>'/api/review/'+encodeURIComponent(r.id)+'/page/'+i;
   const identity=r=>({id:r.id,rev:r.rev,batch:r.batch});
   const tools=ReviewTools({clock,call,identity,message,current:()=>current,changes:()=>draft,
-    items:()=>items,refresh,apply:(k,v)=>{
+    items:()=>items,refresh,updateName:r=>{replace(r);paint(false,true)},apply:(k,v)=>{
       const input=fields.querySelector('[data-field="'+CSS.escape(k)+'"]');
       if(!input)throw Error('当前页没有此字段');
       input.value=v;input.dispatchEvent(new Event('input'));

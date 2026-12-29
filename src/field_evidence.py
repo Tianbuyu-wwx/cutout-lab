@@ -135,6 +135,39 @@ def excerpt(page, rows, field, reread=False):
                     extent=[x,y,crop.width,crop.height],possible_gap=gap, **context)
 
 
+def title_preview(page, rows):
+    """Use the original title pixels, including both ends of a possibly truncated line."""
+    import title_evidence
+    with Image.open(io.BytesIO(read_bytes(page, rows))) as im:
+        if (im.width * im.height > 32 * 1024 * 1024 or getattr(im, "is_animated", False)
+                or list(im.size) != page.get("原图尺寸")):
+            raise ValueError("原图尺寸或帧数不符，请逐页核对")
+        # A window caption may push a number into the usual title band.
+        # Prefer the exact box used for a second reading, never a nearby number.
+        lines = fragments(page, "名称", im.size)
+        region = None if page.get("字形复读") else title_evidence.title_region(im)
+        if region is not None:
+            box = region[2]
+        elif len(lines) == 1:
+            box = lines[0]["box"]
+        else:
+            raise ValueError("无法定位完整标题，请逐页核对")
+        x, y, u, v = box
+        if not (0 <= x < u <= im.width and 0 <= y < v <= im.height):
+            raise ValueError("标题区超出原图")
+        pad = max(6, round((v-y) * .4))
+        # The OCR box may miss the first or last character.
+        side = max(pad, v-y)
+        tile = im.crop((max(0, x-side), max(0, y-pad), min(im.width, u+side), min(im.height, v+pad))).convert("RGB")
+        tile.thumbnail((880, 172), Image.Resampling.LANCZOS)
+    second = page.get("字形复读")
+    word = second.get("读数") if isinstance(second, dict) else None
+    if not isinstance(word, str) or not re.fullmatch(r"[一-鿿]{2,9}", word):
+        word = ""
+    return dict(image=encode(tile), tab=page.get("标签页") or "", initial=page.get("原始标题") or "",
+                reading=word, hint=bool(word and second.get("仅供对照")))
+
+
 def latin_warnings(text):
     if not text:
         return []

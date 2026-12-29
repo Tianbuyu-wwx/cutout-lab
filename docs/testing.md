@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.5 集中核名
+
+- `test_field_review` 复核来源页、修订、缺字候选、原图变化、草稿与暂存保护。保存一条后逐项比较原始清单、图标、修订文件、确认状态和关联状态。非主图变化也必须阻止保存。
+- 用安装 Playwright 的 Python 运行 `tests/verify_pose_ui.py --app <程序目录>`，在隔离的 Edge 页面测试按键选字、关闭时取消、原图失效、跳过和回到普通校对。
+- 对照两版时从同一校对列表开始，固定目标记录和参考名称，走到保存并返回列表。分别记录候选覆盖、手动选择、点击次数和最终回读。脚本按已知参照点选，只能验证操作路径，不能计入自动识别率或真人节时。
+
 ## v1.10.4 批处理资源与回退提示
 
 - `test_page_schedule`、`test_capture_sessions`、`test_cutout_regressions` 分别检查启动预算、动态跳过预取、实际推理设备和内存回退。覆盖计划使用 GPU 但临加载预算下降、轮换中部分使用 CPU、读数缺失和缓冲初始化失败。

@@ -44,6 +44,19 @@
 .fieldDialog :is(button,select){padding:6px 10px;font-size:13px;white-space:normal}
 .fieldDialog textarea{width:100%;margin:0 0 12px;resize:vertical}
 .fieldDialog small{display:block;color:var(--mut)}
+.nameSummary,.nameEdits{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+.nameSummary{font-size:13px;color:var(--mut)}
+.nameSummary b{color:var(--ac)}
+.nameCheck .nameCurrent{font-size:18px;font-weight:600}
+.namePages{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,342px),1fr));gap:10px}
+.namePages figure{margin:0;padding:10px 12px;border:1px solid var(--bd);border-radius:10px;min-width:0}
+.namePages figcaption{font-size:13px;color:var(--mut)}
+.namePages img{display:block;margin:8px auto;width:100%;height:116px;object-fit:contain;border-radius:6px}
+.nameCheck .nameChoices{margin:12px 0}
+.nameCheck .nameChoice mark{background:var(--tint);color:var(--ac);border-bottom:2px solid var(--ac)}
+.nameCheck .nameChoice{font-size:22px;letter-spacing:.08em;padding:5px 14px}
+.nameEdits{margin-bottom:8px}
+.nameEdits input{flex:1 1 260px;min-width:0;font-size:16px;padding:8px 10px;border:1px solid var(--bd);border-radius:8px;background:var(--panel);color:var(--fg)}
 .fieldCompared img{width:100%;display:block;margin:6px 0}
 .fieldZoom{position:relative;overflow:hidden;width:170px;height:135px;margin:10px auto;background:var(--ghost)}
 .fieldZoom img{height:135px;max-width:none;min-width:0;width:auto;margin:0;position:absolute;left:50%}
