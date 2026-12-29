@@ -31,7 +31,7 @@ src/library.py src/library_import.py src/image_features.py src/library_match.py 
 src/title_evidence.py src/title_reread.py src/library_verify.py src/edu_review.py
 gui/static/copy-flow.js gui/static/copy-flow.css
 src/collaboration.py gui/collaboration_api.py gui/static/collaboration.js gui/static/collaboration.css
-gui/static/review.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico
+gui/static/review.js gui/static/review-guide.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico
 src/classify.py src/dataset.py src/capture_watch.py src/hotkey.py src/notify.py src/journal.py
 src/ocr_desc.py src/ocr_museum.py pipeline.py src/proofdata.py src/review.py
 src/cutout.py src/matting.py src/hardware.py

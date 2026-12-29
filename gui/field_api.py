@@ -20,6 +20,8 @@ from gui.review_api import LOCK, current_rows
 
 OCR_LOCK = threading.Lock()
 MAX_PAGE_BYTES = 12 * 1024 * 1024
+GUIDE_GROUPS = frozenset(("priority", "draft", "legacy", "identity", "article", "tail", "photo",
+                          "missing", "fields", "sample", "held", "remaining"))
 
 
 def assembly_context(row, pages):
@@ -266,6 +268,14 @@ def decorate(cards, full=False):
         if card["risks"] == ["待确认"]:
             strata[card["kind"]].append(card)
     if full:
+        # Only navigation state. Never expose this as a correction or an approval.
+        cursor = data.get("guide")
+        if (isinstance(cursor, dict) and cursor.get("batch") == b
+                and isinstance(cursor.get("group"), str) and cursor["group"] in GUIDE_GROUPS):
+            for card in cards:
+                if (card["id"], card["rev"]) == (cursor.get("id"), cursor.get("rev")):
+                    card["guide_group"] = cursor["group"]
+                    break
         for group in strata.values():
             group.sort(key=lambda c:hashlib.sha256((b+c["id"]).encode()).digest())
             for card in group[:math.ceil(len(group)/10)]:
@@ -393,6 +403,13 @@ def register(app, invalidate):
         with LOCK:
             row=active(data)
             saved=state()
+            if data.get("op") == "guide":
+                group = data.get("group")
+                if not isinstance(group, str) or group not in GUIDE_GROUPS:
+                    raise ValueError("未知审核组")
+                saved["guide"] = dict(batch=data["batch"], id=data["id"], rev=data["rev"], group=group)
+                store(saved)
+                return dict(ok=True)
             info=saved.setdefault("batches",{}).setdefault(data["batch"],{}).setdefault(data["id"],{})
             op=data.get("op")
             if op=="read":

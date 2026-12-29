@@ -731,6 +731,32 @@ class ReviewTests(unittest.TestCase):
         self.paths[0].write_bytes(self.paths[1].read_bytes())
         self.assertNotIn("second",self.post("field",field="名称"))
 
+    def test_guide_remembers_only_position_and_never_confirms(self):
+        self.post("workspace", op="guide", group="priority", fields={"名称": "无效载荷"})
+        self.assertEqual(self.get()[0]["guide_group"], "priority")
+        self.assertEqual(field_api.state()["guide"], dict(self.key, group="priority"))
+        self.assertFalse(proofdata.load_corr())
+        self.assertFalse(self.get()[0]["has_draft"])
+        self.assertEqual(self.get()[0]["status"], "待校对")
+        self.post("workspace", op="guide", group="tail", rev="stale", status=409)
+        self.post("workspace", op="guide", group="unknown", status=400)
+        self.assertEqual(self.get()[0]["guide_group"], "priority")
+        self.post("workspace", op="draft", fields={"名称":"手改"}, owner="editor")
+        self.post("workspace", op="guide", group="draft")
+        self.assertEqual(self.post("workspace", op="read")["draft"]["fields"], {"名称":"手改"})
+        self.assertFalse(proofdata.load_corr())
+
+    def test_guide_position_does_not_follow_changed_pixels_or_another_import(self):
+        first = self.key.copy()
+        self.post("workspace", op="guide", group="photo")
+        Image.new("RGBA",(64,64),"blue").save(self.data/"0.png")
+        self.assertNotIn("guide_group", self.get()[0])
+        self.write()
+        self.assertNotIn("guide_group", self.get()[0])
+        self.post("workspace", op="guide", group="identity", batch=first["batch"], status=409)
+        field_api.store({"guide": dict(self.key, group=["malformed"])})
+        self.assertNotIn("guide_group", self.get()[0])
+
     def test_sample_selection_and_hold_are_not_confirmation(self):
         self.post("workspace",op="sampled",enabled=True)
         self.post("workspace",op="held",enabled=True)

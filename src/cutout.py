@@ -14,7 +14,7 @@ from PIL import Image
 
 from calibration import load as load_calibration
 from hardware import Adapter, available_ram_mib, video_adapters
-from matting import (BiRefNet, border_flood_key, defringe, disc_color, drop_border_blobs,
+from matting import (BiRefNet, _stable_backdrop_rows, border_flood_key, defringe, disc_color, drop_border_blobs,
                      estimate_bg, expand_box, fit_square, flood_disc,
                      fuse_masks, gradient_background, key_gradient_bg, matte, paper_cut,
                      refine_assisted_edges, refine_model_edges, refine_museum_contour,
@@ -385,13 +385,13 @@ class Models:
         return {key: results[key] for key in keys}
 
 
-def _clean(crop, alpha, layout, disc, *, preserve_model_core=False):
+def _clean(crop, alpha, layout, disc, *, preserve_model_core=False, background=None):
     alpha, _ = drop_border_blobs(alpha)
     if layout == "B":
         alpha, _, _ = flood_disc(crop, alpha, disc)
     cleared, _ = border_flood_key(crop, alpha, estimate_bg(crop))
     if layout == "D":
-        cleared = key_gradient_bg(crop, cleared)
+        cleared = key_gradient_bg(crop, cleared, background=background)
     if layout != "D" or not preserve_model_core:
         return cleared
     # Strong model support can distinguish a same-colored fin from its backdrop.
@@ -577,11 +577,13 @@ def cutout_images(jobs, engine, *, mode, size=DEFAULT_OUTPUT_SIZE):
     return results
 
 
-def museum_coverage(crop, alpha):
+def museum_coverage(crop, alpha, *, background=None):
     """稳定渐变背景上的高对比区域覆盖率，用作复核提示。"""
     import cv2
-    bg = gradient_background(crop).astype(np.float32)
-    diff = np.max(np.abs(crop.astype(np.float32)-bg[:,None,:]),axis=2)
+    bg = (gradient_background(crop) if background is None else background).astype(np.float32, copy=False)
+    diff = np.abs(crop[:, :, 0] - bg[:, None, 0])
+    for channel in (1, 2):
+        np.maximum(diff, np.abs(crop[:, :, channel] - bg[:, None, channel]), out=diff)
     # 两侧都是背景时才评估。前景贴近裁框的情况交给触框检查。
     margin = max(2, crop.shape[1]//28)
     sides = np.concatenate((diff[:,:margin],diff[:,-margin:]),axis=1)
@@ -627,6 +629,7 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
     disc = None
     restored = 0
     edge_metrics = {}
+    background = None
     source_alpha = _source_alpha(img, layout)
     if source_alpha is not None:
         crop = np.asarray(img.convert("RGB").crop(crop_box))
@@ -652,7 +655,12 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
             x0, y0, x1, y1 = box or template_box(img, layout)
             cx, cy = (x0 + x1) // 2 - crop_box[0], (y0 + y1) // 2 - crop_box[1]
             disc = disc_color(crop, cx, cy, min(x1 - x0, y1 - y0) // 2)
-        masks = [_clean(crop, runs[key].alpha, layout, disc, preserve_model_core=key in {"ben2", "lite"})
+        # All masks use the same source crop. Never reuse medians across
+        # pages or from a smaller crop before the edge retry.
+        if layout == "D":
+            background = gradient_background(crop)
+        masks = [_clean(crop, runs[key].alpha, layout, disc, preserve_model_core=key in {"ben2", "lite"},
+                        background=background)
                  for key in keys]
         base = fuse_masks(masks, mode.removeprefix("fuse_")) if len(keys) > 1 else masks[0]
         if layout == "D" and mode in {"single_u2", ASSISTED_MODE}:
@@ -676,7 +684,7 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
         if layout == "S" and fill_holes is None and feather > 0:
             alpha, restored = restore_card_detail(crop, alpha)
         if layout == "D" and mode in {"single_ben2", "single_lite"} and fill_holes is None:
-            alpha, filled = restore_enclosed_museum_detail(crop, alpha)
+            alpha, filled = restore_enclosed_museum_detail(crop, alpha, background=background)
             restored += filled
         method = mode
     rgb = crop
@@ -687,7 +695,6 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
             alpha = (alpha > 0.5).astype(np.float32)
         edge_metrics.update(edge_refined_pixels=corrected, edge_refine_ms=round((time.perf_counter() - start) * 1000))
     elif runs and layout in {"B", "D"}:
-        background = gradient_background(crop) if layout == "D" else None
         rgb = defringe(crop, alpha, background=background)
     if feather > 0 and method in MODEL_EDGE_MODES:
         start = time.perf_counter()
@@ -695,14 +702,16 @@ def cutout_image(img, layout, predict, *, box=None, mode="single_ben2", size=DEF
         if method in FUSION_MODES:
             cleaned = dict(zip(keys, masks))
             support = np.maximum(cleaned["ben2"], cleaned["lite"])
-        rgb, alpha, corrected = refine_model_edges(crop, alpha, rgb, strong_support=support)
+        stable = _stable_backdrop_rows(crop, background.astype(np.float32)) if background is not None else None
+        rgb, alpha, corrected = refine_model_edges(crop, alpha, rgb, strong_support=support, stable_rows=stable)
         if layout == "D" and fill_holes is None:
-            rgb, alpha, edge_metrics["contour_pixels"] = refine_museum_contour(crop, alpha, rgb)
+            rgb, alpha, edge_metrics["contour_pixels"] = refine_museum_contour(
+                crop, alpha, rgb, background=background, stable_rows=stable)
         edge_metrics.update(edge_refined_pixels=corrected, edge_refine_ms=round((time.perf_counter() - start) * 1000))
     if method != "source_alpha" and not (alpha > 0.5).any():
         raise ValueError("未检测到主体，请检查版式或重新框选")
     if layout == "D" and method != "source_alpha":
-        coverage = museum_coverage(crop,alpha)
+        coverage = museum_coverage(crop, alpha, background=background)
         if coverage is not None:
             edge_metrics["contrast_coverage"] = coverage
     hits = edge_hits(alpha)

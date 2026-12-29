@@ -109,6 +109,30 @@ def exercise(browser,url,root,screens):
     def accept(value=True):
         page.once("dialog",lambda dialog:dialog.accept() if value else dialog.dismiss())
 
+    # Guided review must not narrow the user's original search or approve work.
+    q("#guideOpen").click()
+    center=q('.guidePanel')
+    expect(center).to_be_visible()
+    expect(center.locator('[data-group="names"]')).to_contain_text('1 条')
+    center.locator('[data-group="names"]').click()
+    expect(q("#nameSave")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(center).to_be_visible()
+    q("#guideStart").click()
+    expect(q("#guideBar")).to_be_visible()
+    q("#guideOpen").click()
+    expect(q("#guideStart")).to_have_text("继续上次审核")
+    page.reload()
+    q("#guideOpen").click()
+    expect(q("#guideStart")).to_have_text("继续上次审核")
+    q("#guideStart").click()
+    q("#guideLater").click()
+    expect(center).to_contain_text("跳过 1 条")
+    page.keyboard.press("Escape")
+    expect(q("#guideBar")).to_be_hidden()
+    expect(q("#reviewProgress")).to_contain_text("已确认 0 / 1")
+    print("PASS guided review, names, resume after reload, skip without confirmation",flush=True)
+
     # The focused name queue may suggest text, but neither skipping nor
     # closing a dirty input should silently edit a record.
     q("#reviewTools").click()

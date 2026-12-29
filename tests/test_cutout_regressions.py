@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw
 
 import pipeline
 import dataset
+import matting
 import ocr_museum
 import proofdata
 from classify import CENTROIDS, classify
@@ -25,6 +26,85 @@ from gui import app
 from hardware import MIB, Adapter, _with_device_memory
 from matting import (MatteResult, defringe, fit_square, free_vram_mb, fuse_masks, paper_cut,
                      refine_assisted_edges, refine_model_edges, tight_box)
+
+
+class MattingPixelTests(unittest.TestCase):
+    def test_model_table_preserves_all_bytes_and_channel_order(self):
+        v = np.arange(256, dtype=np.uint8)
+        rgb = np.stack((v, v[::-1], v ^ 171), axis=1).reshape(16, 16, 3)
+        expected = ((rgb.astype(np.float32) / 255.0 - matting.MEAN) / matting.STD).transpose(2, 0, 1)[None]
+        for dtype in (np.float32, np.float16):
+            x = matting._model_input(Image.fromarray(rgb), dtype)
+            self.assertEqual(x.shape, (1, 3, 16, 16))
+            self.assertEqual(x.dtype, dtype)
+            self.assertEqual(x.tobytes(), expected.astype(dtype).tobytes())
+            x.fill(0)
+            self.assertEqual(matting._model_input(rgb, dtype).tobytes(), expected.astype(dtype).tobytes())
+
+    def test_partial_lookup_is_discarded_if_backend_rejects_output(self):
+        import cv2
+        rng = np.random.default_rng(21)
+        rgb = rng.integers(256, size=(9, 15, 3), dtype=np.uint8)
+        exact = ((rgb.astype(np.float32) / 255.0 - matting.MEAN) / matting.STD).transpose(2, 0, 1)[None]
+        for failure in (cv2.error("unsupported"), None):
+            def lookup(src, lut, dst):
+                if lookup.first:
+                    lookup.first = False
+                    dst.fill(0)
+                    return dst
+                if failure is not None:
+                    raise failure
+                return dst.copy()
+            lookup.first = True
+            with patch("cv2.LUT", side_effect=lookup) as call:
+                self.assertEqual(matting._model_input(rgb, np.float32).tobytes(), exact.tobytes())
+                self.assertEqual(call.call_count, 2)
+
+    def test_crop_matches_full_conversion_including_transparency_and_palette(self):
+        rng = np.random.default_rng(32)
+        rgba = Image.fromarray(rng.integers(256, size=(22, 31, 4), dtype=np.uint8))
+        palette = rgba.convert("P")
+        for img in (rgba, rgba.convert("L"), rgba.convert("RGB"), palette, rgba.convert("LA")):
+            for box in ((7, 6, 17, 21), (-4, 2, 32, 27)):
+                expected = img.convert("RGB").crop(box)
+                self.assertEqual(matting._rgb_crop(img, box).tobytes(), expected.tobytes())
+
+    def test_gradient_and_rgb_distance_keep_half_step_thresholds(self):
+        rng = np.random.default_rng(843)
+        for width in (35, 88, 129):
+            pixels = rng.integers(256, size=(183, width, 3), dtype=np.uint8)
+            pixels[:4, 0, :] = [[0, 0, 26], [0, 0, 30], [0, 0, 45], [255, 255, 255]]
+            before = pixels.copy()
+            n = max(2, int(width * .06))
+            rows = np.median(np.concatenate((pixels[:, :n], pixels[:, -n:]), axis=1), axis=1)
+            np.testing.assert_array_equal(rows, matting.gradient_background(pixels))
+            np.testing.assert_array_equal(pixels, before)
+            for bg in (rows[:, None], rows[:, None].astype(np.float32), np.zeros(3, np.float32)):
+                ref = np.linalg.norm(pixels.astype(np.float32) - bg, axis=2)
+                np.testing.assert_array_equal(matting._rgb_distance(pixels, bg), ref)
+
+    def test_final_background_is_local_to_each_expanded_image(self):
+        for color in ((24, 58, 182), (205, 92, 60)):
+            img = Image.new("RGBA", (500, 320), color)
+            img.paste((0, 240, 35), (180, 100, 300, 186))
+            boxes = []
+
+            def predict(im, box, keys):
+                boxes.append(box)
+                rgb = np.asarray(im.convert("RGB").crop(box))
+                alpha = (rgb[:, :, 1] == 240).astype(np.float32)
+                return {k: MatteResult(rgb, alpha, box, "stub", "float", 0) for k in keys}
+
+            with (patch("cutout.model_box", return_value=(195, 80, 330, 210)),
+                  patch("cutout.gradient_background", wraps=matting.gradient_background) as compute,
+                  patch("matting.gradient_background", side_effect=AssertionError("duplicate crop"))):
+                icon, _, report = cutout_image(img, "D", predict)
+            self.assertEqual(len(boxes), 2)
+            compute.assert_called_once()
+            np.testing.assert_array_equal(compute.call_args.args[0], np.asarray(img.crop(boxes[1]).convert("RGB")))
+            self.assertEqual(report["trace"]["final_box"], list(boxes[1]))
+            self.assertEqual(report["edge_hits"], (0, 0, 0, 0))
+            self.assertEqual(icon.getpixel((256, 256))[3], 255)
 
 
 class CutoutRegressionTests(unittest.TestCase):

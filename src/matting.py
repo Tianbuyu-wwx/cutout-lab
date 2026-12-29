@@ -17,6 +17,36 @@ from PIL import Image
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
+_RGB_TABLE = np.ascontiguousarray(((np.arange(256, dtype=np.float32)[:, None] / 255.0 - MEAN) / STD).T)
+
+
+def _model_input(img, dtype):
+    """Normalize each byte exactly as before, writing the model's channel order directly."""
+    import cv2
+
+    pixels = np.asarray(img)
+    if pixels.dtype == np.uint8 and pixels.ndim == 3 and pixels.shape[2] == 3:
+        planes = np.empty((3, *pixels.shape[:2]), np.float32)
+        try:
+            for src, table, dst in zip(cv2.split(pixels), _RGB_TABLE, planes, strict=True):
+                if cv2.LUT(src, table, dst=dst) is not dst:
+                    break
+            else:
+                return planes[None].astype(dtype, copy=False)
+        except cv2.error:
+            pass
+    x = pixels.astype(np.float32) / 255.0
+    return ((x - MEAN) / STD).transpose(2, 0, 1)[None].astype(dtype)
+
+
+def _rgb_crop(img, box):
+    # Crop before conversion only for modes where converting the selected
+    # pixels is independent of the rest of the image and any palette.
+    if img.mode == "RGB":
+        return np.asarray(img.crop(box))
+    if img.mode in ("RGBA", "L"):
+        return np.asarray(img.crop(box).convert("RGB"))
+    return np.asarray(img.convert("RGB").crop(box))
 
 
 @dataclass
@@ -167,8 +197,7 @@ class BiRefNet:
         )
 
         img = Image.fromarray(padded).resize((self.size, self.size), Image.LANCZOS)
-        x = np.asarray(img, np.float32) / 255.0
-        x = ((x - MEAN) / STD).transpose(2, 0, 1)[None].astype(self.dtype)
+        x = _model_input(img, self.dtype)
 
         t0 = time.perf_counter()
         outs = self.sess.run(None, {self.inp.name: x})
@@ -256,9 +285,8 @@ def neutralize_disc(crop: np.ndarray, disc, thresh: float = 20, erode: int = 1):
 
 def matte(img: Image.Image, box, model: "BiRefNet", pad_ratio: float = 0.12,
           disc=None, disc_thresh: float = 20) -> MatteResult:
-    rgb_img = img.convert("RGB")
-    cb = expand_box(box, pad_ratio, *rgb_img.size)
-    crop = np.asarray(rgb_img.crop(cb))
+    cb = expand_box(box, pad_ratio, *img.size)
+    crop = _rgb_crop(img, cb)
 
     feed = crop
     n_hit = 0
@@ -585,14 +613,15 @@ def _stable_backdrop_rows(crop, row_bg):
         (error[:, margin:] <= 16 ** 2).mean(axis=1) >= 0.75)
 
 
-def restore_enclosed_museum_detail(crop: np.ndarray, alpha: np.ndarray):
+def restore_enclosed_museum_detail(crop: np.ndarray, alpha: np.ndarray, *, background=None):
     """Repair small internal matte holes when they do not show the museum backdrop."""
     import cv2
 
     subject_area = np.count_nonzero(alpha > 0.5)
     if subject_area < 128:
         return alpha, 0
-    background = gradient_background(crop)
+    if background is None:
+        background = gradient_background(crop)
     stable = _stable_backdrop_rows(crop, background)
     if stable.mean() < 0.60:
         return alpha, 0
@@ -733,7 +762,8 @@ def refine_assisted_edges(crop: np.ndarray, alpha: np.ndarray, layout: str, poin
     return out_rgb, out_alpha, len(y)
 
 
-def refine_model_edges(crop: np.ndarray, alpha: np.ndarray, rgb: np.ndarray, *, strong_support=None):
+def refine_model_edges(crop: np.ndarray, alpha: np.ndarray, rgb: np.ndarray, *, strong_support=None,
+                       stable_rows=None):
     """Remove locally verified backdrop spill from a model's antialiased contour."""
     import cv2
 
@@ -742,7 +772,8 @@ def refine_model_edges(crop: np.ndarray, alpha: np.ndarray, rgb: np.ndarray, *, 
         return rgb, alpha, 0
     # Isolated flat patches in a textured backdrop can mimic a color mixture
     # and turn an otherwise smooth model contour into short, uneven notches.
-    stable_rows = _stable_backdrop_rows(crop, gradient_background(crop).astype(np.float32))
+    if stable_rows is None:
+        stable_rows = _stable_backdrop_rows(crop, gradient_background(crop).astype(np.float32))
     if stable_rows.mean() < 0.60:
         return rgb, alpha, 0
     radius = float(np.clip(min(height, width) / 180, 3.0, 6.0))
@@ -828,14 +859,14 @@ def refine_model_edges(crop: np.ndarray, alpha: np.ndarray, rgb: np.ndarray, *, 
     return out_rgb, out_alpha, int(supported.sum())
 
 
-def refine_museum_contour(crop, alpha, rgb):
+def refine_museum_contour(crop, alpha, rgb, *, background=None, stable_rows=None):
     """Estimate subpixel coverage on a clean museum gradient, in source coordinates."""
     import cv2
 
     if min(alpha.shape) < 32:
         return rgb, alpha, 0
-    bg = gradient_background(crop).astype(np.float32)
-    stable = _stable_backdrop_rows(crop, bg)
+    bg = (gradient_background(crop) if background is None else background).astype(np.float32, copy=False)
+    stable = _stable_backdrop_rows(crop, bg) if stable_rows is None else stable_rows
     if stable.mean() < 0.80:
         return rgb, alpha, 0
 
@@ -923,6 +954,17 @@ def refine_museum_contour(crop, alpha, rgb):
     return out, result, int(changed.sum())
 
 
+def _rgb_distance(pixels, background):
+    # uint8 samples and their per-channel medians are integers or half integers.
+    # The sum of three squared differences is therefore exact even in float32.
+    background = np.asarray(background)
+    if pixels.dtype != np.uint8 or background.dtype not in (np.float32, np.float64):
+        return np.linalg.norm(pixels.astype(np.float32) - background, axis=2)
+    delta = pixels - background
+    squared = np.einsum("ijk,ijk->ij", delta, delta)
+    return np.sqrt(squared, out=squared)
+
+
 def tight_box(img: "Image.Image", box, margin: float = 0.08, thresh: float = 26.0):
     """在模板框内把主体外接框找出来，加一点边距，返回更紧的框。
 
@@ -935,12 +977,12 @@ def tight_box(img: "Image.Image", box, margin: float = 0.08, thresh: float = 26.
     if not isinstance(img, Image.Image):
         img = Image.fromarray(img)
     x0, y0, x1, y1 = (int(v) for v in box)
-    crop = np.asarray(img.convert("RGB").crop((x0, y0, x1, y1))).astype(np.float32)
+    crop = _rgb_crop(img, (x0, y0, x1, y1))
     h, w = crop.shape[:2]
     if h < 16 or w < 16:
         return (x0, y0, x1, y1)
-    bg = np.median(crop, axis=1, keepdims=True)
-    d = np.linalg.norm(crop - bg, axis=2)
+    bg = np.median(crop, axis=1, keepdims=True).astype(np.float32)
+    d = _rgb_distance(crop, bg)
     m = (d > thresh).astype(np.uint8)
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
     m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
@@ -981,11 +1023,11 @@ def tight_box(img: "Image.Image", box, margin: float = 0.08, thresh: float = 26.
 def gradient_background(crop: np.ndarray, margin: float = 0.06):
     width = max(2, int(crop.shape[1] * margin))
     edges = np.concatenate([crop[:, :width], crop[:, -width:]], axis=1)
-    return np.median(edges, axis=1)
+    return np.median(edges, axis=1, overwrite_input=True)
 
 
 def key_gradient_bg(crop: np.ndarray, alpha: np.ndarray, tol: float = 30.0,
-                    margin: float = 0.06, floor: float = 0.12):
+                    margin: float = 0.06, floor: float = 0.12, *, background=None):
     """按"每行背景色"把窄缝里的底色压掉。
 
     万象馆这类背景是上下渐变，整张取一个背景色是不对的，
@@ -995,8 +1037,8 @@ def key_gradient_bg(crop: np.ndarray, alpha: np.ndarray, tol: float = 30.0,
     h, w = crop.shape[:2]
     if h < 8 or w < 8:
         return alpha
-    bg = gradient_background(crop, margin)
-    diff = np.linalg.norm(crop.astype(np.float32) - bg[:, None, :], axis=2)
+    bg = gradient_background(crop, margin) if background is None else background
+    diff = _rgb_distance(crop, bg[:, None, :])
     kill = (diff < tol) & (alpha < 0.95)
     out = alpha.copy()
     out[kill] = np.minimum(out[kill], floor)
@@ -1033,7 +1075,7 @@ def border_flood_key(crop: np.ndarray, alpha: np.ndarray, bg: np.ndarray,
     """Clear background-colored regions connected to the crop edges."""
     import cv2
 
-    near = (np.linalg.norm(crop.astype(np.float32) - bg, axis=2) < thresh).astype(np.uint8)
+    near = (_rgb_distance(crop, bg) < thresh).astype(np.uint8)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(near, connectivity=4)
     ids = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
     ids = ids[ids != 0]

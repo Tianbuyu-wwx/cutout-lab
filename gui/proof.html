@@ -216,6 +216,12 @@
           <button data-filter="missing">缺页 <span></span></button>
         </div>
       </div>
+      <div id="guideBar" hidden>
+        <strong id="guideStep"></strong><span id="guideHint"></span>
+        <button id="guideAction" class="primary" hidden></button>
+        <button id="guideLater">跳过</button>
+        <button id="guideExit">退出引导</button>
+      </div>
       <div class="segments" id="layoutSwitch" role="group" aria-label="切换视图">
         <button id="deskView" data-ico="desk" aria-pressed="true">三栏</button>
         <button id="gridView" data-ico="grid" aria-pressed="false">缩略图</button>
@@ -226,6 +232,7 @@
       </div>
     </div>
     <aside class="queue">
+      <button type="button" id="guideOpen" aria-haspopup="dialog" disabled>审核中心</button>
       <div class="reviewTools">
         <select id="riskFilter" aria-label="按风险筛选"></select>
         <button type="button" id="reviewTools">校对工具</button>
@@ -1183,6 +1190,7 @@ $('theme').onclick=()=>{
 <script defer src="/static/mask.js"></script>
 <link rel="stylesheet" href="/static/copy-flow.css">
 <script defer src="/static/copy-flow.js"></script>
+<script defer src="/static/review-guide.js"></script>
 <script defer src="/static/review.js"></script>
 </body>
 </html>

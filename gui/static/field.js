@@ -422,10 +422,11 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     }
     show().catch(e=>{if(modal.open)notice.textContent=e.message});
   }
-  function checkNames(queue){
+  function checkNames(queue,onReturn){
     if(Object.keys(changes()).length||window.saveQueue.size||[...window.unsavedReview].some(x=>x.isConnected))
       throw Error('请先保存当前修改，再集中核名。');
     const host=open('集中核名'),modal=dialog,status=notice,close=modal.querySelector('header button');
+    if(onReturn)modal.addEventListener('close',onReturn,{once:true});
     host.className='nameCheck';
     let index=0,count=0,saving=false,changed=false,lastSaved=null,adoptAfter=0;
     const receipt=el('div','','nameReceipt');
@@ -685,5 +686,5 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       await terms(r,'clear',{count:res.terms.length});await dictionary(r);
     },'danger');
   }
-  return {filter,mark,schedule,flush,clean,cancel,recover,inspect,menu,undo,canUndo};
+  return {filter,mark,schedule,flush,clean,cancel,recover,inspect,menu,undo,canUndo,checkNames};
 }

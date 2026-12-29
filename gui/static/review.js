@@ -101,7 +101,92 @@
   };
   const shortcuts=[...$('quickFilters').children];
   let filterMode='all';
+  let guide=null,bookmark=Promise.resolve(),lastBookmark='',lastGuideMark=0;
+  function guideRows(){
+    return ReviewGuide.plan(items).rows[guide.group].filter(r=>!guide.skipped.has(r.id));
+  }
+  function remember(r){
+    const ref={...identity(r),op:'guide',group:guide.group};
+    const key=JSON.stringify(ref);
+    if(key===lastBookmark)return;
+    lastBookmark=key;
+    // Coalesce fast arrow-key navigation. A bookmark never grants permission
+    // to save, restore a draft or confirm a row.
+    bookmark=bookmark.then(async()=>{
+      if(lastBookmark!==key)return;
+      try{await call('/api/review/workspace',ref)}
+      catch(e){
+        if(lastBookmark!==key)return;
+        lastBookmark='';
+        message('未能记住审核位置 · '+e.message,true);
+      }
+    });
+  }
+  function leaveGuide(){
+    if(!guide)return;
+    layout=guide.layout;kind=guide.kind;guide=null;
+    $('bench').classList.remove('guiding');
+    $('guideBar').hidden=true;
+    page=0;
+  }
+  function startGuide(group,resume){
+    const first=resume||ReviewGuide.plan(items).rows[group][0];
+    if(!first)throw Error('本组已变化，请重新打开审核中心。');
+    leaveGuide();
+    guide={group,skipped:new Set(),layout,kind,batch:first.batch};
+    $('bench').classList.add('guiding');
+    $('guideBar').hidden=false;
+    layout='desk';kind=group==='photo'?'pair':'icon';
+    current=first;page=0;records.scrollTop=0;
+    paint(true);
+  }
+  function showGuide(feedback){
+    if(!items.length||document.querySelector('.guidePanel[open]'))return;
+    ReviewGuide.panel(items,{start:startGuide,feedback,names:rows=>{
+      leaveGuide();paint(true);
+      tools.checkNames(rows.slice(),()=>perform(async()=>{await refresh();showGuide()}));
+    }});
+  }
+  function guideStep(){
+    $('guideOpen').disabled=!items.length;
+    $('guideOpen').textContent='审核中心'+(!guide&&items.some(r=>r.guide_group)&&ReviewGuide.plan(items).resume?' · 继续':'');
+    if(!guide||!current)return;
+    remember(current);
+    const reason=guide.group==='priority'?ReviewGuide.reasons(current)[0]:guide.group;
+    const info=ReviewGuide.meta[reason]||ReviewGuide.meta[guide.group];
+    $('guideStep').textContent=info.label+' · '+(visible.indexOf(current)+1)+' / '+visible.length;
+    $('guideHint').textContent=info.hint;
+    const key=['article','tail'].includes(reason)?'科普':current.conflicts[0]||current.row_warnings?.[0]||
+      (['names','identity'].includes(reason)?'名称':'');
+    const action=$('guideAction');
+    action.onkeydown=e=>{if(e.repeat&&['Enter',' '].includes(e.key))e.preventDefault()};
+    const label=reason==='sample'?'已抽查并继续':reason==='draft'?'查看草稿':
+      reason==='held'?'取消暂存':reason==='photo'?'放大检查':key&&rowHasField(current,key)?'对照'+key:'';
+    action.hidden=!label;action.textContent=label;
+    const row=current;
+    action.onclick=event=>perform(async()=>{
+      if(event.detail>1||Date.now()-lastGuideMark<420)return;
+      if(row!==current||!guide)return;
+      if(reason==='photo')return preview();
+      if(dirty())throw Error('请先保存本条修改，再继续。');
+      if(reason==='draft')return tools.recover(row);
+      if(reason==='held'||reason==='sample'){
+        lastGuideMark=Date.now();
+        if(reason==='sample'&&guide.group==='priority'){
+          const next=visible[visible.indexOf(row)+1];
+          if(next)current=next;
+          try{await tools.mark(row,'sampled')}catch(e){current=row;throw e}
+        }else await tools.mark(row,reason==='held'?'held':'sampled');
+        return;
+      }
+      if(key&&$('edit-'+key))tools.inspect(row,key,$('edit-'+key));
+    });
+  }
+  function rowHasField(r,key){
+    return r.fields.some(pair=>pair[0]===key)||(r.museum&&['编号','尺寸'].includes(key));
+  }
   function filtered(){
+    if(guide)return guideRows();
     const term=$('search').value.trim().toLowerCase();
     const mode=filterMode;
     const subset=tools.filter(term?items.filter(r=>[title(r),...r.pages].some(s=>String(s).toLowerCase().includes(term))):items);
@@ -113,6 +198,7 @@
     return subset.filter(matches[mode]);
   }
   function syncCounts(){
+    guideStep();
     const n=completed().length;
     const legacy=items.filter(x=>x.legacy).length;
     const checking=$('riskFilter').value==='旧版疑似误填';
@@ -188,6 +274,7 @@
     syncCounts();
   }
   function resetFilter(){
+    leaveGuide();
     filterMode='all';$('riskFilter').value='全部风险';$('search').value='';visible=filtered();
     if(!visible.includes(current))current=visible[0]||null;
   }
@@ -392,7 +479,14 @@
     }
   }
   function paint(focus=false,preserve=false){
+    if(guide&&guide.batch!==items[0]?.batch)leaveGuide();
     visible=filtered();
+    if(guide&&!visible.length){
+      const skipped=guide.skipped.size;
+      leaveGuide();
+      visible=filtered();
+      showGuide(skipped?'本轮跳过 '+skipped+' 条，仍保留在原组。':'本组已处理完，可以选择下一组。');
+    }
     if(!visible.includes(current)){current=visible[0]||null;page=0}
     $('bench').dataset.layout=layout;
     $('bench').classList.toggle('unavailable',!current);
@@ -750,6 +844,23 @@
     records.scrollTop=0;page=0;paint(true);
   }));
   click('reviewTools',()=>tools.menu());
+  click('guideOpen',async()=>{
+    if(dirty())throw Error('请先保存当前修改，再打开审核中心。');
+    fields.inert=true;
+    try{
+      await bookmark;
+      await refresh();
+      showGuide();
+    }finally{fields.inert=false}
+  });
+  click('guideExit',async()=>{await save();leaveGuide();paint(true)});
+  click('guideLater',async()=>{
+    if(!guide||!current)return;
+    if(dirty())throw Error('本条有修改，请先保存后再跳过。');
+    const next=visible[visible.indexOf(current)+1];
+    guide.skipped.add(current.id);
+    current=next||null;page=0;paint(true);
+  });
   click('undoBulk',()=>afterSave(()=>tools.undo()));
   $('riskFilter').onchange=()=>perform(async()=>{await save();records.scrollTop=0;page=0;paint(true)});
   $('search').oninput=()=>{
