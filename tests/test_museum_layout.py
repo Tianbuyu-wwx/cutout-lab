@@ -24,6 +24,33 @@ def field_lines(title):
     return [dict(text=title,left=85,top=601,right=935,h=17)]
 
 
+class BadgeSafety(unittest.TestCase):
+    def test_event_badge_cannot_be_a_fish_name_or_matching_evidence(self):
+        import title_evidence
+        for label in ("秋季限定", "节日 限定"):
+            lines = [dict(text="101", h=18, top=29), dict(text=label,h=15,top=31),
+                     dict(text="10.00-18.00厘",h=14,top=104)]
+            with patch.object(om, "_read_box", return_value=lines), \
+                    patch.object(om,"_heading_retry",side_effect=AssertionError("unverified fallback")):
+                fields, _ = om.parse_title(screen())
+            self.assertEqual(fields["编号"],"101")
+            self.assertFalse(fields["名称"] or fields["原始标题"] or title_evidence.raw_fields(lines)["title"])
+            self.assertIn("活动标签",fields["备注"])
+            self.assertFalse(library_match._title(dict(fields,版式="万象馆图鉴")))
+            self.assertFalse(any(row.get("field")=="名称" for row in lines))
+
+    def test_legitimate_title_below_badge_remains_available(self):
+        import title_evidence
+        for name in ("溪鱼","特别限定"):
+            lines = [dict(text="101", h=18,top=30),dict(text="秋季限定",h=16,top=30),
+                     dict(text=name,h=32,top=62)]
+            with patch.object(om, "_read_box", return_value=lines):
+                fields, _ = om.parse_title(screen())
+            self.assertEqual(fields["名称"],name)
+            self.assertEqual(title_evidence.raw_fields(lines)["title"],name)
+            self.assertEqual(lines[-1]["field"],"名称")
+
+
 class ShiftedTable(unittest.TestCase):
     def test_corrected_note_preserves_primary_icon_identity_and_evidence(self):
         from pipeline import remember_primary

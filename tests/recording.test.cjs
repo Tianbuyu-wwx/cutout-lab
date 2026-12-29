@@ -64,3 +64,59 @@ test('offer skipped nonblank intervals without treating them as approved pages',
   assert.deepEqual(s.gaps(Array.from({length:10},(_,i)=>125+i*250)),
                    [{from:125,to:1875},{from:2125,to:2375}]);
 });
+
+function museum(ms,{tab='basic',title=0,move=0,shift=0,hover=false}={}){
+  const rgba=new Uint8ClampedArray(s.width*s.height*4).fill(255);
+  for(let y=0,i=0;y<s.height;y++)for(let x=0;x<s.width;x++,i+=4){
+    const bright=y>=76&&y<81&&(tab==='basic'&&x>=12&&x<33||
+      (tab==='edu'||tab==='locked'||hover)&&x>=57&&x<78||tab==='records'&&x>=34&&x<55);
+    const text=y>=9&&y<14&&x>=12+title&&x<37+title&&x%2===0||
+      (tab==='basic'||tab==='edu')&&y>=(tab==='edu'?91:96)&&y<=101&&(y+shift)%3===0&&x>=12&&x<85;
+    const fish=x>50+move&&x<100+move&&y>22&&y<70;
+    rgba.fill(text||fish?32:bright?245:165,i,i+3);
+  }
+  return s.describe(rgba,ms);
+}
+function scanMuseum(cases){
+  const h=new s.Holds(true);
+  cases.forEach((props,i)=>h.add(museum(i*250,{...props,move:i%3*7})));
+  h.finish();return h;
+}
+test('museum opt-in distinguishes tabs while the subject moves, with a second tab lit',()=>{
+  const holds=scanMuseum([{}, {hover:true}, {}, ...Array(3).fill({tab:'records',hover:true}),
+    ...Array(3).fill({tab:'locked'}),...Array(3).fill({tab:'edu'}),...Array(3).fill({tab:'edu',title:6})]);
+  assert.deepEqual(holds.pages.map(p=>[p.sample.page,p.sample.ms]),[['基础',250],['科普',2500],['科普',3250]]);
+  assert.equal(s.same(museum(0),museum(250,{move:7})),false);
+  assert.equal(s.museumPage(frame(0,{blank:true})), '');
+});
+test('museum mode splits scrolling text and never takes a two-sample stop',()=>{
+  const seq=[0,0,0,1,2,0,0,1,1,1].map(shift=>({tab:'edu',shift}));
+  assert.deepEqual(scanMuseum(seq).pages.map(p=>p.sample.ms),[250,2000]);
+});
+test('long museum scans keep half-open bounds, hold continuity, and a hard cap',()=>{
+  assert.throws(()=>s.times(0,s.museumLimit+1,s.museumLimit+1,true));
+  assert.equal(s.times(0,s.museumLimit,s.museumLimit,true).at(-1),s.museumLimit-125);
+  assert.throws(()=>s.times(0,s.limit+1,s.museumLimit));
+  const h=new s.Holds(true);
+  for(const ms of [119625,119875,120125,120375])h.add(museum(ms));
+  h.finish();
+  assert.equal(h.pages.length,1);
+  const full=scanMuseum(Array.from({length:3*(s.museumItems+1)},(_,i)=>({title:6*(Math.floor(i/3)%2)})));
+  assert.equal(full.pages.length,s.museumItems);
+  assert.ok(full.truncated);
+});
+
+test('brief education holds need a matching midpoint and both readable endpoints',async()=>{
+  const pair=[{tab:'edu'},{tab:'edu'}];
+  const h=scanMuseum([...pair,{}, {}, ...pair]);
+  assert.deepEqual(h.brief,[[0,250],[1000,1250]]);
+  await h.checkBrief(async ms=>museum(ms,{tab:'edu',shift:ms===125?1:0}));
+  assert.deepEqual(h.pages.map(p=>[p.sample.ms,p.brief]),[[1125,true]]);
+  assert.deepEqual(h.skipped,[0,250,500,750]);
+  const blocked=scanMuseum(pair);
+  await blocked.checkBrief(async ms=>museum(ms,{tab:ms===250?'locked':'edu'}));
+  assert.deepEqual(blocked.pages,[]);
+  const cancelled=scanMuseum(pair);
+  await assert.rejects(cancelled.checkBrief(async()=>{throw Error('cancelled');}),/cancelled/);
+  assert.deepEqual(cancelled.pages,[]);
+});

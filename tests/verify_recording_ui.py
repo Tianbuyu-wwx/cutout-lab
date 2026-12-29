@@ -47,15 +47,20 @@ def clip(root, mp4):
 
 
 def serve(location, root):
+    assert root.name.startswith("Cutout-frames ") and root.is_dir()
+    out=root/"out"
+    out.mkdir()
     sys.path.insert(0,str(location))
+    sys.path.insert(0,str(location/"src"))
+    import game_spaces
+    # cutout reads calibration at import time. Use the fixture before the
+    # first app import, even if a desktop window has its own saved boxes.
+    game_spaces.HOME=root.resolve()
     from gui import app
     from werkzeug.serving import make_server
     import dataset
     import proofdata
     assert Path(app.__file__).resolve().is_relative_to(location)
-    assert root.name.startswith("Cutout-frames ") and root.is_dir()
-    out=root/"out"
-    out.mkdir()
     app.ROOT=root
     app.CONFIG=out/"gui_config.json"
     app.LOGFILE=out/"gui.log"
@@ -117,7 +122,8 @@ def exercise(browser,url,root,screens,mp4):
     page.locator("#recScan").click()
     page.locator("#recStop").click()
     expect(page.locator("#recStatus")).to_contain_text("已停止")
-    assert queue()==[] and not uploads and not (root/"out/uploads").exists()
+    # Startup creates an empty uploads directory, cancellation must leave it empty.
+    assert queue()==[] and not uploads and not any((root/"out/uploads").iterdir())
     page.locator("#recClose").click()
     open_clip()
     started=time.monotonic()
@@ -219,6 +225,76 @@ def exercise(browser,url,root,screens,mp4):
     page.close()
 
 
+def exercise_museum(browser, url, root, mp4):
+    """Two groups of mock pages. Only the title and text hold still."""
+    from PIL import Image, ImageDraw
+    from playwright.sync_api import expect
+    clip_path=root/("mock.mp4" if mp4 else "mock.webm")
+    encoder=["libx264","-preset","veryfast"] if mp4 else ["libvpx-vp9","-speed","4","-b:v","0"]
+    def sequence():
+        for k in range(20):
+            for n in range(4):
+                p=Image.new("RGB",(192,108),"#8fb9c6")
+                pen=ImageDraw.Draw(p)
+                pen.rectangle((47+n*6,25,120+n*6,68),fill="#cf6128")
+                x=12 if k%2==0 else 57
+                pen.rectangle((x,76,x+20,80),fill="white")
+                for i in range(12,37,2):
+                    pen.line((i,9,i,13),fill="white")
+                for j in range(5):
+                    if k & (1<<j):
+                        pen.rectangle((12+6*j,4,15+6*j,6),fill="black")
+                if k!=8:
+                    for j in range(96 if k%2==0 else 91,102,3):
+                        pen.line((12,j,88,j),fill="#26494c")
+                yield p.resize((576,324),Image.Resampling.NEAREST).tobytes()
+    subprocess.run(["ffmpeg","-v","error","-nostdin","-f","rawvideo","-pix_fmt","rgb24",
+                    "-s","576x324","-r","4","-i","pipe:0","-an","-c:v",*encoder,
+                    "-pix_fmt","yuv420p","-threads","2","-crf","18",str(clip_path)],
+                   input=b"".join(sequence()),check=True,timeout=70)
+    page=browser.new_page(viewport={"width":960,"height":720})
+    errors,external=[],[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    def observe(req):
+        if req.url.startswith("http") and not req.url.startswith(url+"/"):external.append(req.url)
+    page.on("request",observe)
+    page.goto(url)
+    with page.expect_file_chooser() as picker:
+        page.locator("#recordingOpen").click()
+    picker.value.set_files(clip_path)
+    mode=page.locator("#recMuseum")
+    expect(mode).not_to_be_checked()
+    mode.check()
+    page.locator("#recTo").fill("3")
+    page.locator("#recEnd").click()
+    expect(page.locator("#recTo")).to_have_value("20")
+    page.locator("#recScan").click()
+    expect(page.locator("#recBusy")).to_be_hidden(timeout=30000)
+    items=page.locator(".recItem")
+    expect(items).to_have_count(19)
+    expect(items.first).to_contain_text("基础")
+    expect(items.nth(1)).to_contain_text("科普")
+    expect(page.locator("#recAdd")).to_be_disabled()
+    def queue():return page.request.get(url+"/api/images").json()
+    before=len(queue())
+    page.locator("#recAll").click()
+    expect(page.locator(".recItem input:checked")).to_have_count(16)
+    items.first.locator("input").uncheck()
+    page.locator("#recAdd").click()
+    expect(items).to_have_count(4,timeout=15000)
+    assert len(queue())==before+15
+    page.locator("#recAll").click()
+    expect(items.first.locator("input")).not_to_be_checked()
+    expect(page.locator(".recItem input:checked")).to_have_count(3)
+    page.locator("#recAdd").click()
+    expect(items).to_have_count(1,timeout=15000)
+    assert len(queue())==before+18
+    assert not errors and not external
+    page.locator("#recClose").click()
+    page.close()
+    print("PASS museum moving subjects, missing body, 19 proposals, 2 batches, explicit exclusion",flush=True)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app",type=Path,default=Path(__file__).resolve().parents[1])
@@ -244,6 +320,7 @@ def main():
                 browser=pw.chromium.launch(channel="msedge",headless=True)
                 try:
                     exercise(browser,url,Path(name),opt.screenshots,opt.mp4)
+                    exercise_museum(browser,url,Path(name),opt.mp4)
                 finally:
                     browser.close()
         finally:

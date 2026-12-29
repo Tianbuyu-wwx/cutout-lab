@@ -1,14 +1,15 @@
 // Local page proposals, never object identities. Compare with both the last frame
 // and the start of the hold so slow scrolling cannot accumulate unnoticed.
 const RecordingSamples=(()=>{
-  const width=192,height=108,step=250,limit=120000,maxItems=48;
+  const width=192,height=108,step=250,limit=120000,maxItems=48,museumLimit=20*60000,museumItems=320;
   const pad=n=>String(n).padStart(2,'0');
   const clock=ms=>pad(Math.floor(ms/3600000))+':'+pad(Math.floor(ms/60000)%60)+':'+
     pad(Math.floor(ms/1000)%60)+'.'+String(Math.floor(ms)%1000).padStart(3,'0');
-  function times(start,end,duration){
+  function times(start,end,duration,museum=false){
     if(![start,end,duration].every(Number.isSafeInteger)||start<0||end>duration||end<=start)
       throw Error('请在录屏内选择有效的起止时间。');
-    if(end-start>limit)throw Error('每次最多分析 2 分钟，请缩小范围。');
+    if(museum&&end-start>museumLimit)throw Error('图鉴连续分析最多 20 分钟，请缩小范围。');
+    if(!museum&&end-start>limit)throw Error('每次最多分析 2 分钟，请缩小范围。');
     if(end-start<step*3)throw Error('这段时间较短，请直接保留当前帧。');
     // Half-open interval. Avoid seeking into the next page at the end.
     const points=[];
@@ -48,22 +49,79 @@ const RecordingSamples=(()=>{
     }
     return total<width*height*4;
   }
+  // Optional 16:9 museum layout. Detect text strokes below the tabs. A hovered
+  // tab may also be bright, while the records and locked views lack this text.
+  function museumPage(s){
+    const a=s.rgba;
+    function edges(x0,y0,x1,y1){
+      let count=0;
+      for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
+        const i=(y*width+x)*4;
+        if(Math.max(Math.abs(a[i+1]-a[i-3]),Math.abs(a[i+1]-a[i+1-width*4]))>18)count++;
+      }
+      return count;
+    }
+    function lit(x0){
+      let count=0;
+      for(let y=76;y<81;y++)for(let x=x0;x<x0+21;x++)
+        if(a[(y*width+x)*4+1]>205)count++;
+      return count>=50;
+    }
+    if(!s.usable||edges(12,9,51,14)<15||edges(12,95,47,102)<24)return '';
+    const latin=edges(12,91,45,95);
+    if(latin>=20&&lit(57))return '科普';
+    if(latin<16&&lit(12))return '基础';
+    return '';
+  }
+  function samePage(a,b){
+    if(!a.page||a.page!==b.page)return false;
+    // Only ignore motion in the model and controls. Preserve title, size,
+    // rare glyphs, table changes and scrolling text as page boundaries.
+    for(const [x0,y0,x1,y1,limit] of [[12,3,62,22,5],[12,83,180,103,12]]){
+      let changed=0;
+      for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)
+        if(delta(a.rgba,b.rgba,(y*width+x)*4)>27&&++changed>limit)return false;
+    }
+    return true;
+  }
   class Holds{
-    constructor(){this.pages=[];this.skipped=[];this.active=null;this.last=-1;this.truncated=false;}
+    constructor(museum=false){
+      this.museum=museum;this.cap=museum?museumItems:maxItems;
+      this.compare=museum?samePage:same;
+      this.pages=[];this.skipped=[];this.brief=[];this.active=null;this.last=-1;this.truncated=false;}
     add(s){
       if(!Number.isSafeInteger(s.ms)||s.ms<0||s.ms<=this.last)
         throw Error('无法确认画面时间顺序，请手动选帧。');
       const gap=s.ms-this.last;
       this.last=s.ms;
+      if(this.museum)s.page=museumPage(s);
+      const usable=this.museum?!!s.page:s.usable;
       let a=this.active;
-      if(a&&(!s.usable||gap>step*1.5||!same(a.first,s)||!same(a.last,s))){
+      if(a&&(!usable||gap>step*1.5||!this.compare(a.first,s)||!this.compare(a.last,s))){
         this.finish();a=null;
       }
-      if(!s.usable)return;
+      if(!usable)return;
       if(!a){this.active={first:s,last:s,count:1,best:null};return;}
       // Ignore the endpoints adjoining transitions. Prefer sharp interior samples.
       if(a.count>=2&&(!a.best||a.last.focus>a.best.focus))a.best=a.last;
       a.count++;a.last=s;
+    }
+    async checkBrief(read){
+      const accepted=new Set();
+      for(const [from,to] of this.brief){
+        if(this.pages.length>=this.cap){this.truncated=true;break;}
+        const sample=await read(Math.floor((from+to)/2));
+        if(museumPage(sample)!=='科普')continue;
+        sample.page='科普';
+        const left=await read(from),right=await read(to);
+        left.page=museumPage(left);right.page=museumPage(right);
+        if(!samePage(left,right)||!samePage(left,sample)||!samePage(right,sample))continue;
+        this.pages.push({sample,from,to,brief:true});
+        accepted.add(from);accepted.add(to);
+      }
+      this.brief=[];
+      this.skipped=this.skipped.filter(ms=>!accepted.has(ms));
+      this.pages.sort((a,b)=>a.sample.ms-b.sample.ms);
     }
     finish(){
       const a=this.active;
@@ -71,11 +129,15 @@ const RecordingSamples=(()=>{
       if(!a)return;
       if(!a.best||a.last.ms-a.first.ms<step*2){
         // Only keep timestamps. A skipped run may contain rapid flips as well as scrolling.
+        // A short stop after scrolling can contain the only readable last line.
+        // Remember times only. Never nominate a page based on two frames alone.
+        if(this.museum&&a.count===2&&a.first.page==='科普'&&this.brief.length<64)
+          this.brief.push([a.first.ms,a.last.ms]);
         this.skipped.push(a.first.ms);
         if(a.count>1)this.skipped.push(a.last.ms);
         return;
       }
-      if(this.pages.length>=maxItems){this.truncated=true;return;}
+      if(this.pages.length>=this.cap){this.truncated=true;return;}
       this.pages.push({sample:a.best,from:a.first.ms,to:a.last.ms});
     }
   }
@@ -88,6 +150,6 @@ const RecordingSamples=(()=>{
     }
     return blocks;
   }
-  return {width,height,step,limit,maxItems,clock,times,describe,same,gaps,Holds};
+  return {width,height,step,limit,maxItems,museumLimit,museumItems,museumPage,samePage,clock,times,describe,same,gaps,Holds};
 })();
 if(typeof module!=='undefined')module.exports=RecordingSamples;

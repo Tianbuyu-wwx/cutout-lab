@@ -14,6 +14,7 @@ RUNTIME = HERE / "runtime-files.txt"
 FILES = """
 CutoutLab.exe docs/先看我.txt docs/使用手册.md docs/更新说明.md LICENSE
 docs/licenses/SOURCES.md docs/licenses/BEN2.txt docs/licenses/BiRefNet.txt docs/licenses/U2Net.txt docs/licenses/rembg.txt
+gui/space_api.py src/game_spaces.py gui/static/spaces.js gui/static/spaces.css
 gui/app.py gui/desktop.py gui/one.py gui/processes.py gui/review_api.py
 src/calibration.py gui/static/calibration.js gui/static/calibration.css
 src/grid_tiles.py gui/static/grid-tiles.js gui/static/grid-geometry.js gui/static/grid-tiles.css

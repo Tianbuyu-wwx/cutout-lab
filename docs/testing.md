@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.0 游戏空间与图鉴录屏
+
+- `tests/test_game_spaces.py` 和 `tests/test_versions.py` 检查索引损坏、并发写入、失效窗口、工作包、素材库备份、版本和协作标记。安装 Playwright 和 Edge 后用 `python tests/verify_spaces_ui.py` 验证六次启动、旧页面和同名共图隔离。加 `--app` 可指定解压后的 app。
+- `node --test tests/recording.test.cjs` 覆盖主体移动、双页签高亮、缺少正文、滚动、短停中点复核、短停留、时间边界和数量上限。安装 FFmpeg 后用 `python tests/verify_recording_ui.py` 和加 `--mp4` 的第二轮分别验证 WebM 和 MP4。两轮都只生成合成视频，检查分组导入、排除与像素一致性。
+- 真实录屏应另在本地对照可见标题和页签，区分重复访问、同编号不同物品、长文滚动、锁定页和收藏记录。分别统计候选覆盖、OCR 识别与人工确认。候选覆盖无法证明所有正文完整、名称正确或库外零误推。
+
 ## v1.9.4 离线协作
 
 - `tests/test_collaboration.py` 从工作包导入独立副本，覆盖同名共图、游戏和版本等九种标记不符、预览后切换、双向修改、同字段冲突、图标变更、未建立或不符的基线、失效预览、草稿、暂存、不合法文件、明文筛查、写入失败、部分接收、重放和任意顺序撤回。另用 240 条生成数据分别核对 20 项冲突、20 项相同和 200 项可合并，逐条比较独立预期，单独打印预览和接收耗时。

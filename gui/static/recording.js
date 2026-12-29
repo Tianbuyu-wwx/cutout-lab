@@ -3,6 +3,8 @@
   const S=RecordingSamples, dialog=$('recordingDialog'), video=$('recVideo'), picker=$('recordingFile');
   const list=$('recList'), status=$('recStatus'), progress=$('recProgress');
   const from=$('recFrom'),to=$('recTo'),maxBytes=96*1024*1024;
+  const museum=$('recMuseum'),hint=$('recHint'),defaultHint=hint.textContent,groupSize=16;
+  let grouped=false;
   const sample=document.createElement('canvas'),thumb=document.createElement('canvas');
   sample.width=S.width;sample.height=S.height;thumb.width=320;
   const ctx=sample.getContext('2d',{willReadFrequently:true});
@@ -15,9 +17,10 @@
   const inRange=ms=>!seekable||(ms>=Math.round(from.valueAsNumber*1000)&&
     ms<Math.round(to.valueAsNumber*1000)&&from.valueAsNumber>=0&&Math.round(to.valueAsNumber*1000)<=duration);
   const blocked=()=>!!task||posting;
+  const available=()=>items.filter(item=>inRange(item.ms)&&!item.excluded);
   function buttons(){
     const lock=blocked()||!ready;
-    for(const id of ['recPrev','recNext','recFrom','recTo','recIn','recOut','recScan'])
+    for(const id of ['recPrev','recNext','recFrom','recTo','recIn','recOut','recScan','recMuseum','recEnd'])
       $(id).disabled=lock||!seekable;
     $('recKeep').disabled=lock;
     $('recClose').disabled=posting;
@@ -27,9 +30,10 @@
     $('recGap').textContent='回看未选片段（'+missed+'）';
     const count=chosen().length;
     $('recCount').textContent='候选画面 '+items.length;
-    const available=items.filter(item=>inRange(item.ms)).length;
-    $('recAll').disabled=lock||!available;
-    $('recAll').textContent=count&&count===available?'清空选择':'全选';
+    const remaining=available().length;
+    $('recAll').disabled=lock||(!remaining&&!count);
+    $('recAll').textContent=grouped?(count?'清空选择':'勾选前 '+Math.min(groupSize,remaining)+' 张'):
+      count&&count===remaining?'清空选择':'全选';
     $('recAdd').disabled=lock||count===0||chosen().some(x=>!inRange(x.ms));
     $('recAdd').textContent=count?'加入待处理（'+count+'）':'加入待处理';
     list.inert=blocked();
@@ -44,11 +48,20 @@
       row.className='recItem';button.className='recThumb';
       when.className='recStamp';when.textContent=S.clock(item.ms);
       box.type='checkbox';box.disabled=!inRange(item.ms);box.checked=item.selected;box.id='recPick'+item.ms;
-      label.htmlFor=box.id;info.textContent=!inRange(item.ms)?'范围外':item.manual?'手动保留':'稳定 '+((item.to-item.from)/1000).toFixed(2)+' 秒';
+      label.htmlFor=box.id;
+      info.textContent=!inRange(item.ms)?'范围外':item.excluded?'已排除 · 可重选':item.manual?'手动保留':
+        item.brief?'科普 · 短停待核':(item.sample.page||'稳定')+' '+((item.to-item.from)/1000).toFixed(2)+' 秒';
       button.setAttribute('aria-label','回看 '+when.textContent);
       button.disabled=!seekable;
       img.src=item.thumb;img.alt='';button.append(img);label.append(when,info);
-      box.onchange=()=>{item.selected=box.checked;buttons();};
+      box.onchange=()=>{
+        item.selected=box.checked;
+        if(grouped){
+          item.excluded=!box.checked;
+          info.textContent=item.excluded?'已排除 · 可重选':item.manual?'手动保留':item.sample.page||'已选';
+        }
+        buttons();
+      };
       button.onclick=()=>jump(item.ms);
       row.append(box,button,label);list.append(row);
     }
@@ -143,24 +156,37 @@
   }
   $('recScan').onclick=()=>run(async signal=>{
     const start=Math.round(from.valueAsNumber*1000),end=Math.round(to.valueAsNumber*1000);
-    const times=S.times(start,end,duration);
-    const groups=new S.Holds();
-    const begin=performance.now();
+    const layout=museum.checked;
+    if(layout&&Math.abs(video.videoWidth/video.videoHeight-16/9)>.02)
+      throw Error('图鉴试用仅适合 16∶9 全屏录制，请取消勾选或手动选帧。');
+    const times=S.times(start,end,duration,layout);
+    const groups=new S.Holds(layout);
+    let begin=performance.now();
     for(const [i,ms] of times.entries()){
       showPhase('分析 '+S.clock(ms)+' · '+(i+1)+' / '+times.length,i+1,times.length);
       await seek(ms,signal);check(signal);
       groups.add(read(ms));
       if(groups.truncated)break;
-      if(performance.now()-begin>120000)throw Error('分析超过两分钟，已停止。请缩短区段。');
+      if(performance.now()-begin>120000)throw Error('单段耗时超过两分钟，已停止。请缩短区段。');
+      // Renew the time budget every two minutes without splitting a hold.
+      if((i+1)*S.step%S.limit===0)begin=performance.now();
     }
     groups.finish();
+    if(layout&&groups.brief.length){
+      let n=0;
+      await groups.checkBrief(async ms=>{
+        showPhase('复查短暂停留 '+S.clock(ms),++n,groups.brief.length*3);
+        await seek(ms,signal);check(signal);
+        return read(ms);
+      });
+    }
     // Preserve manual picks and previous selections within this interval only.
     const keep=items.filter(x=>x.ms>=start&&x.ms<end&&(x.manual||x.selected));
     const fresh=[];
     for(const [i,entry] of groups.pages.entries()){
       const ms=entry.sample.ms;
       if(keep.some(x=>x.ms===ms))continue;
-      if(keep.length+fresh.length>=S.maxItems){groups.truncated=true;break;}
+      if(keep.length+fresh.length>=groups.cap){groups.truncated=true;break;}
       showPhase('核对画面 '+(i+1)+' / '+groups.pages.length,i+1,groups.pages.length);
       await seek(ms,signal);check(signal);
       const actual=read(ms);
@@ -170,15 +196,18 @@
     }
     check(signal);
     skipped=groups.skipped;nextGap=0;
-    items=keep.concat(fresh);render();
+    grouped=layout;
+    for(const item of keep)item.excluded=false;
+    items=keep.concat(fresh);render();list.scrollTop=0;
     if(groups.truncated)notice('候选已满，请分段处理并检查末尾是否漏页。',true);
     else if(!items.length)notice('这段没有找到稳定画面，请暂停到合适位置并手动保留。');
+    else if(layout)notice('找到 '+fresh.length+' 张图鉴候选。请逐组核对页签、长文与隐私，取消勾选可排除。');
     else notice('已找到 '+fresh.length+' 张候选。请回看并勾选，确认没有私人内容。');
   });
   $('recKeep').onclick=()=>run(async signal=>{
     const ms=time();
     if(!inRange(ms))throw Error('当前帧不在选定范围内，请先调整起点或终点。');
-    if(items.length>=S.maxItems&&!items.some(x=>x.ms===ms))
+    if(items.length>=(grouped?S.museumItems:S.maxItems)&&!items.some(x=>x.ms===ms))
       throw Error('候选已满，请先加入选中的画面，再另选区段。');
     const sample=read(ms),thumb=preview();
     const manual=await capture();check(signal);
@@ -215,13 +244,38 @@
       if(!reply.added)throw Error('导入失败，请检查保存目录的可写权限和剩余空间。');
       // The queue reports exactly which files made it. Never retry a partial commit silently.
       inputWarnings(['只导入了 '+reply.added+' / '+files.length+' 张，请检查待处理列表。',...(reply.errors||[])]);
+    }else if(grouped&&picks.length<items.length){
+      items=items.filter(item=>!item.selected);
+      render();list.scrollTop=0;
+      notice('已加入 '+picks.length+' 张，剩余 '+available().length+' 张可选。可继续检查或关闭。');
+      return;
     }
     dialog.close();
   });
   $('recAll').onclick=()=>{
+    if(grouped){
+      const group=chosen().length?[]:available().slice(0,groupSize);
+      for(const item of items)item.selected=group.includes(item);
+      render();
+      if(group.length)document.getElementById('recPick'+group[0].ms)?.scrollIntoView({block:'nearest'});
+      return;
+    }
     const select=items.some(item=>inRange(item.ms)&&!item.selected);
     for(const item of items)item.selected=inRange(item.ms)&&select;
     render();
+  };
+  function mode(){
+    $('recEnd').hidden=!museum.checked;
+    $('recScan').textContent=museum.checked?'查找基础与科普页':'查找稳定画面';
+    hint.textContent=museum.checked?'先排除聊天等私人内容。最长 20 分钟，忽略主体动画，可能漏页。':defaultHint;
+  }
+  museum.onchange=()=>{
+    mode();
+    notice('下次查找时使用新模式。已有候选仍按上次结果显示。');
+  };
+  $('recEnd').onclick=()=>{
+    to.value=String(duration/1000);trim();
+    notice('已选至片尾，请先核对范围与私人内容，再开始查找。');
   };
   $('recGap').onclick=()=>{
     const ranges=gaps();
@@ -277,7 +331,7 @@
   picker.onchange=()=>{
     const file=picker.files[0];if(!file||dialog.open)return;
     if(timer||launching||loadingInputs){picker.value='';return;}
-    session++;items=[];ready=false;posting=false;seekable=false;
+    session++;items=[];ready=false;grouped=false;museum.checked=false;mode();posting=false;seekable=false;
     $('recTime').textContent=S.clock(0);$('recInfo').textContent='正在读取录屏…';
     from.value=to.value='';$('recBusy').hidden=true;
     notice('录屏留在本机。只有勾选的画面会保存为原尺寸 PNG。');

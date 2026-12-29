@@ -12,6 +12,7 @@ from pathlib import Path, PureWindowsPath
 
 from PIL import Image
 
+import game_spaces
 from dataset import is_icon_name
 
 
@@ -219,6 +220,7 @@ def _archive(path):
         entries = _archive_index(z)
         if "library.json" in entries:
             data, images = read_backup(z)
+            game_spaces.check(data, allow_unmarked=True)
             for item in data["items"]:
                 for sample in item["samples"]:
                     if sample.get("active") is True:
@@ -228,6 +230,7 @@ def _archive(path):
         if "_raw.json" not in entries:
             raise ValueError("请选择带 _raw.json 的工作包或素材库备份")
         raw = _metadata(z, entries["_raw.json"])
+        game_spaces.check(raw.get("meta", {}), allow_unmarked=True)
         total = 0
         for row in _objects(raw.get("details")):
             filename = row.get("图标")
@@ -248,6 +251,8 @@ def _archive(path):
 
 def preview(path: Path):
     path = Path(path).resolve()
+    if not game_spaces.allowed(path, tree=path.is_dir()):
+        raise ValueError("请只选择当前空间的素材")
     if path.is_dir() or path.suffix.lower() == ".png":
         iterator = _folder(path)
     elif path.suffix.lower() == ".zip":

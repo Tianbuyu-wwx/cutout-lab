@@ -256,6 +256,8 @@ def make_package(store,pid,rev,base,target,dest,selection=None):
                     entries={k:items[k] for k in sorted(delta)},members=sorted(items),
                     dependencies=sorted(existing),files=sorted(missing),
                     changes=changes(a,b) if a else [],pending=len(b["pending"]))
+        import game_spaces
+        game_spaces.stamp(header)
         check_text(header)
         payload=dump(header).encode()
         if len(payload)>MAX_BODY:
@@ -280,7 +282,10 @@ def load_package(store,pid,rev,path,apply=False,expected=""):
                 any(x.file_size>MAX_BODY or x.flag_bits&1 for x in info) or
                 len({x.filename for x in info})!=len(info) or "version.json" not in z.namelist()):
             raise ValueError("更新包结构异常")
+        import game_spaces
         manifest=json.loads(z.read("version.json"))
+        game_spaces.check(manifest)
+        manifest.pop("space", None)
         if (not isinstance(manifest,dict) or set(manifest)!={"format","base","target","scope","entries",
                 "members","dependencies","files","changes","pending"} or type(manifest["format"])!=int or
                 not isinstance(manifest["base"],str) or type(manifest["pending"])!=int or

@@ -23,7 +23,8 @@ from System.Windows.Forms import (Application, Cursor, Form, FormBorderStyle, Fo
                                   Label, MouseButtons, Screen, Timer)
 
 ROOT = Path(__file__).resolve().parents[1]
-CFG = ROOT / "out" / "notify_config.json"
+import game_spaces
+CFG = game_spaces.HOME / "out" / "notify_config.json"
 PORT = 7861
 DEFAULTS = {"x": None, "y": None, "alpha": 0.9, "w": 260, "h": 72}
 

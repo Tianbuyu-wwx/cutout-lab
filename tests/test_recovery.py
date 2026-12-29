@@ -11,9 +11,22 @@ from PIL import Image
 
 CHILD = """
 import os,sys
+from pathlib import Path
+sys.path.insert(0,str(Path.cwd()/"src"))
+import game_spaces
+point=sys.argv.pop(1)
+destination=Path(sys.argv[sys.argv.index("--output")+1])
+game_spaces.HOME=destination/"profile"
+if not point and destination.name=="changed-boxes":
+    import calibration
+    root=Path.cwd()
+    base=calibration.preview(root,"v2")
+    boxes=dict(base["boxes"])
+    left,top,right,bottom=boxes["icon_box"]
+    boxes["icon_box"]=[left+1,top,right,bottom]
+    calibration.save(root,dict(tpl="v2",revision=base["revision"],boxes=boxes))
 import pipeline as p, journal, dataset
 from PIL import Image
-point=sys.argv.pop(1)
 p.resolve_layout=lambda *_:("D",1.0,[])
 p.ocr_museum.parse=lambda im: dict(名称="测试",编号="007",类别="鱼",标签页="基础信息",简介="正文")
 p.cutout_image=lambda im,*a,**kw:(im.convert("RGBA"),None,{})
@@ -59,14 +72,14 @@ class InterruptTests(unittest.TestCase):
                 return count
 
             for point,expected in (("checkpoint",100),("before-png",0),("after-png",0),
-                                   ("join",3),("before-index",3),("after-index",0)):
+                                   ("join",3),("changed-boxes",0),("before-index",3),("after-index",0)):
                 with self.subTest(point=point):
                     out=Path(temp)/point
                     out.mkdir()
                     raw=out/"_raw.json"
                     original=b'{"details":[],"captures":[],"meta":{"import_id":"initial"}}'
                     raw.write_bytes(original)
-                    count=run(point,out)
+                    count=run("join" if point=="changed-boxes" else point,out)
                     if point!="after-index":
                         self.assertEqual(raw.read_bytes(),original)
                     else:

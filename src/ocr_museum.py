@@ -126,16 +126,12 @@ def parse_title(img: Image.Image):
     lines = _read_box(img, scale_box(img, TPL["title_box"], TPL["ref_size"]))
     txt = normalize("NFKC", " ".join(l["text"] for l in lines))
 
-    BAD = ("积分", "收藏", "厘", "学名", "稀有", "编号")
-    cand = []
-    for l in lines:
-        cjk = re.sub(r"[^\u3400-\u9fff]", "", l["text"])
-        if 2 <= len(cjk) <= 10 and not any(b in l["text"] for b in BAD):
-            cand.append((l["h"], cjk))
-    name = max(cand)[1] if cand else ""
+    from title_evidence import title_candidate
+    selected, badge = title_candidate(lines)
+    name = selected[1] if selected else ""
     for line in lines:
         text = normalize("NFKC",line["text"])
-        if name and (line["h"], re.sub(r"[^\u3400-\u9fff]", "", line["text"])) == max(cand):
+        if selected and line is selected[0]:
             line["field"] = "名称"
         elif re.search(r"(?:厘|cm\b)",text,re.I):
             line["field"] = "尺寸"
@@ -166,7 +162,7 @@ def parse_title(img: Image.Image):
     original_title = name
     reference = RARE_HEADINGS.get((number, range_text))
     source = "OCR"
-    if not name or (reference and name in reference[1]):
+    if not badge and (not name or (reference and name in reference[1])):
         name, extra, source = _heading_retry(img, name, reference)
         if extra:
             lines.append(extra)
@@ -175,6 +171,8 @@ def parse_title(img: Image.Image):
          "积分": pts.group(1) if pts else "",
          "日期": _format_date(txt),
          "稀有度": txt.count("◆") + txt.count("◇")}
+    if badge:
+        d["备注"] = "仅识别到活动标签，请对照原图核实名称"
     return d, lines
 
 

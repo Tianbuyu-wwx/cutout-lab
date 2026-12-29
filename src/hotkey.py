@@ -19,8 +19,9 @@ from urllib.request import urlopen
 from config_io import ConfigError, read_config
 
 ROOT = Path(__file__).resolve().parents[1]
-INBOX = ROOT / "wiki截图" / "inbox"
-CFG = ROOT / "out" / "notify_config.json"
+import game_spaces
+INBOX = game_spaces.HOME / "wiki截图" / "inbox"
+CFG = game_spaces.HOME / "out" / "notify_config.json"
 NOTIFY_PORT = 7861
 
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN = 0x0001, 0x0002, 0x0004, 0x0008

@@ -18,8 +18,9 @@ from PIL import Image
 import originals
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "out" / "wiki_data"
-SRC_ROOT = ROOT / "wiki截图"
+import game_spaces
+DATA = game_spaces.HOME / "out" / "wiki_data"
+SRC_ROOT = game_spaces.HOME / "wiki截图"
 CORR = DATA / "corrections.json"
 TPL = {
     "圆形图标详情": json.loads((ROOT / "templates/ui02.json").read_text(encoding="utf-8")),

@@ -223,7 +223,11 @@
           <label>终点（秒）<input id="recTo" type="number" min="0" step="0.001"></label>
           <button id="recOut">设为终点</button>
         </div>
-        <p>先预览并避开聊天和其他窗口。每次分析一段，最长 2 分钟。</p>
+        <div class="recMode">
+          <label><input type="checkbox" id="recMuseum"> 万象馆图鉴 · 16∶9 试用</label>
+          <button id="recEnd" hidden>选至片尾</button>
+        </div>
+        <p id="recHint">先预览并避开聊天和其他窗口。每次分析一段，最长 2 分钟。</p>
         <button id="recScan" class="primary">查找稳定画面</button>
       </fieldset>
     </div>
@@ -808,8 +812,11 @@ async function importBundle(f){
     fr.onload = () => res(fr.result);
     fr.readAsDataURL(f);
   });
-  const r = await (await fetch('/api/bundle/import',{method:'POST',
-    headers:{'Content-Type':'application/json'}, body:JSON.stringify({data:b64})})).json();
+  const loadBundle=async claim=>(await fetch('/api/bundle/import',{method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({data:b64,claim})})).json();
+  let r=await loadBundle(false);
+  if(r.unmarked&&confirm('这个工作包没有空间标记。确认它属于当前空间「'+window.cutoutSpaceName+'」？将导入为待校对内容。'))
+    r=await loadBundle(true);
   if(r.error){ $('stat').textContent = r.error; return; }
   await fetch('/api/proof/reload',{method:'POST'});
   await showProofEntry();

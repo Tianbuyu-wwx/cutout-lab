@@ -1,0 +1,16 @@
+.appbar .brand .spaceBadge{display:block;max-width:11em;padding:3px 9px;background:var(--tint);color:var(--ac);font-size:13px;font-weight:600;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;border:1px solid var(--bd);border-radius:7px}
+dialog.spaceModal{box-sizing:border-box;color:var(--fg);background:var(--panel);border:none;border-radius:16px;box-shadow:0 14px 48px #10293838;width:min(520px,94vw);padding:22px;max-height:90vh;overflow:auto;line-height:1.6;overflow-wrap:anywhere}
+.spaceModal::backdrop{background:#10293870;backdrop-filter:blur(3px)}
+.spaceModal header,.spaceModal .spaceLine,.spaceModal form{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.spaceModal h2{margin:0;font-size:19px}
+.spaceModal p,.spaceModal small{color:var(--mut)}
+.spaceModal small{display:block;font-size:12px}
+.spaceModal .spaceList{display:grid;gap:8px;max-height:38vh;overflow:auto}
+.spaceModal .spaceLine{padding:10px 14px;border:1px solid var(--bd);border-radius:10px}
+.spaceModal [data-current=true]{background:var(--tint);color:var(--ac)}
+.spaceModal :is(button,b){flex:none}
+.spaceModal form{margin:18px 0 10px}
+.spaceModal form input{flex:1;min-width:0}
+.spaceModal .spaceMessage{color:var(--warn);margin:7px 0}
+.spaceModal[aria-busy=true] :is(form,.spaceList){pointer-events:none;opacity:.6}
+@media(max-width:1120px){.appbar .brand .spaceBadge{max-width:8em}.home:has(#gameSpaces) .appbar nav{display:none}}

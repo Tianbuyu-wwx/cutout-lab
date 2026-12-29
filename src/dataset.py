@@ -11,7 +11,9 @@ from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-ROOT = Path(__file__).resolve().parents[1]
+import game_spaces
+
+ROOT = game_spaces.HOME
 DATA = ROOT / "out" / "wiki_data"
 HIST = DATA / "_history"
 KEEP = 5
@@ -20,6 +22,8 @@ IMG_EXT = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 
 def folder_images(folder: Path):
     """The GUI preview and the batch command accept the same image paths."""
+    if not game_spaces.allowed(folder, tree=True):
+        raise ValueError("请只选择当前游戏空间的目录")
     return [child for child in sorted(folder.rglob("*"))
             if child.suffix.lower() in IMG_EXT and child.is_file()]
 
@@ -136,7 +140,7 @@ def strip_source_paths(raw):
         capture.pop("源文件路径", None)
 
 
-def import_bundle(stream):
+def import_bundle(stream, *, allow_unmarked=False):
     """Validate the entire archive, then commit its index after its new icons."""
     from io import BytesIO
 
@@ -156,6 +160,8 @@ def import_bundle(stream):
         if (not isinstance(captures, list) or not all(isinstance(row, dict) for row in raw["details"] + captures)
                 or not isinstance(raw.setdefault("meta", {}), dict)):
             raise ValueError("成果索引中的记录或元数据格式无效")
+        game_spaces.check(raw["meta"], allow_unmarked=allow_unmarked)
+        game_spaces.stamp(raw["meta"])
         icons = {}
         for member in entries:
             if not member.startswith("icons/") or not member.lower().endswith(".png"):
@@ -229,6 +235,7 @@ def save(details: list, captures: list, source: str = "", backup_first: bool = T
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "backup_of_previous": saved,
     }
+    game_spaces.stamp(meta)
     if import_id:
         meta["import_id"] = import_id
     with atomic_path(DATA / "_raw.json") as tmp:

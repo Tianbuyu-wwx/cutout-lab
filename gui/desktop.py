@@ -7,12 +7,27 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE / "src"))
+sys.path.insert(0, str(CODE / "gui"))
+import game_spaces
+from config_io import ConfigError
+
+if __name__ == "__main__":
+    try:
+        boot_record = game_spaces.boot()
+        game_spaces.initialize()
+    except (OSError, ValueError, RuntimeError, ConfigError):
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, game_spaces.ERROR, "Cutout Lab · 空间无法打开", 0x10)
+        raise SystemExit(23)
 
 # Set the process mode before importing GUI libraries that create HWNDs.
 if __name__ == "__main__" and sys.platform == "win32":
@@ -28,7 +43,7 @@ from waitress import serve  # noqa: E402
 
 PORT = 7860
 PORT_MAX = 7880
-GEOM = Path(__file__).resolve().parent.parent / "out" / "window.json"
+GEOM = game_spaces.HOME / "out" / "window.json"
 IMAGE_FILTER = ("图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.bmp)",)
 
 
@@ -160,6 +175,7 @@ def main():
     global PORT
     PORT, owns_server = pick_port()
     if owns_server:
+        A.SPACE.record = boot_record
         threading.Thread(target=run_server, daemon=True).start()
     if not wait_ready():
         raise RuntimeError("本地服务启动超时")
@@ -170,14 +186,24 @@ def main():
     h = min(max(680, int(g.get("h", 1050))), sh - 24)
     x, y = left + (sw - w) // 2, top + (sh - h) // 2
     inputs = DesktopInputs()
+    title = "星布谷地" if game_spaces.HOME == CODE else game_spaces.NAME
     win = webview.create_window(
-        "Cutout Lab · 星布谷地", f"http://127.0.0.1:{PORT}/",
+        "Cutout Lab · " + title, f"http://127.0.0.1:{PORT}/",
         x=x, y=y, width=w, height=h,
         min_size=(min(w, 1000), min(h, 680)),
         text_select=True,
         js_api=inputs,
     )
     inputs._window = win
+    reopening = threading.Event()
+
+    def reopen():
+        reopening.set()
+        # Deliver the result before shutting down the old loopback service.
+        threading.Timer(0.5, win.destroy).start()
+
+    if owns_server:
+        A.SPACE.restart = reopen
     signal = os.environ.pop("CUTOUT_START_EVENT", "")
     if signal and sys.platform == "win32":
         def notify_ready():
@@ -193,13 +219,14 @@ def main():
     win.events.closing += lambda: save_geom(win)
 
     # 全局快捷键截图（Ctrl+Alt+S），注册失败不影响主流程
-    try:
-        import hotkey
-        hotkey.start()
-    except Exception:
-        pass
+    if owns_server:
+        try:
+            import hotkey
+            hotkey.start()
+        except Exception:
+            pass
     # private_mode=True（默认）会清空 localStorage，深色模式等设置就记不住
-    store = Path(__file__).resolve().parent.parent / "out" / "webview_data"
+    store = game_spaces.HOME / "out" / "webview_data"
     store.mkdir(parents=True, exist_ok=True)
     try:
         icon = Path(__file__).with_name("static") / "cutout.ico"
@@ -210,14 +237,11 @@ def main():
             A.cancel_batch()
             A.cancel_refuse()
             A.processes.shutdown_processes()
-        else:
-            from urllib.request import Request, urlopen
-            for route in ("/api/job/cancel", "/api/refuse/cancel"):
-                try:
-                    with urlopen(Request(f"http://127.0.0.1:{PORT}{route}", method="POST"), timeout=1):
-                        pass
-                except OSError:
-                    pass
+    if reopening.is_set():
+        env = os.environ.copy()
+        env.pop(game_spaces.ENV, None)
+        subprocess.Popen([sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve())],
+                         cwd=CODE, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 if __name__ == "__main__":

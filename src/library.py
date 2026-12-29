@@ -15,6 +15,7 @@ import zipfile
 import dataset
 import image_features
 import title_evidence
+import game_spaces
 from library_import import FORMAT, MAX_BYTES, MAX_IMAGES, MAX_META, inspect_png, read_backup
 
 
@@ -356,8 +357,9 @@ class Library:
         if path.suffix.lower() != ".zip" or path.resolve() == self.path.resolve():
             raise ValueError("备份文件必须为 ZIP 格式")
         snapshot = _snapshot(db)
-        raw = _json({"format": FORMAT, "items": snapshot["items"],
-                     "history": snapshot["history"]}).encode("utf-8")
+        payload = {"format": FORMAT, "items": snapshot["items"], "history": snapshot["history"]}
+        game_spaces.stamp(payload)
+        raw = _json(payload).encode("utf-8")
         path.parent.mkdir(parents=True, exist_ok=True)
         if len(raw) > MAX_META:
             raise ValueError("备份索引超过尺寸限制")
@@ -382,6 +384,7 @@ class Library:
         try:
             with zipfile.ZipFile(path) as z:
                 saved, images = read_backup(z)
+                game_spaces.check(saved)
                 if z.getinfo("local.seal").file_size > 8192:
                     raise ValueError("备份签名格式错误")
                 self._seal(z.read("library.json"), z.read("local.seal"))

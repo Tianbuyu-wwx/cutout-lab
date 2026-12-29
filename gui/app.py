@@ -24,15 +24,20 @@ from flask import Flask, jsonify, request, send_file
 import numpy as np
 from PIL import Image
 
-ROOT = Path(__file__).resolve().parent.parent
+CODE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(CODE))
+sys.path.insert(0, str(CODE / "src"))
+import game_spaces
+from gui.space_api import Window
+
+ROOT = game_spaces.HOME
+SPACE = Window(CODE)
 INSTANCE_ID = hashlib.sha256(os.path.normcase(str(ROOT)).encode("utf-8")).hexdigest()
 PYTHONW = Path(sys.executable).with_name("pythonw.exe")
 # The Windows venv Python launcher can spawn a second process without the creation flags.
 PYTHON = str(PYTHONW) if os.name == "nt" and PYTHONW.is_file() else sys.executable
 BACKGROUND_CREATION_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOW_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "src"))
 from classify import LABELS, classify
 from dataset import IMG_EXT, folder_images
 import originals
@@ -194,7 +199,7 @@ def decode_cutout(result, total_ms=None):
 
 @app.get("/")
 def index():
-    return send_file(Path(__file__).parent / "index.html")
+    return SPACE.page("index.html")
 
 
 @app.get("/api/images")
@@ -347,7 +352,7 @@ _proof_cache = {"rows": None, "ts": 0}
 
 @app.get("/proof")
 def proof_page():
-    return send_file(Path(__file__).parent / "proof.html")
+    return SPACE.page("proof.html")
 
 
 @app.get("/api/proof")
@@ -482,7 +487,7 @@ def api_proof_locate():
     data = request.get_json(silent=True)
     folder = originals.local_path(data.get("folder")) if isinstance(data, dict) else None
     try:
-        valid = folder and folder.is_dir() and folder.resolve() == folder
+        valid = folder and folder.is_dir() and folder.resolve() == folder and game_spaces.allowed(folder, tree=True)
     except (OSError, ValueError, RuntimeError):
         valid = False
     if not valid:
@@ -594,6 +599,8 @@ def collect_inputs(sources, *, existing=(), folders=(), excluded=(), rescan=Fals
         nonlocal added, duplicates
         try:
             path = path.resolve(strict=True)
+            if not game_spaces.allowed(path):
+                raise ValueError("请只选择当前空间的图片")
             key = os.path.normcase(str(path))
             if key in visited:
                 if key in images and not rescan:
@@ -624,7 +631,7 @@ def collect_inputs(sources, *, existing=(), folders=(), excluded=(), rescan=Fals
             try:
                 path = path.resolve(strict=True)
                 candidates = folder_images(path)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 errors.append(f"{path.name}：无法读取文件夹（{exc}）")
                 continue
             if not candidates:
@@ -705,12 +712,13 @@ def api_find_folder():
         return jsonify({"candidates": []}), 400
     home = Path.home()
     roots = [home, home / "Desktop", home / "Documents", home / "Downloads",
-             Path("C:/Captures"), ROOT, ROOT.parent]
+             Path("C:/Captures"), ROOT]
     hits, visited = [], 0
     for r in roots:
         if not r.is_dir():
             continue
         for cur, dirs, _files in os.walk(r):
+            dirs[:] = [d for d in dirs if game_spaces.allowed(Path(cur) / d)]
             visited += 1
             if visited > 4000:
                 break
@@ -756,6 +764,7 @@ def exclusive_inference(view):
     return run
 
 
+SPACE.register(app, exclusive_inference)
 library_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 project_api.register(app, exclusive_inference)
 from gui import asset_api, collaboration_api
@@ -822,7 +831,7 @@ def api_runall():
             source_args = ["--input-list", str(manifest)]
             source = f"待处理列表（{len(files)} 张）"
         else:
-            if not folder or not Path(folder).is_dir():
+            if not folder or not Path(folder).is_dir() or not game_spaces.allowed(folder, tree=True):
                 return jsonify({"error": "还没有选定文件夹"}), 400
             source_args = [folder]
             source = folder
@@ -840,8 +849,8 @@ def api_runall():
         if not cfg.get("parallel3", True):
             args.append("--no-resident-gpu")
         with log.open("w", encoding="utf-8", errors="ignore") as stream:
-            JOB["proc"] = processes.launch(PYTHON, ROOT / "pipeline.py", *args, stdout=stream,
-                                           stderr=subprocess.STDOUT, cwd=str(ROOT),
+            JOB["proc"] = processes.launch(PYTHON, CODE / "pipeline.py", *args, stdout=stream,
+                                           stderr=subprocess.STDOUT, cwd=str(CODE),
                                            creationflags=LOW_PRIORITY if model == ASSISTED_MODE else 0,
                                            cpu_percent=processes.GAME_CPU_PERCENT if model == ASSISTED_MODE else None)
         _proof_cache["rows"] = None
@@ -1375,6 +1384,7 @@ def api_bundle_export():
             raw["details"] = [r for r in raw["details"] if not r.get("deleted")]
             raw["meta"]["details"] = len(raw["details"])
             raw["meta"]["work_format"] = "1.1"
+            game_spaces.stamp(raw["meta"])
             for r in raw["details"]:
                 # Informational provenance only. Imports always start a new local review.
                 rid = proofdata.record_id(r)
@@ -1435,7 +1445,9 @@ def api_bundle_import():
         return jsonify({"error": "没有文件"}), 400
     try:
         blob = base64.b64decode(enc.split(",")[-1], validate=True)
-        n = dataset.import_bundle(io.BytesIO(blob))
+        n = dataset.import_bundle(io.BytesIO(blob), allow_unmarked=d.get("claim") is True)
+    except game_spaces.LegacyTransfer as exc:
+        return jsonify(error=str(exc), unmarked=True), 409
     except zipfile.BadZipFile:
         return jsonify({"error": "成果包不是有效的 ZIP，或压缩内容已损坏"}), 400
     except (ValueError, OSError, TypeError, AttributeError, RuntimeError) as exc:
@@ -1634,7 +1646,7 @@ def api_settings_set():
         path = d["watch_folder"]
         if not isinstance(path, str) or "\x00" in path:
             return jsonify(error="目录格式无效"), 400
-        if path and not (Path(path).is_absolute() and Path(path).is_dir()):
+        if path and not (Path(path).is_absolute() and Path(path).is_dir() and game_spaces.allowed(path, tree=True)):
             return jsonify(error="请选择有效的本地图片目录"), 400
     with capture_update(NCFG):
         cur = read_config(NCFG, capture=True)

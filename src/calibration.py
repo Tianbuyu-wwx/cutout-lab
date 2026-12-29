@@ -3,6 +3,7 @@ import hashlib
 import json
 import warnings
 
+import game_spaces
 from dataset import atomic_path
 
 FIELDS = {"v0": ("crop_box",), "v1": ("icon_box", "desc_box"),
@@ -27,9 +28,9 @@ def _check(boxes, key, size):
 def _read(root, key):
     if not isinstance(key, str) or key not in FIELDS:
         raise ValueError("请选择已有版式")
-    raw = (root / "templates" / f"ui0{key[1]}.json").read_bytes()
+    raw = (game_spaces.template_root(root) / "templates" / f"ui0{key[1]}.json").read_bytes()
     base = json.loads(raw)
-    path = root / "out" / "calib" / (key + ".json")
+    path = game_spaces.data_root(root) / "out" / "calib" / (key + ".json")
     data = {"version": 1, "layout": key, "source": hashlib.sha256(raw).hexdigest(),
             "boxes": {}, "previous": None}
     try:
@@ -61,7 +62,7 @@ def load(root, key):
         if key not in FIELDS:
             raise
         warnings.warn(f"{key} 校准记录不可用，已使用基础模板", RuntimeWarning, stacklevel=2)
-        return json.loads((root / "templates" / f"ui0{key[1]}.json").read_bytes())
+        return json.loads((game_spaces.template_root(root) / "templates" / f"ui0{key[1]}.json").read_bytes())
 
 
 def preview(root, key):

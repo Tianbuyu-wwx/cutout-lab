@@ -63,6 +63,24 @@ class Versions(unittest.TestCase):
         preview=vs.load_package(self.store,dest,r,path)
         return vs.load_package(self.store,dest,r,path,True,preview["token"])
 
+    def test_version_bundle_is_scoped_before_even_preview(self):
+        from unittest.mock import patch
+        import game_spaces as gs
+        base=self.freeze([self.record("第一版")],"第一版")
+        dest=self.store.create("同名")
+        before=self.store.view(dest)
+        legacy=self.ship("",base)["path"]
+        with patch.object(gs,"TAG",gs.identity("游戏甲")):
+            package=self.ship("",base)["path"]
+            with self.assertRaises(gs.LegacyTransfer):
+                self.receive(dest,legacy)
+        with patch.object(gs,"TAG",gs.identity("游戏乙")),self.assertRaises(ValueError):
+            self.receive(dest,package)
+        self.assertEqual(self.store.view(dest),before)
+        with patch.object(gs,"TAG",gs.identity("游戏甲")):
+            self.receive(dest,package)
+            self.assertEqual(self.current(dest)["head"],base)
+
     def test_order_variant_coverage_and_same_pixel_reencoding(self):
         first=self.freeze([self.record("旧",出没地="渡口、浅滩"),self.record("旧",variant="变体")],"旧")
         one=self.current()["snapshots"][first]

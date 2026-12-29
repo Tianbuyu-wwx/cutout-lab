@@ -21,16 +21,34 @@ MAX_FILE = 64 * 1024 * 1024
 SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
-def raw_fields(lines):
-    text = unicodedata.normalize("NFKC", " ".join(line["text"] for line in lines))
+def title_candidate(lines):
+    """Return the winning OCR line and whether it is an event badge."""
     candidates = []
     for line in lines:
         word = re.sub(r"[^\u3400-\u9fff]", "", line["text"])
         if 2 <= len(word) <= 10 and not any(s in line["text"] for s in ("积分","收藏","厘","学名","稀有","编号")):
-            candidates.append((line["h"], word))
+            candidates.append((line["h"], word, line))
+    if not candidates:
+        return None, False
+    height, word, best = max(candidates, key=lambda x:x[:2])
+    if word.endswith("限定"):
+        # The seasonal badge sits beside the number. Never promote a second
+        # line or use the catalogue to fill a missing title.
+        same_row = "top" in best and any(
+            "top" in line and abs(line["top"]-best["top"]) < height
+            and re.search(r"(?<!\d)\d{3}(?!\d)", unicodedata.normalize("NFKC",line["text"]))
+            for line in lines)
+        if same_row or word.endswith("季限定"):
+            return None, True
+    return (best, word), False
+
+
+def raw_fields(lines):
+    text = unicodedata.normalize("NFKC", " ".join(line["text"] for line in lines))
+    selected, _ = title_candidate(lines)
     number = re.search(r"(?<!\d)(\d{3})(?!\d)", text)
     size = re.search(r"(\d+(?:\.\d+)?)\s*[-~–—至]\s*(\d+(?:\.\d+)?)\s*(?:厘|cm\b)", text, re.I)
-    return dict(title=max(candidates)[1] if candidates else "",
+    return dict(title=selected[1] if selected else "",
                 number=number[1] if number else "", size="-".join(size.groups()) if size else "")
 
 

@@ -45,7 +45,7 @@ import title_reread
 
 TPL = TEMPLATES
 MUSEUM = LABELS["D"]
-OUT = ROOT / "out" / "wiki_data"
+OUT = dataset_mod.DATA
 IMG_EXT = dataset_mod.IMG_EXT
 
 

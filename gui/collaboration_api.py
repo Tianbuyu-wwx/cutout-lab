@@ -6,6 +6,7 @@ from uuid import uuid4
 from flask import request, jsonify
 
 import collaboration as co
+import game_spaces
 import dataset
 import proofdata
 import review
@@ -16,7 +17,10 @@ def identity_scope(row, meta):
     # Imported work bundles may carry either spelling. Do not collapse distinct
     # games, editions or forms, even with identical row IDs, names and pictures.
     keys = ("游戏", "game", "版本", "version", "变体", "variant", "版式", "layout", "标签页")
-    return co.digest([{key: item.get(key, "") for key in keys} for item in (row, meta)])
+    signature = [{key: item.get(key, "") for key in keys} for item in (row, meta)]
+    if game_spaces.TAG:
+        signature.append({"space": game_spaces.TAG})
+    return co.digest(signature)
 
 
 def workspace(batch):

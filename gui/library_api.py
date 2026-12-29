@@ -18,6 +18,7 @@ from flask import jsonify, request, send_file
 
 import dataset
 import delivery
+import game_spaces
 import image_features
 import library
 import library_import
@@ -72,7 +73,12 @@ def picker(kind):
                             capture_output=True, encoding="utf-8", check=True, timeout=300,
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     answer = result.stdout.rstrip("\r\n")
-    return Path(answer) if answer else None
+    if not answer:
+        return None
+    path = Path(answer)
+    if not game_spaces.allowed(path, tree=path.is_dir()):
+        raise ValueError("请选择当前空间内或独立保存的文件和目录")
+    return path
 
 
 def request_body():
