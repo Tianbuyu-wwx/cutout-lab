@@ -49,6 +49,21 @@ class PageSchedule(unittest.TestCase):
     def eligible(self, ram=6144):
         return pp.can_share_page(self.args, self.plan, self.engine, self.item, ram)
 
+    def test_prefetch_status_uses_planning_snapshot_not_a_later_low(self):
+        adapter = cutout.Adapter(0,"sample",16384,15000,0,0,device_free_mib=14999)
+        for ram, cores, status in ((None,16,"unknown"),(8191,16,"ram"),(8192,7,"cores"),(8192,8,"ready")):
+            plan = cutout.plan_inference(("ben2",), [adapter], ram=ram, cores=cores)
+            self.assertEqual(pp.prefetch_status(plan, False, 9000), status)
+            self.assertEqual(pp.prefetch_status(plan, True, 9000), "disabled")
+            self.assertEqual(bool(plan.prefetch), status == "ready")
+        self.assertEqual(pp.prefetch_status(plan, False, 4095), "ram")
+        self.assertEqual(pp.prefetch_status(plan, False, None), "unknown")
+        self.assertEqual(pp.prefetch_status(None, False, 16384), "cpu")
+        with patch("cutout.available_ram_mib", side_effect=AssertionError("snapshot already sampled")):
+            self.assertFalse(self.engine.can_prefetch(ram_mib=0))
+            self.assertFalse(self.engine.can_prefetch(ram_mib=8191))
+            self.assertTrue(self.engine.can_prefetch(ram_mib=8192))
+
     def test_plan_must_use_a_warm_healthy_gpu(self):
         self.assertTrue(self.eligible())
         for device in (None,-1,0):
@@ -177,6 +192,8 @@ class PageSchedule(unittest.TestCase):
             meta = json.loads((output/"_timing.json").read_bytes())
             self.assertEqual((meta["pages"],meta["failed"],meta["prefetched"],meta["same_page"]),(5,1,2,1))
             self.assertEqual(meta["phases"]["cutout"]["n"],4)
+            self.assertEqual(meta["resources"]["prefetch_ram_skips"], 2)
+            self.assertEqual(meta["resources"]["prefetch_status"], "ready")
             rows = dataset.load()["details"]
             good = [r for r in rows if not r.get("处理错误")]
             self.assertEqual(len(good),4)

@@ -99,6 +99,30 @@ async function batchReceipt(host){
         message('实际预取 '+p.prefetched+' 页 · 同页并行 '+p.same_page+' 页 · 文字识别与抠图重叠 '+
           seconds(p.overlap_ms)+' · 调度时最低可用内存 '+(p.min_ram_mib==null?'未记录':p.min_ram_mib+' MiB'));
       }
+      if(p.resources){
+        const r=p.resources;
+        const devices=r.devices.map(v=>v.toUpperCase()).join(' + ')||'无成功的模型推理';
+        const ram=r.start_ram_mib;
+        message('实际抠图设备 '+devices+' · 启动时可用内存 '+(ram==null?'未知':ram+' MiB')+
+          ' · 文字加速'+(r.fast_ocr?'已勾选':'未勾选'));
+        if(r.gpu_shortfall)message('加载模型时显存余量不足或无法确认，部分推理改用 CPU。');
+        if(r.gpu_stop)message((r.gpu_stop==='budget'?'显存预算不足或无法确认':'GPU 推理异常')+
+          '，本批后续推理改用 CPU。');
+        if(r.ocr_fallback){
+          message(({init:'缓冲初始化失败',ram:'运行时可用内存低于 4 GiB',unknown:'运行时无法读取内存余量'})[r.ocr_fallback]+
+            '，本批已停用 OCR 缓冲复用。');
+        }else if(r.fast_ocr && p.ocr_memory==='off'){
+          if(ram==null)message('启动时无法读取内存余量，保留低负载设置。');
+          else if(ram<4096)message('启动时可用内存低于 4 GiB，保留低负载设置。');
+          else if(p.ocr_threads<=2)message('OCR 线程上限不超过 2，本批不复用缓冲。');
+          else if(ram<6144)message('启动时可用内存低于 6 GiB，已增加 OCR 线程，不复用缓冲。');
+        }
+        const block={ram:'规划时可用内存低于 8 GiB',unknown:'规划时无法确认内存余量',
+          cores:'逻辑处理器少于 8 个',cpu:'未计划使用 GPU',disabled:'已手动关闭预取'}[r.prefetch_status];
+        if(block)message(block+'，本批不预取下一页。');
+        if(r.prefetch_ram_skips)message('处理时可用内存不足 8 GiB 或读数缺失，跳过 '+r.prefetch_ram_skips+
+          ' 次预取。对应页面仍按顺序处理。');
+      }
       const table=document.createElement('table');table.className='reviewTimings';
       const row=(values,tag)=>{
         const tr=table.insertRow();

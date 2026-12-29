@@ -77,6 +77,7 @@ class OcrSessionTests(unittest.TestCase):
             self.memory.return_value = 8192
             self.assertIs(ocr_desc.get_ocr(), second)
             self.assertEqual(ocr_desc.ocr_memory_mode(), "fallback")
+            self.assertEqual(ocr_desc.ocr_fallback_reason(), "ram" if remaining is not None else "unknown")
 
     def test_init_retries_without_reuse_then_propagates_real_errors(self):
         def attempt():
@@ -87,8 +88,10 @@ class OcrSessionTests(unittest.TestCase):
         ocr_desc.limit_ocr_cpu(8, reuse_memory=True)
         self.assertIsNotNone(ocr_desc.get_ocr())
         self.assertEqual(ocr_desc.ocr_memory_mode(), "fallback")
+        self.assertEqual(ocr_desc.ocr_fallback_reason(), "init")
         self.assertFalse(self.session.call_args.kwargs["sess_options"].enable_cpu_mem_arena)
         ocr_desc.limit_ocr_cpu(8, reuse_memory=True)
+        self.assertIsNone(ocr_desc.ocr_fallback_reason())
         self.factory.side_effect = [MemoryError(), RuntimeError("model missing")]
         with self.assertRaisesRegex(RuntimeError, "model missing"):
             ocr_desc.get_ocr()
@@ -354,6 +357,9 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(len(set(icons)),2)
             self.assertEqual(icons[0].read_bytes(),icons[1].read_bytes())
             profile=json.loads((output/"_timing.json").read_text())
+            self.assertEqual(profile["resources"]["prefetch_status"],"cpu")
+            self.assertEqual(profile["resources"]["start_ram_mib"],16384)
+            self.assertTrue(profile["resources"]["fast_ocr"])
             self.assertEqual(profile["reused"],1)
             self.assertEqual(profile["ocr_threads"],8)
             self.assertEqual(profile["cutout_threads"],8)

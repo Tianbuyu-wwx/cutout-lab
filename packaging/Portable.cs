@@ -67,7 +67,25 @@ internal static class Portable {
         }
         VerifyLauncher(work);
         File.WriteAllText(Path.Combine(work, @"app\.portable-release"), ReleaseInfo.ZipHash);
-        Directory.Move(work, directory);
+        FinishExtraction(work, directory);
+    }
+
+    static void FinishExtraction(string work, string directory) {
+        // A short-lived reader of the newly written tree can block a Windows rename.
+        // Never replace a destination created by another process or retry extraction.
+        for (int attempt = 0; ; ++attempt) {
+            try {
+                Directory.Move(work, directory);
+                return;
+            } catch (Exception e) {
+                int code = e.HResult & 0xffff;
+                if (!(e is IOException || e is UnauthorizedAccessException) ||
+                    (code != 5 && code != 32 && code != 33) || attempt >= 6 ||
+                    Directory.Exists(directory) || File.Exists(directory) || !Directory.Exists(work))
+                    throw;
+                System.Threading.Thread.Sleep(Math.Min(500, 50 << attempt));
+            }
+        }
     }
 
     [STAThread]
@@ -108,7 +126,8 @@ internal static class Portable {
             }
             return 0;
         } catch (Exception e) {
-            if (!extractOnly) MessageBox.Show(e.Message + "\r\n\r\n请确认当前目录可写、路径较短，并预留 1 GB 空间。也可下载 ZIP 手动解压。",
+            if (extractOnly) Console.Error.WriteLine("Extraction failed: {0} (0x{1:X8})", e.GetType().Name, e.HResult);
+            else MessageBox.Show(e.Message + "\r\n\r\n请确认当前目录可写、路径较短，并预留 1 GB 空间。也可下载 ZIP 手动解压。",
                 "Cutout Lab · 解压失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }

@@ -490,6 +490,51 @@ class CutoutRegressionTests(unittest.TestCase):
             result = client.get("/api/gpu-budget").get_json()
             self.assertEqual(result["methods"]["single_ben2"]["required_mib"], 5120)
 
+    def test_ocr_preview_uses_the_batch_limits_even_without_gpu(self):
+        client = app.app.test_client()
+        with patch.object(app, "adapter_snapshot", return_value=[]), patch.object(app, "load_cfg", return_value={}):
+            for free, cores, threads, buffers in ((None,16,2,False), (4095,16,2,False), (4096,16,8,False),
+                                                (6143,12,6,False), (6144,16,8,True), (8192,4,2,False)):
+                with patch.object(app, "available_ram_mib", return_value=free), patch("os.cpu_count", return_value=cores):
+                    data = client.get("/api/gpu-budget").get_json()["fast_ocr"]
+                    self.assertEqual(data, dict(ram_mib=free, threads=threads, buffers=buffers))
+
+    def test_gpu_stop_classification_does_not_include_driver_text(self):
+        adapter = Adapter(1, "GPU", 16384, 15000, 0, 0, device_free_mib=15000)
+        for error, kind in [(RuntimeError("private"), "inference"), (MemoryError("private"), "budget")]:
+            engine = Models()
+            with patch("cutout.video_adapters", return_value=[adapter]), patch.object(engine, "get"), \
+                    patch("cutout.matte", side_effect=[error,object()]):
+                engine.predict(None,None,("ben2",))
+            self.assertNotIn("private", engine.gpu_error)
+            self.assertEqual(engine.gpu_stop, kind)
+            self.assertEqual(engine.used_devices, {"cpu"})
+
+    def test_planned_gpu_without_room_to_load_reports_cpu_execution(self):
+        roomy = Adapter(1, "GPU", 16384, 15000, 0, 0, device_free_mib=15000)
+        tight = replace(roomy, device_free_mib=4000)
+        engine = Models()
+        with patch("cutout.video_adapters", side_effect=[[roomy], [tight]]), \
+                patch.object(engine, "get") as get, patch("cutout.matte", return_value=object()):
+            engine.predict(None, None, ("ben2",))
+            get.assert_called_once_with("ben2", -1)
+            self.assertFalse(engine.gpu_error)
+            self.assertTrue(engine.gpu_shortfall)
+            self.assertEqual(engine.used_devices, {"cpu"})
+
+    def test_rotation_counts_mixed_devices_and_skipped_gpu_slot(self):
+        engine = Models()
+        gpu = Adapter(1, "GPU", 16384, 15000, 0, 0, device_free_mib=15000)
+        plan = plan_inference(("ben2", "u2"), [gpu], ram=15000, cores=8)
+        with patch.object(engine, "plan", return_value=replace(plan, rotate_gpu=True)), \
+                patch.object(engine, "_rotation_slot", side_effect=[(None, True), (gpu, True)]), \
+                patch.object(engine, "_current_budget", return_value=gpu), patch.object(engine, "get"), \
+                patch("cutout.matte", return_value=object()):
+            out = engine.predict_rotating([(None, None)], ("ben2", "u2"))
+        self.assertEqual(set(out[0]), {"ben2", "u2"})
+        self.assertTrue(engine.gpu_shortfall)
+        self.assertEqual(engine.used_devices, {"cpu", "gpu"})
+
     def test_live_gpu_budget_reports_new_task_headroom_and_cpu_fallback(self):
         probe = Adapter(1, "Test GPU", 16384, 15300, 0, 0, device_free_mib=15018)
         unknown = replace(probe, device_free_mib=None)

@@ -95,6 +95,31 @@ class ReviewTiming(unittest.TestCase):
                        dict(overlap_ms=5.1),dict(overlap_ms=None)]:
             self.assertEqual(self.save(**{**data,**change}),{"available":False})
 
+    def test_resources_only_for_current_batch_no_paths_or_driver_messages(self):
+        self.row.update(ocr_threads=8, ocr_memory="active", prefetched=4, same_page=2,
+                        overlap_ms=100, min_ram_mib=6200)
+        info = dict(start_ram_mib=9200, fast_ocr=True, prefetch_status="ready", prefetch_ram_skips=2,
+                    devices=["cpu","gpu"], gpu_shortfall=False, gpu_stop=None, ocr_fallback=None)
+        self.assertNotIn("resources",self.save())
+        report = self.save(resources={**info,"error":"private"})
+        self.assertEqual(report["resources"],info)
+        for field, invalid in (("devices",["private"]),("devices",["gpu","gpu"]),("devices",{}),
+                               ("fast_ocr",1),("gpu_shortfall",True),("ocr_fallback","private"),
+                               ("ocr_fallback","ram"),("prefetch_status","disabled"),("prefetch_status","private"),
+                               ("prefetch_ram_skips",3),("prefetch_ram_skips",True),("prefetch_ram_skips",1.2),
+                               ("start_ram_mib",True),("start_ram_mib",-1),("start_ram_mib","private")):
+            with self.subTest(field=field, invalid=invalid):
+                self.assertEqual(self.save(resources={**info,field:invalid}),{"available":False})
+        self.assertFalse(self.save(fallback=True, resources=dict(info, gpu_stop="private"))["available"])
+        for stop in ("budget","inference"):
+            self.assertEqual(self.save(fallback=True, resources=dict(info, gpu_stop=stop))["resources"]["gpu_stop"], stop)
+        for reason in ("init","unknown","ram"):
+            degraded = dict(info, ocr_fallback=reason, gpu_shortfall=True, start_ram_mib=None)
+            self.assertEqual(self.save(fallback=True, ocr_memory="fallback", resources=degraded)["resources"],degraded)
+        self.assertEqual(self.save(batch="other", resources=info),{"available":False})
+        for missing in (None,{},False,[],{"start_ram_mib":128}):
+            self.assertEqual(self.save(resources=missing),{"available":False})
+
     def test_malformed_profile_is_not_an_application_error(self):
         for changes in (dict(batch=None),dict(peak_mib=float("nan")),dict(size=123),dict(model="private"),
                         dict(pages=-1),dict(failed=True),dict(phases={"ocr":{}}),dict(wall_ms="private"),

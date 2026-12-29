@@ -35,8 +35,8 @@ import grid_tiles
 from classify import LABELS, classify  # noqa: E402
 import dataset as dataset_mod  # noqa: E402
 from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEMPLATES, Models,
-                    cutout_image, cutout_images, scale_box)
-from ocr_desc import get_ocr, limit_ocr_cpu, ocr_memory_mode, parse as parse_desc, parse_category
+                    OCR_BUFFER_MIN_MIB, allow_ocr_buffers, ocr_thread_budget, cutout_image, cutout_images, scale_box)
+from ocr_desc import get_ocr, limit_ocr_cpu, ocr_memory_mode, ocr_fallback_reason, parse as parse_desc, parse_category
 import ocr_museum
 import info_row
 import edu_review
@@ -311,14 +311,6 @@ class BatchTimes:
         return result
 
 
-def ocr_thread_budget(requested, mode, model, processors, available_mib):
-    """Reserve at least half the logical CPUs. Keep low-load and unknown hosts conservative."""
-    half = max(1, (processors or 2) // 2)
-    if requested and mode == "auto" and model != ASSISTED_MODE and (available_mib or 0) >= 4096:
-        return min(8, half)
-    return min(2, half)
-
-
 def cutout_threads(requested, model, plan, processors, available_mib):
     """Choose once before loading the model. A GPU fallback keeps its original budget."""
     if model == ASSISTED_MODE or (available_mib or 0) < 4096:
@@ -329,9 +321,16 @@ def cutout_threads(requested, model, plan, processors, available_mib):
     return 4
 
 
-def allow_ocr_buffers(threads, available_mib):
-    # Only the opt-in fast path can exceed two threads. Leave room for model loading.
-    return threads > 2 and (available_mib or 0) >= 6144
+def prefetch_status(plan, disabled, memory):
+    if disabled:
+        return "disabled"
+    if not plan or not plan.gpu_models:
+        return "cpu"
+    if memory is None:
+        return "unknown"
+    if memory < 4096:
+        return "ram"
+    return "ready" if plan.prefetch else plan.prefetch_block or "unknown"
 
 
 def can_share_page(args, plan, engine, decoded, ram):
@@ -340,7 +339,7 @@ def can_share_page(args, plan, engine, decoded, ram):
     return bool(args.fast_ocr and not args.cpu and args.mode == "auto" and args.model == "single_ben2"
                 and not (args.no_prefetch or args.defer_pages or args.reuse_subject)
                 and key == "D" and not error and data and data[0].width * data[0].height <= 3840 * 2160
-                and (ram or 0) >= 6144 and (os.cpu_count() or 0) >= 8
+                and (ram or 0) >= OCR_BUFFER_MIN_MIB and (os.cpu_count() or 0) >= 8
                 and ocr_memory_mode() == "active" and engine.warm_ben2_gpu(plan))
 
 
@@ -456,6 +455,7 @@ def main():
     if args.fast_cpu:
         print("CPU 抠图加速已启用（8 线程）" if threads == 8 else "未启用 CPU 抠图加速，沿用原设备和负载设置", flush=True)
     prefetch = plan.prefetch if plan and not args.no_prefetch and not limited else 0
+    prefetch_skips = 0
     warned_gpu = False
     reuse = bool(args.reuse_subject and plan and not limited and not plan.rotate_gpu and not assisted)
     subjects = OrderedDict()
@@ -493,8 +493,8 @@ def main():
                     icon,metrics = candidate,retry
             except (RuntimeError,MemoryError,ValueError) as problem:
                 metrics["retry_error"] = str(problem)
-        if engine.gpu_error and not warned_gpu:
-            print(f"  · {engine.gpu_error}。", flush=True)
+        if (engine.gpu_error or engine.gpu_shortfall) and not warned_gpu:
+            print("  · " + (engine.gpu_error or "加载时显存余量不足，部分推理改用 CPU") + "。", flush=True)
             warned_gpu = True
         safe = re.sub(r'[\\/:*?"<>|]', "_", (name or path.stem).strip()) or path.stem
         target = OUT / f"{safe}.png"
@@ -536,8 +536,13 @@ def main():
         times.prefetched += 1
         return decode(path, layout)
     def can_queue():
-        times.sample_ram(available_ram_mib())
-        return engine.can_prefetch()
+        nonlocal prefetch_skips
+        ram = available_ram_mib()
+        times.sample_ram(ram)
+        allowed = engine.can_prefetch(ram_mib=ram or 0)
+        if not allowed and not engine.gpu_error:
+            prefetch_skips += 1
+        return allowed
     def inline(path, layout):
         item = decode(path, layout)
         ram = available_ram_mib()
@@ -756,10 +761,14 @@ def main():
     print(f"主体处理 {counts['subjects']}，复用 {counts['reused']}，补算 {counts['retries']}，成品记录 {len(details)}")
     try:
         from hardware import process_peak_mib
-        profile = dict(**counts, **times.scheduling(), batch=meta.get("import_id"), peak_mib=process_peak_mib(),
+        resources = dict(start_ram_mib=available, fast_ocr=args.fast_ocr, ocr_fallback=ocr_fallback_reason(),
+                         prefetch_status=prefetch_status(plan, args.no_prefetch, memory),
+                         prefetch_ram_skips=prefetch_skips, devices=sorted(engine.used_devices),
+                         gpu_shortfall=engine.gpu_shortfall, gpu_stop=engine.gpu_stop)
+        profile = dict(resources=resources, **counts, **times.scheduling(), batch=meta.get("import_id"), peak_mib=process_peak_mib(),
                        wall_ms=times.ms(), first_ms=times.first, phases=times.summary(),
                        model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cutout_threads=threads, cpu=args.cpu or assisted,
-                       ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error),
+                       ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error or engine.gpu_shortfall),
                        failed=sum(bool(d.get("处理错误")) for d in details))
         with dataset_mod.atomic_path(OUT/"_timing.json") as tmp:
             tmp.write_text(json.dumps(profile,indent=2),encoding="utf-8")

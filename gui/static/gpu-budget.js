@@ -16,6 +16,25 @@
   let pending = false;
   let previous;
   let lastMethods = {};
+  const fast = document.getElementById('fastOcr');
+  const estimate = document.getElementById('ocrEstimate');
+  let budget;
+
+  function showEstimate() {
+    if (!fast || !estimate) return;
+    estimate.hidden = !fast.checked || fast.disabled;
+    if (estimate.hidden) return;
+    if (!budget) {
+      estimate.textContent = '正在核对系统内存，启动时再确定线程上限。';
+      return;
+    }
+    const {ram_mib: ram, threads, buffers} = budget;
+    const free = ram == null ? '内存余量未知' : '可用内存 ' + ram + ' MiB';
+    const state = threads <= 2 ? '保持低负载' : buffers ? '可复用缓冲' : '不足 6 GiB，暂不复用缓冲';
+    estimate.textContent = free + ' · 预计最多 ' + threads + ' 线程，' + state + '。启动时复核。';
+  }
+  fast?.addEventListener('change', showEstimate);
+  document.getElementById('runMode')?.addEventListener('change', showEstimate);
 
   const updateSelection = () => {
     picker.classList.toggle('gpu-budget-low', lastMethods[picker.value]?.status === 'low' && !picker.disabled);
@@ -70,11 +89,15 @@
       const response = await fetch('/api/gpu-budget', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
       if (!response.ok) throw new Error(`GPU budget HTTP ${response.status}`);
       const snapshot = await response.json();
-      const signature = JSON.stringify(snapshot);
+      budget = snapshot.fast_ocr;
+      showEstimate();
+      const signature = JSON.stringify([snapshot.gpu, snapshot.methods]);
       if (signature !== previous) render(snapshot.gpu, snapshot.methods);
       previous = signature;
     } catch {
       previous = undefined;
+      budget = undefined;
+      showEstimate();
       summary.textContent = '暂时无法读取最新显存余量，正在重试';
       summary.removeAttribute('title');
       lastMethods = {};

@@ -43,6 +43,7 @@ CALIBRATED_PEAK_MIB = {"single_ben2": 3642, "single_lite": 11336, "single_u2": 3
                        **dict.fromkeys(FUSION_MODES, 11344)}
 GPU_PRIORITY = ("lite", "ben2", "u2")
 CPU_CACHE_MIN_MIB = 4096
+OCR_BUFFER_MIN_MIB = 6144
 PARALLEL_RAM_MIN_MIB = 8192
 SHARED_GPU_LIMIT_MIB = 1024
 GPU_ROTATION_BATCH = 12
@@ -57,10 +58,23 @@ class InferencePlan:
     retain_models: bool = True
     reason: str = ""
     rotate_gpu: bool = False
+    prefetch_block: str = ""
 
     @property
     def device(self):
         return self.adapter.index if self.adapter else None
+
+
+def ocr_thread_budget(requested, mode, model, processors, available_mib):
+    """Reserve at least half the logical CPUs. Keep low-load and unknown hosts conservative."""
+    half = max(1, (processors or 2) // 2)
+    if requested and mode == "auto" and model != ASSISTED_MODE and (available_mib or 0) >= CPU_CACHE_MIN_MIB:
+        return min(8, half)
+    return min(2, half)
+
+
+def allow_ocr_buffers(threads, available_mib):
+    return threads > 2 and (available_mib or 0) >= OCR_BUFFER_MIN_MIB
 
 
 def memory_reserve(adapter):
@@ -119,10 +133,12 @@ def plan_inference(keys, adapters, *, cpu=False, fusion_gpu=True, ram=None, core
     if not gpu:
         return InferencePlan(retain_models=retain, reason="可用显存预算不足以加载所选模型")
     # One decoded screenshot ahead is enough to overlap OCR and bound its RAM use.
-    parallel = ram is not None and ram >= PARALLEL_RAM_MIN_MIB and cores >= 8
+    block = ("unknown" if ram is None else "ram" if ram < PARALLEL_RAM_MIN_MIB
+             else "cores" if cores < 8 else "")
+    parallel = not block
     rotate = sum(budgets[key] for key in gpu) > remaining
     return InferencePlan(gpu, adapter, int(parallel), parallel and len(gpu) < len(keys) and not rotate,
-                         retain, rotate_gpu=rotate)
+                         retain, rotate_gpu=rotate, prefetch_block=block)
 
 
 def scale_box(img, box, ref_size):
@@ -178,6 +194,9 @@ class Models:
         self.plans = {}
         self.gpu_disabled = set()
         self.gpu_error = ""
+        self.gpu_shortfall = False
+        self.gpu_stop = None
+        self.used_devices = set()
 
     def plan(self, keys):
         if keys not in self.plans:
@@ -203,19 +222,24 @@ class Models:
         model = self.get(key, device)
         if loaded_adapter is not None and not budget_healthy(self._current_budget(loaded_adapter)):
             raise MemoryError("模型加载后显存余量不足")
-        return matte(img, box, model, pad_ratio=pad_ratio)
+        result = matte(img, box, model, pad_ratio=pad_ratio)
+        self.used_devices.add("cpu" if device == -1 else "gpu")
+        return result
 
     def _current_budget(self, planned):
         return next((a for a in adapter_snapshot() if (a.index, a.luid) == (planned.index, planned.luid)), None)
 
-    def _stop_gpu(self, reason):
+    def _stop_gpu(self, reason, *, failure=None):
         self.gpu_error = reason
+        self.gpu_stop = "inference" if failure is not None and not isinstance(failure, MemoryError) else "budget"
         for key, device in tuple(self.devices.copy().items()):
             if device != -1:
                 self._drop(key)
 
-    def can_prefetch(self):
-        return not self.gpu_error and (available_ram_mib() or 0) >= PARALLEL_RAM_MIN_MIB
+    def can_prefetch(self, *, ram_mib=None):
+        if ram_mib is None:
+            ram_mib = available_ram_mib()
+        return not self.gpu_error and (ram_mib or 0) >= PARALLEL_RAM_MIN_MIB
 
     def warm_ben2_gpu(self, plan):
         """Same-image OCR may overlap a warm GPU session, never model loading."""
@@ -262,6 +286,7 @@ class Models:
                 break
             slot, cold = self._rotation_slot(key, plan.adapter, budgets)
             if slot is None:
+                self.gpu_shortfall = True
                 # Free this job's reservations before handing this model to the CPU.
                 self._drop(key)
                 continue
@@ -271,12 +296,13 @@ class Models:
                     if not budget_healthy(current):
                         raise MemoryError("运行时显存余量不足")
                     if cold and current.free_mib < budgets[key] + memory_reserve(current):
+                        self.gpu_shortfall = True
                         break
                     results[index][key] = self._predict(img, box, key, plan.device, pad_ratio,
                                                         plan.adapter if cold else None)
                     cold = False
                 except Exception as exc:
-                    self._stop_gpu(f"{key} 的 GPU 推理中断（{exc}），剩余推理改用 CPU")
+                    self._stop_gpu(f"{key} 的 GPU 推理中断（{type(exc).__name__}），剩余推理改用 CPU", failure=exc)
                     break
                 if not budget_healthy(self._current_budget(plan.adapter)):
                     self._stop_gpu("推理后出现显存压力，剩余推理改用 CPU")
@@ -320,13 +346,14 @@ class Models:
                     break
                 cold = self.devices.get(key) != plan.device
                 if cold and current.free_mib < budgets[key] + memory_reserve(current):
+                    self.gpu_shortfall = True
                     self.gpu_disabled.add(key)
                     continue
                 try:
                     results[key] = self._predict(img, box, key, plan.device, pad_ratio,
                                                  plan.adapter if cold else None)
                 except Exception as exc:
-                    self._stop_gpu(f"{key} 的 DirectML 推理失败（{type(exc).__name__}），改用 CPU")
+                    self._stop_gpu(f"{key} 的 DirectML 推理失败（{type(exc).__name__}），改用 CPU", failure=exc)
                     break
                 if not budget_healthy(self._current_budget(plan.adapter)):
                     self._stop_gpu("推理后出现显存压力，剩余模型改用 CPU")

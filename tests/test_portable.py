@@ -13,19 +13,77 @@ PORTABLE = runpy.run_path(str(ROOT / "packaging" / "portable.py"))
 STEM = PORTABLE["STEM"]
 
 
-def fixture(directory, extra=None):
+def fixture(directory, extra=None, *, files=0):
     archive = directory / (STEM + ".zip")
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr("CutoutLab.exe", b"test stub")
         z.writestr("先看我.txt", "便携版")
         z.writestr("app/tools/maintenance.ps1", b"# placeholder")
+        for i in range(files):
+            z.writestr(f"app/samples/{i}.txt", b"padding")
         if extra:
             z.writestr(extra, b"invalid")
     archive.with_suffix(".zip.sha256").write_text(PORTABLE["sha256"](archive), encoding="utf8")
     return archive
 
 
+def extract_while_locked(root, cmd, *, release=True):
+    """Hold the staging directory open without FILE_SHARE_DELETE until the first rename."""
+    import ctypes as c
+    import time
+    from ctypes import wintypes as w
+
+    dll = c.WinDLL("kernel32", use_last_error=True)
+    open_dir = dll.CreateFileW
+    open_dir.restype = w.HANDLE
+    open_dir.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
+    dll.CloseHandle.argtypes = (w.HANDLE,)
+    with subprocess.Popen(cmd) as child:
+        handle = None
+        until = time.monotonic() + 30
+        try:
+            while child.poll() is None and time.monotonic() < until:
+                staging = next(root.glob("cl-????????????"), None)
+                if staging:
+                    handle = open_dir(str(staging), 0x80000000, 3, None, 3, 0x02000000, None)
+                    if handle == c.c_void_p(-1).value:
+                        handle = None
+                        raise c.WinError(c.get_last_error())
+                    break
+                time.sleep(0.002)
+            assert handle, "missed staging"
+            marker = staging/"app/.portable-release"
+            while not marker.exists() and child.poll() is None and time.monotonic() < until:
+                time.sleep(0.01)
+            assert marker.exists(), "did not reach commit"
+            if not release:
+                return child.wait(timeout=10)
+            time.sleep(0.4)
+        finally:
+            if handle:
+                dll.CloseHandle(handle)
+            if child.poll() is None:
+                child.wait(timeout=15)
+    return child.returncode
+
+
 class PortableTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires Windows file sharing")
+    def test_final_rename_retries_only_transient_locks(self):
+        for release in (True, False):
+            with self.subTest(release=release), tempfile.TemporaryDirectory(prefix="解压占用 ") as tmp:
+                root = Path(tmp)
+                fixture(root, files=512)
+                PORTABLE["build"](root, "1.0.0")
+                cmd = [root / (STEM + ".exe"), "--extract-only"]
+                result = extract_while_locked(root, cmd, release=release)
+                self.assertEqual(result, 0 if release else 1)
+                dest = root / "CutoutLab-1.0.0"
+                self.assertEqual(dest.exists(), release)
+                self.assertEqual(len(list(root.glob("cl-*"))), 0 if release else 1)
+                if release:
+                    self.assertEqual((dest/"app/samples/511.txt").read_bytes(), b"padding")
+
     def test_invalid_input_is_rejected_before_compilation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

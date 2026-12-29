@@ -13,6 +13,13 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.4 批处理资源与回退提示
+
+- `test_page_schedule`、`test_capture_sessions`、`test_cutout_regressions` 分别检查启动预算、动态跳过预取、实际推理设备和内存回退。覆盖计划使用 GPU 但临加载预算下降、轮换中部分使用 CPU、读数缺失和缓冲初始化失败。
+- `test_review_timing` 检查旧记录可读、批次不符和非法值拒绝、路径与驱动原文不返回。运行 `tests/verify_recording_ui.py --mp4` 可用合成视频复核加速提示、模式切换与选帧。需要本机 Edge、Playwright 和 FFmpeg。
+- 实包复测请固定图片顺序、模型、尺寸、线程和后台负载。记录每轮启动及调度时可用内存、设备、预取、缓冲状态、阶段重叠与总用时。核对实际处理集合、失败数、字段、图标与推荐结果。设置相同也可能走不同路径，不能只用两次总用时推算版本提速。
+- Windows 的 `test_portable` 用真实只读目录句柄模拟占用。短时占用解除后应完成解压，持续占用应在有限等待后安全退出，已有目录与用户文件必须保留。
+
 ## v1.10.3 按需补库
 
 - `tests/test_library_workflow.py` 使用临时图库检查原图变化、跨批次、过期修订、同图、近名、同编号同尺寸、不同笔画、别名与版本冲突。核对导入预览不会绑定，拒绝改写目标、索引与操作类型。

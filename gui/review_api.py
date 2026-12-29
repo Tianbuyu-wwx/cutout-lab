@@ -85,6 +85,30 @@ def current_timing():
                     or (result["prefetched"] and not result["prefetch"])
                     or result["overlap_ms"] > result["wall_ms"]):
                 return None
+        if "resources" in data:
+            info = data["resources"]
+            if not isinstance(info, dict):
+                return None
+            start = number(info["start_ram_mib"], True)
+            skips = number(info["prefetch_ram_skips"])
+            status = info["prefetch_status"]
+            reason = info["ocr_fallback"]
+            if (type(info["fast_ocr"]) is not bool
+                    or type(info["gpu_shortfall"]) is not bool
+                    or info["devices"] not in ([], ["cpu"], ["gpu"], ["cpu", "gpu"])
+                    or info["gpu_stop"] not in (None, "budget", "inference")
+                    or (info["gpu_shortfall"] or info["gpu_stop"] is not None) != data["fallback"]
+                    or (start is not None and type(start) is not int)
+                    or reason not in (None, "init", "ram", "unknown")
+                    or (reason is not None) != (result["ocr_memory"] == "fallback")
+                    or status not in ("ready", "disabled", "unknown", "ram", "cpu", "cores")
+                    or (status == "ready") != bool(result["prefetch"])
+                    or type(skips) is not int or (skips and not result["prefetch"])
+                    or skips + result["prefetched"] > max(0, result["pages"] - 1)):
+                return None
+            result["resources"] = {k:info[k] for k in ("start_ram_mib", "fast_ocr", "ocr_fallback",
+                                                       "prefetch_status", "prefetch_ram_skips",
+                                                       "devices", "gpu_shortfall", "gpu_stop")}
         return dict(available=True,phases=phases,model=data["model"],fallback=data["fallback"],
                     first_ms=number(data.get("first_ms"),True),peak_mib=number(data.get("peak_mib"),True),**result)
     except (KeyError,ValueError,AttributeError,TypeError,OSError,OverflowError,RecursionError):

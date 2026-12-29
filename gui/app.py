@@ -44,6 +44,7 @@ import originals
 from config_io import ConfigError, capture_update, read_config, write_config
 from cutout import (ASSISTED_MODE, DEFAULT_FUSION_MODE, DEFAULT_OUTPUT_SIZE, GPU_ROTATION_BATCH, MODES, OUTPUT_SIZES,
                     SHARED_GPU_LIMIT_MIB, TEMPLATES, adapter_snapshot, align_icon_alpha,
+                    ocr_thread_budget, allow_ocr_buffers,
                     healthy_inference_adapter, memory_reserve, model_box, model_memory_profile, plan_inference,
                     recover_crop_alpha, refine_assisted, template_box)
 from gui import processes
@@ -1512,7 +1513,10 @@ def api_gpu_budget():
         methods[mode] = {"required_mib": needed, "resident_mib": sum(budgets), "peak_mib": model_peaks.get(mode),
                          "status": status, "detail": detail}
 
-    response = jsonify({"gpu": gpu, "methods": methods})
+    threads = ocr_thread_budget(True, "auto", "single_ben2", os.cpu_count(), ram)
+    response = jsonify({"gpu": gpu, "methods": methods,
+                        "fast_ocr": {"ram_mib": ram, "threads": threads,
+                                     "buffers": allow_ocr_buffers(threads, ram)}})
     response.headers["Cache-Control"] = "no-store"
     return response
 

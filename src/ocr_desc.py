@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _ocr = None
 _ocr_cpu_threads = None
 _arena = "off"
+_fallback_reason = None
 SECTION_WORDS = ("获得途径", "获取途径", "获得方式", "来源")
 TAG_WORDS = ("食材", "材料", "调料", "道具", "家具")
 
@@ -56,7 +57,8 @@ def split_tags(line: str):
 
 def limit_ocr_cpu(threads, *, reuse_memory=False):
     """Select CPU session limits before initializing OCR in a batch worker."""
-    global _ocr_cpu_threads, _ocr, _arena
+    global _ocr_cpu_threads, _ocr, _arena, _fallback_reason
+    _fallback_reason = None
     enabled = bool(reuse_memory and threads and threads > 2)
     if threads != _ocr_cpu_threads or enabled != (_arena in ("ready", "active")):
         # A reused worker must not report a limit that differs from its existing sessions.
@@ -70,11 +72,17 @@ def ocr_memory_mode():
     return "off" if _arena == "ready" else _arena
 
 
+def ocr_fallback_reason():
+    return _fallback_reason if _arena == "fallback" else None
+
+
 def get_ocr():
-    global _ocr, _arena
+    global _ocr, _arena, _fallback_reason
     if _arena in ("ready", "active"):
         from hardware import available_ram_mib
-        if (available_ram_mib() or 0) < 4096:
+        remaining = available_ram_mib()
+        if (remaining or 0) < 4096:
+            _fallback_reason = "unknown" if remaining is None else "ram"
             # Drop the reusable buffers once, without oscillating on subsequent crops.
             _ocr = None
             _arena = "fallback"
@@ -104,6 +112,7 @@ def get_ocr():
                 except Exception:
                     if _arena != "ready":
                         raise
+                    _fallback_reason = "init"
                     _arena = "fallback"
                 # Retry outside the exception handler so partially built sessions are freed.
                 if _ocr is None:
