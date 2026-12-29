@@ -66,6 +66,17 @@ class LibraryMatchTests(unittest.TestCase):
             shared=self.refs+[item("同图不同物",self.red)]
             self.assertEqual(match(self.red,shared,ev)["status"],"ambiguous")
 
+    def test_personal_records_with_exact_title_and_icon_are_not_recommended(self):
+        from library_verify import Verifier
+        original=match(self.red,self.refs,self.ev)
+        self.assertEqual(original["status"],"candidate")
+        for key in (dict(收藏栏=True), dict(标签页="收藏纪录"), dict(证据页=[{},dict(收藏栏=True)])):
+            row={**self.ev,**key}
+            result=match(self.red,self.refs,row,verified_title="红果")
+            self.assertEqual(result["status"],"insufficient")
+            self.assertEqual(result["candidates"],[])
+            self.assertEqual(Verifier.verify(None,row,{},original)["status"],"insufficient")
+
     def test_reread_never_authenticates_even_an_exact_icon(self):
         from library_verify import Verifier
         original = match(self.red, self.refs, self.ev)

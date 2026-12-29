@@ -26,6 +26,8 @@ def card_for(row, saved):
     from gui import field_api
     item = review.card(row, dataset.DATA, proofdata.flags_of(row))
     item["title_issue"] = field_api.title_issue(row)
+    if row.get("收藏栏") and not row.get("证据页"):
+        item["collection"] = True
     old = saved.get(item["id"])
     item["status"] = "已确认" if old == item["rev"] else "需重核" if old else "待校对"
     item["assisted"] = (row.get("cutout") or {}).get("method") == "assist_cpu"
@@ -353,6 +355,16 @@ def register(app, send_original, invalidate):
             try:
                 blob=field_api.field_evidence.read_bytes(pages[i],rows)
                 with Image.open(io.BytesIO(blob)) as im:
+                    if request.args.get("collection") == "1":
+                        if not row.get("收藏栏") or row.get("证据页") or not row.get("原图摘要"):
+                            return "收藏栏不可用", 404
+                        band = im.crop((0, round(im.height*.68), im.width, im.height))
+                        buf = io.BytesIO()
+                        band.convert("RGB").save(buf, format="PNG")
+                        buf.seek(0)
+                        response = send_file(buf, mimetype="image/png", max_age=0)
+                        response.cache_control.no_store = True
+                        return response
                     if request.args.get("full")=="1" and im.format in ("JPEG","PNG","WEBP"):
                         return send_file(io.BytesIO(blob),mimetype=Image.MIME[im.format],max_age=0)
                     im.thumbnail((1400,1400),Image.Resampling.LANCZOS)

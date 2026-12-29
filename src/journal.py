@@ -79,7 +79,11 @@ def join_pages(rows, join):
         number, name = row.get("编号"), row.get("名称")
         category = row.get("类别") or row.get("大类") or ""
         issues = row.setdefault("疑点", [])
-        if not name or not number or name.startswith("未命名") or row.get("处理错误"):
+        if row.get("收藏栏") or row.get("标签页") in ("收藏纪录", "未解锁"):
+            # Even a matching name and number cannot turn a non-content page
+            # into a source or the primary icon for an encyclopedia entry.
+            key = index
+        elif not name or not number or name.startswith("未命名") or row.get("处理错误"):
             issues.append("身份待确认")
             key = index
         elif not category and row.get("版式") and row.get("id"):

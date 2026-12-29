@@ -201,6 +201,9 @@ class Verifier:
         return checked
 
     def verify(self, row, ft, original_result, edited=False):
+        if lm.has_collection(row):
+            return (_block(original_result, "个人纪录不参与推荐")
+                    if original_result["status"] == "candidate" else original_result)
         if lm.has_reread(row):
             return (_block(original_result, "字形复读仅供校对，请按原图确认身份")
                     if original_result["status"] == "candidate" else original_result)

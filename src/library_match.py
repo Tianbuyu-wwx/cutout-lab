@@ -139,6 +139,11 @@ def _conflicts(evidence, row):
     return problems
 
 
+def has_collection(row):
+    return any(p.get("收藏栏") or p.get("标签页") == "收藏纪录"
+               for p in (row, *(row.get("证据页") or [])) if isinstance(p, dict))
+
+
 def has_reread(row):
     return bool(row.get("字形复读") or row.get("名称来源") == "OCR 字形复读"
                 or any(p.get("字形复读") for p in row.get("证据页") or []))
@@ -165,6 +170,8 @@ def match(query, references, evidence=None, *, verified_title=""):
         return {"status": status, "reason": reason, "issues": list(issues),
                 "candidates": candidates, "ratio": ratio}
 
+    if has_collection(evidence):
+        return result("insufficient", "个人纪录不参与推荐，请改用基础信息或万象科普页")
     if feature["issues"]:
         return result("poor", "请先检查图片：" + "、".join(feature["issues"]), feature["issues"])
     index = prepare_references(references)

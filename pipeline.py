@@ -632,6 +632,8 @@ def main():
                     "_ts": ts.isoformat() if ts else None,
                     "cutout": metrics, "首次获得文案": "", "匹配方式": "",
                 })
+                if md.get("收藏栏"):
+                    details[-1]["收藏栏"] = True
                 if md.get("标签页") == "基础信息":
                     times.run("info_row", info_row.record, img, details[-1])
                 elif md.get("标签页") == "万象科普":

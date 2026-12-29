@@ -1,9 +1,9 @@
-"""万象馆图鉴版式的 OCR：左上标题区 + 底部两个标签页。
+"""万象馆图鉴版式的 OCR：左上标题区 + 底部页签。
 
 为什么不用整条 OCR：这两块都是"又宽又矮"的横条，整条喂进去会被降采样到认不出。
 所以按模板切成小框分别识别，坐标都是原图绝对坐标，校对页可以直接裁图对照。
 
-两个场景（靠"有没有 学名"判断，不看按钮亮度——按钮会同时亮）：
+通用资料分两种。收藏纪录仅在本机回看原图，个人数据不写入资料栏。
   基础信息  地区/出没地/活跃季节/出没时间/活跃天气 + 一句注解
   万象科普  学名 + 科普正文（长文可能跨两张截图，由 pipeline 负责拼接）
 """
@@ -563,6 +563,59 @@ def infer_kind(img):
     return ""
 
 
+def _collection_selected(img):
+    """A hovered tab also lights up. Check the small marker above the tab."""
+    if img.width < 900 or abs(img.width / img.height - 16/9) > .02:
+        return False
+    box = scale_box(img, (0, 990, 1050, 1080), TPL["ref_size"])
+    strip = np.asarray(img.crop(box).convert("L").resize((1050, 90), Image.Resampling.BILINEAR))
+    left, middle, right = (np.mean(strip[4:26, x-17:x+17] > 210) for x in (303, 598, 893))
+    return (left < .06 and right < .06 and .10 < middle < .38
+            and np.mean(strip[36:85, 478:718] > 210) > .45)
+
+
+def _locked_education(img, lines):
+    """The centered unlock message can otherwise span two basic table cells."""
+    if len(lines) != 1:
+        return False
+    line = lines[0]
+    text = re.sub(r"\s+", "", line["text"])
+    return (bool(re.fullmatch(r"完成万象馆捐赠手续后将解锁更多内容[。！!]?", text))
+            and .75 <= line.get("top", 0) / img.height <= .93
+            and .26 <= line.get("left", 0) / img.width < .50
+            and .50 < line.get("right", 0) / img.width <= .74)
+
+
+def _collection_page(img, title, title_lines, lines):
+    """Keep personal catch statistics out of both the five-column table and article."""
+    # The two wide OCR crops can miss a character at their shared boundary.
+    # Trust only a row of distinct headings. A mention in prose is not a header.
+    band = [line for line in lines if .73 <= line.get("top", 0) / img.height <= .87]
+    headers = 0
+    for line in band:
+        text = re.sub(r"\s+", "", line["text"])
+        if len(text) > 32 or not re.match(r"^(首次捕获|累[积计]捕获|最佳捕获|最佳[纪记]录时间)", text):
+            continue
+        row = sorted((other for other in band if abs(other["top"] - line["top"]) < img.height*.016),
+                     key=lambda x:x["left"])
+        combined = re.sub(r"\s+", "", "".join(part["text"] for part in row))
+        if len(combined) <= 36:
+            headers = max(headers, sum(bool(re.search(pattern, combined)) for pattern in
+                                      ("首次捕获", "累[积计]捕获", "最佳捕获", "最佳[纪记]录时间")))
+    selected = _collection_selected(img)
+    if not selected and headers < 2:
+        return None
+    known = bool(selected and headers >= 3 and (title.get("编号") or title.get("名称")))
+    result = dict(title)
+    result.update(标签页="收藏纪录" if known else "未知页", 收藏栏=True,
+                  _lines=title_lines, 类别=infer_kind(img))
+    if not result.get("名称") and result.get("编号"):
+        result["名称"] = "未命名" + result["编号"]
+    note = "个人收藏纪录" if known else "疑似收藏纪录，页签待核"
+    result["备注"] = "。".join(filter(None, [title.get("备注"), note+"，请另用基础信息或万象科普页填写资料"]))
+    return result
+
+
 def parse(img: Image.Image) -> dict:
     """返回字段 + _lines（原图绝对坐标，供校对页裁图）。
 
@@ -576,6 +629,19 @@ def parse(img: Image.Image) -> dict:
     else:
         edu, edu_lines = parse_edu(img)
 
+    # Check before the article length heuristic. On a basic-tab shortcut there
+    # are no article lines, so check the actual column headers below instead.
+    if _locked_education(img, edu_lines):
+        locked = dict(title, 标签页="未解锁", 类别=infer_kind(img), _lines=title_lines)
+        if not locked.get("名称") and locked.get("编号"):
+            locked["名称"] = "未命名" + locked["编号"]
+        locked["备注"] = "。".join(filter(None, [title.get("备注"), "科普未解锁，请解锁后补拍"]))
+        return locked
+    if edu_lines:
+        record = _collection_page(img, title, title_lines, edu_lines)
+        if record:
+            return record
+
     # A shifted basic page can put all five headers in the long-text band.
     table = (not edu["学名"] and len(edu["科普"]) > 60 and any("".join(l["text"].split()) == "".join(INFO_FIELDS)
                                     for l in edu_lines))
@@ -588,6 +654,10 @@ def parse(img: Image.Image) -> dict:
         info, info_lines = {k: "" for k in INFO_FIELDS} | {"简介": ""}, []
     else:
         info, info_lines = parse_info(img)
+        if not edu_lines or info_lines:
+            record = _collection_page(img, title, title_lines, info_lines)
+            if record:
+                return record
 
     has_edu = bool(edu["学名"]) or len(edu["科普"]) > 60
     has_info = any(info[k] for k in INFO_FIELDS)

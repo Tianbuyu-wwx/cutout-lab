@@ -233,15 +233,21 @@
     $('issueText').hidden=!hints;
     $('issueText').textContent=hints;$('issueText').title=hints;
     const data=textFields(r);
+    if(r.collection){
+      const privateNote=node('div','','entryActions');
+      privateNote.append(node('small','仅供本机核对。个人纪录未填入通用资料，请另选基础或科普页。','attention'));
+      button(privateNote,'查看收藏栏原图',()=>openImg(rawURL(r,0)+'?collection=1')).id='viewCollection';
+      fields.append(privateNote);
+    }
     if(r.has_draft&&!dirty())button(fields,'查看未保存草稿',()=>tools.recover(r),'recoverDraft');
     editField(...data[0]);
     const lookup=node('div','','libraryActions');
     const match=button(lookup,'查相似图',()=>openLibrary('match'));
     match.id='libraryMatch';
-    match.disabled=!hasIcon(r)&&!r.binding;
+    match.disabled=r.collection||(!hasIcon(r)&&!r.binding);
     const add=button(lookup,'加入素材库',()=>openLibrary('add'));
     add.id='libraryAdd';
-    add.disabled=r.status!==ACCEPTED||!hasIcon(r);
+    add.disabled=r.collection||r.status!==ACCEPTED||!hasIcon(r);
     add.title=add.disabled?'请先核对并确认当前条目':'选择当前成品作为参考图';
     if(r.binding)lookup.append(node('small',(r.binding.stale?'关联需复核 · ':'已关联 · ')+(r.binding.name||'物品已更改'),r.binding.stale?'attention':'good'));
     fields.append(lookup);

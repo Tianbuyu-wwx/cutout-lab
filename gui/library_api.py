@@ -294,6 +294,10 @@ def _search(data, evidence_icons):
         if rid not in ids:
             continue
         rev = review.revision(row, dataset.DATA)
+        if library_match.has_collection(row):
+            results.append(dict(id=rid, rev=rev, status="insufficient", candidates=[], ratio=None,
+                                reason="个人纪录不参与推荐，请改用基础信息或万象科普页", issues=[]))
+            continue
         try:
             tick = perf_counter()
             feature = _FEATURES.extract(icon(row))
@@ -605,6 +609,8 @@ def decision(data, invalidate):
         invalidate()
         return {"ok":True}
     rows = selected(data.get("rows"), confirmed=op in ("new","sample"))
+    if op in ("new", "sample", "bind", "name") and any(map(library_match.has_collection, rows)):
+        raise ValueError("个人纪录不能作为素材依据，请另用基础信息或万象科普页")
     if len(rows) != 1 and op != "name":
         raise ValueError("请一次只操作一个物品")
     row = rows[0]

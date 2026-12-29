@@ -82,6 +82,23 @@ class LibraryFlow(unittest.TestCase):
             ("new", dict(name="鱼乙", png=buf.getvalue()))], store.snapshot()["revision"])["results"][0]
 
 
+    def test_collection_not_a_reference_or_group_vote(self):
+        item=self.setup_gallery()
+        self.rows[0].update(收藏栏=True,标签页="收藏纪录")
+        dataset.save(self.rows, [], backup_first=False, import_id=uuid4().hex)
+        app._proof_cache["rows"]=None
+        before=self.snapshot()
+        self.confirm("a")
+        search=self.post("library/search",ids=["a"])
+        self.assertFalse(search["groups"])
+        result,=search["results"]
+        self.assertEqual(result["status"],"insufficient")
+        self.assertEqual(result["candidates"],[])
+        for op in ("new","sample","bind","name"):
+            denial=self.decide(op,"a",400,scan=search,item_id=item["item_id"],name="示例")
+            self.assertIn("个人纪录",denial["error"])
+        self.assertEqual(self.snapshot(),before)
+
     def pose_source(self, name="草鱼", color=(230, 20, 15), delta=0):
         path = self.base/"poses"
         path.mkdir(exist_ok=True)

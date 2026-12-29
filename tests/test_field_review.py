@@ -45,6 +45,81 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(result["raw"][0]["field"],"名称")
         self.assertEqual(result["raw"][-1]["field"],"获得途径")
 
+    @staticmethod
+    def record_image(active=True):
+        im=Image.new("RGB",(2560,1440),"#85b4c6")
+        # A hover also brightens the pill. Only selection has the light rim above it.
+        im.paste("#fffce3",(460,1020,733,1082))
+        if active:
+            im.paste("#fffce3",(584,998,612,1004))
+        return im
+
+    def test_personal_record_requires_marker_header_and_identity(self):
+        def parse(image, header, number="042", name="示例"):
+            title=dict(名称=name,编号=number)
+            title_lines=[dict(text=name,field="名称",left=100,top=72,h=24,right=260)]
+            lines=[dict(top=1125,left=188,text=header),dict(top=1184,left=188,text="19.05.06 1,001 9.13厘")]
+            with patch.object(ocr_museum,"parse_title",return_value=(title,title_lines)), \
+                 patch("capture_watch.analyze",return_value="待核"), \
+                 patch.object(ocr_museum,"parse_edu",return_value=(dict(学名="",科普="私人资料"*20),lines)):
+                return ocr_museum.parse(image)
+        labels="首次捕获 累积捕获 佳捕获纪录 最佳记录时间"
+        on,off=self.record_image(),self.record_image(False)
+        for row,expected in [(parse(on,labels),"收藏纪录"),(parse(off,labels),"未知页"),
+                             (parse(on,labels,"",""),"未知页"),(parse(on,"首次捕获 累积捕获"),"未知页")]:
+            self.assertEqual(row["标签页"],expected)
+            self.assertTrue(row["收藏栏"])
+            for field in [*ocr_museum.INFO_FIELDS,"简介","科普","学名"]:
+                self.assertFalse(row.get(field))
+            self.assertEqual(len(row["_lines"]),1)
+            self.assertNotIn("9.13",str(row))
+        self.assertEqual(parse(off,"这里会说到首次捕获和最佳记录时间")["标签页"],"万象科普")
+        # The five basic headers, without readable values, already fall back to unknown.
+        empty_table=parse(off,"地区出没地活跃季节出没时间活跃天气")
+        self.assertEqual(empty_table["标签页"],"未知页")
+        self.assertNotIn("收藏栏",empty_table)
+        self.assertFalse(ocr_museum._collection_selected(Image.new("RGB",on.size,"white")))
+        self.assertFalse(ocr_museum._collection_selected(on.resize((1600,1100))))
+
+    def test_unlock_notice_is_not_table_data(self):
+        image=self.record_image(False)
+        label=dict(text="完成万象馆捐赠手续后将解锁更多内容",left=963,right=1557,top=1213)
+        for wrong in ([label,label],[dict(label,left=40)],[dict(label,text="学名 Test fish")],
+                      [dict(label,text="据说"+label["text"])],[]):
+            self.assertFalse(ocr_museum._locked_education(image,wrong))
+        with patch("capture_watch.analyze",return_value="待核"), \
+             patch.object(ocr_museum,"parse_title",return_value=(dict(名称="甲"),[])), \
+             patch.object(ocr_museum,"parse_edu",return_value=(dict(科普=label["text"],学名=""),[label])), \
+             patch.object(ocr_museum,"parse_info") as table:
+            row=ocr_museum.parse(image)
+        table.assert_not_called()
+        self.assertEqual(row["标签页"],"未解锁")
+        self.assertFalse(row.get("科普"))
+        self.assertNotIn("收藏栏",row)
+        self.assertNotIn(label["text"],str(row))
+
+    def test_record_from_individual_columns_never_becomes_basic(self):
+        lines=[dict(left=i*500,top=1128,text=text) for i,text in
+               enumerate(("首次捕获","累计捕获","最佳捕获记录","最佳纪录时间"))]
+        with patch("capture_watch.analyze",return_value="已收基础页"), \
+             patch.object(ocr_museum,"parse_title",return_value=(dict(编号="041"),[])), \
+             patch.object(ocr_museum,"parse_info",return_value=(dict.fromkeys(ocr_museum.INFO_FIELDS,"个人数据"),lines)):
+            row=ocr_museum.parse(self.record_image())
+        self.assertEqual(row["标签页"],"收藏纪录")
+        self.assertEqual(row["名称"],"未命名041")
+        self.assertNotIn("个人数据",str(row))
+
+    def test_private_page_cannot_change_primary_or_cross_page_evidence(self):
+        common=dict(编号="055",名称="示例",类别="鱼",版式="万象馆图鉴")
+        rows=[dict(common,id="r",标签页="收藏纪录",收藏栏=True,图标="r.png"),
+              dict(common,id="u",标签页="未知页",收藏栏=True),
+              dict(common,id="b",标签页="基础信息",地区="一区",图标="b.png"),
+              dict(common,id="e",标签页="万象科普",科普="示例描述")]
+        self.assertEqual(merge_museum_pages(rows),3)
+        self.assertEqual([x["id"] for x in rows],["r","u","b"])
+        self.assertEqual({x["id"] for x in rows[-1]["证据页"]},{"b","e"})
+        self.assertEqual(rows[-1]["地区"],"一区")
+
     def test_unknown_does_not_claim_collection(self):
         with patch.object(ocr_museum,"_read_box",return_value=[]),patch.object(ocr_museum,"get_ocr",return_value=None):
             row=ocr_museum.parse(Image.new("RGB",(1280,720)))
@@ -112,6 +187,23 @@ class ReviewTests(unittest.TestCase):
         resp=self.client.post("/api/review/"+route,json={**self.key,**args})
         self.assertEqual(resp.status_code,status,resp.data[:180])
         return resp.get_json()
+
+    def test_personal_band_uses_only_current_verified_pixels(self):
+        url="/api/review/0/page/0?collection=1&full=1"
+        self.assertEqual(self.client.get(url).status_code,404)
+        self.rows[0].update(收藏栏=True,标签页="收藏纪录")
+        self.write()
+        self.assertTrue(self.cards[0]["collection"])
+        self.assertNotIn("collection",self.cards[1])
+        response=self.client.get(url)
+        self.assertTrue(response.cache_control.no_store)
+        with Image.open(BytesIO(response.data)) as im:
+            self.assertEqual(im.size,(500,96))
+        Image.new("RGB",(500,300),"red").save(self.paths[0])
+        self.assertEqual(self.client.get(url).status_code,404)
+        self.rows[0].pop("原图摘要")
+        self.write()
+        self.assertEqual(self.client.get(url).status_code,404)
 
     def title_case(self):
         row=self.rows[0]
