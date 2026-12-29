@@ -845,6 +845,9 @@ def api_runall():
             args.append("--defer-pages")
         if d.get("fast_ocr") is True and mode == "auto" and model != ASSISTED_MODE:
             args.append("--fast-ocr")
+            if (d.get("dual_ocr") is True and model == "single_ben2"
+                    and not d.get("reuse_subject") and not d.get("defer_pages")):
+                args.append("--dual-ocr")
         if d.get("fast_cpu") is True and mode == "auto" and model == "single_ben2":
             args.append("--fast-cpu")
         if not cfg.get("parallel3", True):

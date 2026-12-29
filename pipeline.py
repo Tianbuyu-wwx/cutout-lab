@@ -36,7 +36,7 @@ from classify import LABELS, classify  # noqa: E402
 import dataset as dataset_mod  # noqa: E402
 from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEMPLATES, Models,
                     OCR_BUFFER_MIN_MIB, allow_ocr_buffers, ocr_thread_budget, cutout_image, cutout_images, scale_box)
-from ocr_desc import (get_ocr, limit_ocr_cpu, ocr_memory_mode, ocr_fallback_reason,
+from ocr_desc import (OcrPair, get_ocr, limit_ocr_cpu, ocr_memory_mode, ocr_fallback_reason,
                       detector_input_stats, parse as parse_desc, parse_category)
 import ocr_museum
 import info_row
@@ -217,8 +217,93 @@ def read_with_icon(path, decoded, read, infer):
         return pending.result(), icon
 
 
+def can_pair_ocr(args, plan, threads, count, ram):
+    """Keep small jobs, low memory, CPU inference and alternative modes unchanged."""
+    return bool(args.dual_ocr and args.fast_ocr and threads == 8 and count >= 32
+                and (ram or 0) >= 11 * 1024 and args.mode == "auto" and args.model == "single_ben2"
+                and not (args.cpu or args.no_prefetch or args.reuse_subject or args.defer_pages)
+                and plan and plan.prefetch and plan.gpu_models == ("ben2",) and not plan.rotate_gpu)
+
+
+def paired_images(files, layout, decode, read, stop_reason, times, pair):
+    """Only the caller commits or runs GPU work. Limit lookahead to two pages.
+
+    A rejected page retains its decoded image and its original digest. Drain
+    both readers before retrying it or handing off any unscheduled inputs.
+    """
+    from collections import deque
+    waiting = deque()
+    drain = []
+    submitted = 0
+
+    def prepare(path):
+        item = decode(path, layout)
+        key, _, data, error = item
+        if error is not None:
+            return item, None, "input"
+        if key != "D" or data[0].width * data[0].height > 3840 * 2160:
+            return item, None, "layout"
+        result = pair.run(read, path, item)
+        return (item, None, "read") if result[3] is not None else (item, result, None)
+
+    def fill(pool):
+        nonlocal submitted
+        while not times.dual_stop and submitted < len(files) and len(waiting) < 2:
+            times.dual_stop = stop_reason()
+            if times.dual_stop:
+                break
+            path = files[submitted]
+            waiting.append((path, pool.submit(prepare, path)))
+            if submitted:
+                times.prefetched += 1
+            submitted += 1
+
+    try:
+        try:
+            pair.start()
+        except MemoryError:
+            times.dual_stop = "ram"
+        except Exception:
+            times.dual_stop = "init"
+        if not times.dual_stop:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fill(pool)
+                while waiting:
+                    path, pending = waiting.popleft()
+                    item, result, reason = pending.result()
+                    # The consumer pulls exactly one result per input. Release the
+                    # sessions and merge counters before returning the final page.
+                    if reason or drain or not waiting:
+                        times.dual_stop = times.dual_stop or reason
+                        drain.append((path, item, result))
+                        continue
+                    times.dual_pages += 1
+                    fill(pool)
+                    yield path, result, None
+    finally:
+        pair.close()
+    for path, item, result in drain:
+        if result is not None:
+            times.dual_pages += 1
+        else:
+            result = read(path, item)
+        yield path, result, None
+
+
+def _merged_spans(spans):
+    # Simultaneous OCR calls can complete out of order. Count their union once.
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def overlap_ms(left, right):
-    """Intersect two chronological series of non-overlapping spans on the same clock."""
+    """Intersect two series of possibly overlapping spans on the same clock."""
+    left, right = _merged_spans(left), _merged_spans(right)
     i = j = 0
     overlap = 0
     while i < len(left) and j < len(right):
@@ -282,6 +367,8 @@ class BatchTimes:
         self.first = None
         self.prefetched = 0
         self.same_page = 0
+        self.dual_pages = 0
+        self.dual_stop = None
         self.min_ram = None
 
     def sample_ram(self, ram):
@@ -367,6 +454,7 @@ def main():
     ap.add_argument("--no-ocr-lookup", action="store_true", help="使用原始文字检测像素换算，供兼容性排查")
     ap.add_argument("--no-prefetch", action="store_true", help="停用下一页预读取")
     ap.add_argument("--fast-cpu", action="store_true", help="试用：自动 BEN2 在纯 CPU、至少 16 逻辑处理器和可用 8 GiB 内存时使用 8 线程")
+    ap.add_argument("--dual-ocr", action="store_true", help="试用双路文字识别，需同时开启 --fast-ocr，最多 8 线程")
     ap.add_argument("--fast-ocr", action="store_true", help="自动模式最多用 8 个 OCR 线程，超过 2 线程且可用内存至少 6 GiB 时复用推理缓冲区")
     args = ap.parse_args()
 
@@ -425,7 +513,8 @@ def main():
     ocr_threads = ocr_thread_budget(args.fast_ocr, args.mode, args.model, os.cpu_count(), available)
     progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
                               args.cpu, args.defer_pages, ocr_threads, 3] + (["fast_cpu"] if args.fast_cpu else [])
-                       + (["no_ocr_lookup"] if args.no_ocr_lookup else []))
+                       + (["no_ocr_lookup"] if args.no_ocr_lookup else [])
+                       + (["dual_ocr"] if args.dual_ocr else []))
     pending, ready, keys_by_path = [], {}, {}
     for f in files:
         try:
@@ -563,9 +652,32 @@ def main():
         staged_images = staged_cutouts(images, engine, args.model, args.size, read,
             lambda *a,**kw: times.run("rotate",cutout_images,*a,**kw))
     else:
-        images = prepared_images(pending, args.layout, prefetch, can_queue,
-                                 prepare=lambda p,l:(read(p,ahead(p,l)),None), inline=inline)
-        staged_images = ((path, prepared, icon) for path, (prepared, icon) in images)
+        def stop_reason():
+            ram = available_ram_mib()
+            times.sample_ram(ram)
+            if engine.gpu_error or engine.gpu_shortfall:
+                return "gpu"
+            if not engine.can_prefetch(ram_mib=ram or 0):
+                return "ram"
+            return None
+
+        def scheduled():
+            offset = 0
+            if can_pair_ocr(args, plan, ocr_threads, len(pending), memory):
+                print("双路文字识别试用 · 每路 4 线程，按输入顺序提交", flush=True)
+                for page in paired_images(pending, args.layout, decode, read, stop_reason, times, OcrPair()):
+                    offset += 1
+                    yield page
+                if times.dual_stop:
+                    print("已恢复单路文字识别，后续任务按原资源预算处理", flush=True)
+            elif args.dual_ocr:
+                times.dual_stop = "ineligible"
+            if offset < len(pending):
+                images = prepared_images(pending[offset:], args.layout, prefetch, can_queue,
+                                         prepare=lambda p,l:(read(p,ahead(p,l)),None), inline=inline)
+                for path, (prepared, icon) in images:
+                    yield path, prepared, icon
+        staged_images = scheduled()
     def with_history():
         for path in files:
             if path in ready:
@@ -776,6 +888,13 @@ def main():
                        model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cutout_threads=threads, cpu=args.cpu or assisted,
                        ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error or engine.gpu_shortfall),
                        failed=sum(bool(d.get("处理错误")) for d in details))
+        if args.dual_ocr:
+            profile["dual_ocr"] = dict(pages=times.dual_pages, stop=times.dual_stop or
+                                       (None if times.dual_pages else "ineligible"))
+            if times.dual_pages:
+                profile["prefetch"] = 2
+                if profile["ocr_memory"] == "off":
+                    profile["ocr_memory"] = "active"
         pixel_stats = detector_input_stats()
         if pixel_stats is not None:
             profile["ocr_pixels"] = pixel_stats

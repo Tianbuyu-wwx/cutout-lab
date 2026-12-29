@@ -64,6 +64,112 @@ class PageSchedule(unittest.TestCase):
             self.assertFalse(self.engine.can_prefetch(ram_mib=8191))
             self.assertTrue(self.engine.can_prefetch(ram_mib=8192))
 
+    def test_dual_requires_explicit_budget_and_a_large_batch(self):
+        self.args.dual_ocr=True
+        def eligible(threads=8,n=32,ram=11264,plan=self.plan):
+            return pp.can_pair_ocr(self.args,plan,threads,n,ram)
+        self.assertTrue(eligible())
+        for bad in [dict(threads=7),dict(n=31),dict(ram=11263),dict(ram=9216),dict(ram=None),dict(plan=None),
+                    dict(plan=cutout.InferencePlan()),dict(plan=cutout.InferencePlan(("ben2",),self.adapter,0))]:
+            self.assertFalse(eligible(**bad))
+        for name, value in (("dual_ocr",False),("fast_ocr",False),("no_prefetch",True),("cpu",True),
+                            ("mode","manual"),("model","single_lite"),("defer_pages",True),("reuse_subject",True)):
+            with patch.object(self.args,name,value):
+                self.assertFalse(eligible())
+
+    def pair(self):
+        self.enterContext(patch("hardware.available_ram_mib",return_value=12000))
+        self.enterContext(patch.object(ocr_desc,"_detector_input",None))
+        self.make=self.enterContext(patch.object(ocr_desc,"_cpu_engine",side_effect=[object(),object()]))
+        return pp.OcrPair()
+
+    def test_two_readers_own_sessions_order_and_cleanup(self):
+        pair=self.pair()
+        stats=pp.BatchTimes()
+        gate=threading.Barrier(2,timeout=5)
+        later=threading.Event()
+        readers={}
+        def read(path,item):
+            readers[path]=(threading.current_thread(),ocr_desc.get_ocr())
+            if path<2:
+                gate.wait()
+                if path==0:self.assertTrue(later.wait(5))
+                else:later.set()
+            return ("D",path,item[2],None)
+        batch=pp.paired_images(range(7),"auto",lambda p,l:self.item,read,lambda:None,stats,pair)
+        self.assertEqual([(p,v[1],icon) for p,v,icon in batch],[(n,n,None) for n in range(7)])
+        self.assertIsNot(readers[0][1],readers[1][1])
+        self.assertTrue(all(not worker.is_alive() for worker,_ in readers.values()))
+        self.assertEqual((stats.prefetched,stats.dual_pages,stats.dual_stop),(6,7,None))
+        self.assertEqual([c.args for c in self.make.call_args_list],[(4,True)]*2)
+        self.assertIsNone(pair.engines)
+        # A second call ending early must join even an already submitted page.
+        self.make.side_effect=[object(),object()]
+        readers.clear()
+        batch=pp.paired_images(range(70),"auto",lambda p,l:self.item,read,lambda:None,pp.BatchTimes(),pp.OcrPair())
+        self.assertEqual(next(batch)[0],0)
+        batch.close()
+        self.assertLessEqual(len(readers),3)
+        self.assertTrue(all(not worker.is_alive() for worker,_ in readers.values()))
+
+    def test_dual_counters_are_final_when_last_page_is_pulled(self):
+        # with_history pulls one result per pending input, without an extra next().
+        pair=self.pair()
+        stats=pp.BatchTimes()
+        with patch.object(ocr_desc,"_detector_input",ocr_desc._DetectorInput()), \
+             patch.object(ocr_desc._DetectorInput,"install"):
+            def read(path,item):
+                pair.pixels[0].converted=3
+                pair.pixels[1].converted=4
+                return item
+            pages=pp.paired_images(range(5),"auto",lambda p,l:self.item,read,lambda:None,stats,pair)
+            self.assertEqual([next(pages)[0] for _ in range(5)],list(range(5)))
+            self.assertIsNone(pair.engines)
+            self.assertEqual(ocr_desc.detector_input_stats(),dict(converted=7,fallback=False))
+            pages.close()
+            self.assertEqual(ocr_desc.detector_input_stats()["converted"],7)
+
+    def test_dual_stop_finishes_pending_and_retries_same_pixels_only_after_join(self):
+        pair=self.pair()
+        stats=pp.BatchTimes()
+        failed=[]
+        first=threading.current_thread()
+        versions=[("D",i,(object_with_size,1,[],str(i)),None)
+                  for i,object_with_size in enumerate([Image.new("RGB",(20,20)) for _ in range(4)])]
+        def read(path,item):
+            self.assertIs(item,versions[path])
+            if path==0 and threading.current_thread() is not first:
+                failed.append(path)
+                return ("D",0,None,"读取失败")
+            if path==0:self.assertIsNone(pair.engines)
+            return item
+        result=list(pp.paired_images(range(4),"auto",lambda p,l:versions[p],read,lambda:None,stats,pair))
+        self.assertEqual([(i,r[2][-1]) for i,r,_ in result],[(0,"0"),(1,"1")])
+        self.assertEqual((stats.dual_stop,stats.dual_pages,failed),("read",1,[0]))
+
+    def test_dual_low_memory_and_gpu_drop_never_submit_an_extra_page(self):
+        pair=self.pair()
+        for reason in ("ram","gpu"):
+            self.make.side_effect=[object(),object()]
+            stats=pp.BatchTimes()
+            decode=Mock(return_value=self.item)
+            seen=list(pp.paired_images(range(7),"auto",decode,lambda p,d:d,
+                                      Mock(side_effect=[None,None,reason]),stats,pp.OcrPair()))
+            self.assertEqual([p for p,_,_ in seen],[0,1])
+            self.assertEqual((decode.call_count,stats.dual_stop,stats.dual_pages),(2,reason,2))
+        for err,reason in [(MemoryError(),"ram"),(RuntimeError(),"init")]:
+            self.make.side_effect=[object(),err]
+            stats=pp.BatchTimes()
+            decode.reset_mock()
+            pair=pp.OcrPair()
+            self.assertFalse(list(pp.paired_images(range(8),"auto",decode,None,None,stats,pair)))
+            self.assertEqual(stats.dual_stop,reason)
+            decode.assert_not_called()
+            self.assertIsNone(pair.engines)
+
+    def test_ocr_overlap_deduplicates_two_lanes_and_out_of_order_completions(self):
+        self.assertEqual(pp.overlap_ms([(2,5),(1,6),(7,9),(0,3)],[(1,2),(4,8)]),4000)
+
     def test_plan_must_use_a_warm_healthy_gpu(self):
         self.assertTrue(self.eligible())
         for device in (None,-1,0):

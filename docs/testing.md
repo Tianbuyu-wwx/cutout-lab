@@ -13,6 +13,13 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.10 双路识别图鉴文字
+
+- `test_page_schedule` 验证会话隔离、线程预算、内存与 GPU 退出、乱序完成、同一像素重试、提前关闭和交集去重。`test_capture_sessions` 验证推理选项和降级。`test_cutout_regressions` 检查仅明确勾选才启动，`test_review_timing` 验证双路计数与退出原因。`verify_recording_ui.py` 覆盖界面开关的互斥与复位。
+- 在独立输出目录用相同清单、BEN2、分辨率和 `--fast-ocr`，交替运行旧版与加 `--dual-ocr` 的新版。每版至少三轮，记录实际双路数量、CPU 时间、整批和首张用时、单页 P95、内存峰值和显存余量。分开计算冷启动、预热及人工操作。
+- 按页面来源核对输入摘要、识别行、字段和合并归属。DirectML 重跑也可能造成图标像素波动，须比较同版重跑与跨版轮廓，检查差异最大的图片。漏页、错配或降质时不判提速通过。另测中断、续跑、损坏文件和混合输入。
+- 保持推理线程在空闲时休眠。试验比较了 ONNX Runtime 的[线程池配置](https://github.com/microsoft/onnxruntime/blob/v1.20.1/include/onnxruntime/core/session/onnxruntime_session_options_config_keys.h#L153-L158)与两路分配，发布版保留现有休眠策略。
+
 ## v1.10.9 旧版批次的误填检查
 
 - `test_field_review` 覆盖两种旧页面的定位、错行与正文反例、手动修订、合并页、过期请求、同名原图替换、批量确认及 Wiki 与纯图标交付。用保存过的字段原文比对当前值，核对旧工作包再次导入后的手改内容。

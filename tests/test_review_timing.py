@@ -76,6 +76,16 @@ class ReviewTiming(unittest.TestCase):
         for limit in (None, -1, 0, True, 4.0, "private", 3, 9):
             self.assertEqual(self.save(cutout_threads=limit), {"available":False})
 
+    def test_dual_report_is_optional_and_bounded_to_real_batch(self):
+        self.row.update(ocr_threads=8,model="single_ben2",prefetch=2,resumed=1)
+        self.assertNotIn("dual_ocr",self.save())
+        for count,reason in ((6,None),(2,"layout"),(2,"input"),(0,"ram"),(0,"init"),(5,"gpu")):
+            info=dict(pages=count,stop=reason)
+            self.assertEqual(self.save(dual_ocr=dict(info,secret="private"))["dual_ocr"],info)
+        for count,reason in ((7,None),(8,"input"),(1,"ineligible"),(1,"init"),(0,None),
+                             (True,"read"),(-1,"gpu"),(1,"private")):
+            self.assertEqual(self.save(dual_ocr=dict(pages=count,stop=reason)),dict(available=False))
+
     def test_buffer_reuse_reports_only_valid_runtime_states(self):
         self.assertNotIn("ocr_memory",self.save())
         for state in ("off","active","fallback"):

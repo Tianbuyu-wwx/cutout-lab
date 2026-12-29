@@ -95,6 +95,13 @@ async function batchReceipt(host){
         (p.ocr_memory?' · OCR 缓冲复用'+({active:'已启用',off:'未启用',fallback:'已回退'})[p.ocr_memory]:''));
       message('总用时 '+seconds(p.wall_ms)+' · 首张 '+seconds(p.first_ms)+' · 进程峰值 '+
         (p.peak_mib?p.peak_mib+' MiB':'未记录'));
+      if(p.dual_ocr){
+        const {pages,stop}=p.dual_ocr;
+        const why={ineligible:'待处理数量、模式或设备条件不足',init:'第二路启动失败',ram:'内存余量不足或未知',
+          gpu:'GPU 预算或推理异常',input:'图片读取失败',layout:'遇到其他版式或超大图',read:'文字识别异常'};
+        message((pages?'双路识别 '+pages+' 页 · 每路最多 4 线程':'双路识别未启用')+
+          (stop?'。'+why[stop]+'，其余页面使用单路。':'。'));
+      }
       if(p.ocr_pixels){
         const {converted,fallback}=p.ocr_pixels;
         if(fallback)message('文字检测已改用原始换算，此前加速处理 '+converted+' 个文字区域。');

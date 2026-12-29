@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+from queue import SimpleQueue
 from pathlib import Path
 
 import numpy as np
@@ -153,8 +155,73 @@ def ocr_fallback_reason():
     return _fallback_reason if _arena == "fallback" else None
 
 
+def _cpu_engine(threads, reuse):
+    # RapidOCR 1.2.3 constructs its own options. Finish ALL initialization
+    # synchronously in the batch process before starting either reader.
+    from rapidocr_onnxruntime import RapidOCR, utils
+    original = utils.InferenceSession
+
+    def limited_session(model, sess_options, providers):
+        sess_options.enable_cpu_mem_arena = reuse
+        sess_options.intra_op_num_threads = threads
+        sess_options.inter_op_num_threads = 1
+        sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        return original(model, sess_options=sess_options, providers=["CPUExecutionProvider"])
+
+    try:
+        utils.InferenceSession = limited_session
+        return RapidOCR()
+    finally:
+        utils.InferenceSession = original
+
+
+_reader = threading.local()
+
+
+class OcrPair:
+    """Two private CPU sessions, leased for one complete page at a time."""
+    def __init__(self):
+        self.engines = SimpleQueue()
+        self.pixels = []
+
+    def start(self):
+        from hardware import available_ram_mib
+        for _ in range(2):
+            if (available_ram_mib() or 0) < 8192:
+                raise MemoryError()
+            engine = _cpu_engine(4, True)
+            if _detector_input is not None:
+                lookup = _DetectorInput()
+                lookup.install(engine)
+                self.pixels.append(lookup)
+            self.engines.put(engine)
+
+    def run(self, read, path, decoded):
+        _reader.engine = self.engines.get()
+        try:
+            return read(path, decoded)
+        finally:
+            self.engines.put(_reader.engine)
+            del _reader.engine
+
+    def close(self):
+        # The caller has joined the worker threads. Preserve only timing counts.
+        self.engines = None
+        if _detector_input is not None:
+            for lookup in self.pixels:
+                _detector_input.converted += lookup.converted
+                _detector_input.fallback |= lookup.fallback
+        self.pixels.clear()
+
+
 def get_ocr():
     global _ocr, _arena, _fallback_reason
+    if hasattr(_reader, "engine"):
+        from hardware import available_ram_mib
+        if (available_ram_mib() or 0) < 4096:
+            # Re-read this exact decoded page outside the pool with normal fallback.
+            raise MemoryError("OCR 缓冲内存不足")
+        return _reader.engine
     if _arena in ("ready", "active"):
         from hardware import available_ram_mib
         remaining = available_ram_mib()
@@ -169,35 +236,18 @@ def get_ocr():
         if _ocr_cpu_threads is None:
             _ocr = RapidOCR()
         else:
-            # The bundled RapidOCR 1.2.3 builds its own SessionOptions and has no thread setting.
-            # Limit the three CPU sessions during synchronous initialization in the batch process.
-            from rapidocr_onnxruntime import utils
-
-            original = utils.InferenceSession
-
-            def limited_session(model, sess_options, providers):
-                sess_options.enable_cpu_mem_arena = _arena == "ready"
-                sess_options.intra_op_num_threads = _ocr_cpu_threads
-                sess_options.inter_op_num_threads = 1
-                sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-                return original(model, sess_options=sess_options, providers=["CPUExecutionProvider"])
-
             try:
-                utils.InferenceSession = limited_session
-                try:
-                    _ocr = RapidOCR()
-                except Exception:
-                    if _arena != "ready":
-                        raise
-                    _fallback_reason = "init"
-                    _arena = "fallback"
-                # Retry outside the exception handler so partially built sessions are freed.
-                if _ocr is None:
-                    _ocr = RapidOCR()
-                elif _arena == "ready":
-                    _arena = "active"
-            finally:
-                utils.InferenceSession = original
+                _ocr = _cpu_engine(_ocr_cpu_threads, _arena == "ready")
+            except Exception:
+                if _arena != "ready":
+                    raise
+                _fallback_reason = "init"
+                _arena = "fallback"
+            # Release partially built sessions before a low-memory retry.
+            if _ocr is None:
+                _ocr = _cpu_engine(_ocr_cpu_threads, False)
+            elif _arena == "ready":
+                _arena = "active"
         if _detector_input is not None:
             _detector_input.install(_ocr)
     return _ocr

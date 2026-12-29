@@ -78,6 +78,18 @@ def current_timing():
             if data["ocr_memory"] not in ("active","off","fallback"):
                 return None
             result["ocr_memory"]=data["ocr_memory"]
+        if "dual_ocr" in data:
+            dual = data["dual_ocr"]
+            if not isinstance(dual, dict):
+                return None
+            count, stop = number(dual["pages"]), dual["stop"]
+            if (type(count) is not int or count > result["pages"]
+                    or stop not in (None, "ineligible", "init", "ram", "gpu", "input", "layout", "read")
+                    or (count and (stop in ("init", "ineligible") or result.get("ocr_threads") != 8
+                                   or result["prefetch"] != 2 or data["model"] != "single_ben2"))
+                    or (stop is None and (not count or count != result["pages"] - number(data["resumed"])))):
+                return None
+            result["dual_ocr"] = dict(pages=count, stop=stop)
         if "ocr_pixels" in data:
             pixels = data["ocr_pixels"]
             if (not isinstance(pixels, dict) or type(pixels["fallback"]) is not bool

@@ -842,6 +842,13 @@ class CutoutRegressionTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual("--fast-cpu" in launch.call_args.args[0], expected)
                     self.assertNotIn("--fast-ocr", launch.call_args.args[0])
+                for params,expected in [({},True),({"dual_ocr":1},False),({"fast_ocr":False},False),
+                                       ({"model":"single_lite"},False),({"mode":"manual"},False),
+                                       ({"defer_pages":True},False),({"reuse_subject":True},False)]:
+                    response=client.post("/api/runall",json=dict({"folder":folder,"fast_ocr":True,
+                                                                  "dual_ocr":True},**params))
+                    self.assertEqual(response.status_code,200)
+                    self.assertEqual("--dual-ocr" in launch.call_args.args[0],expected)
                 for mode, requested, expected in [("auto",True,True),("manual",True,False),("auto","true",False)]:
                     response = client.post("/api/runall", json={"folder": folder, "mode": mode, "fast_ocr": requested})
                     self.assertEqual(response.status_code, 200)
