@@ -117,6 +117,26 @@ def unpack(record):
     return cv2.GaussianBlur(mask,(5,3),.85)
 
 
+def same_print(first, second):
+    """Strict visual veto for narrowing an intake folder, never a match score."""
+    if not first or not second:
+        return False
+    try:
+        width = float(first["width"])
+        if abs(width-float(second["width"])) > .25:
+            return False
+        a, b = unpack(first), unpack(second)
+    except (KeyError, TypeError, ValueError):
+        return False
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    if lo.sum() < .90 * hi.sum():
+        return False
+    # A near-identical long title can still have one completely different character.
+    cells = max(2, round(width))
+    return all(part.sum() >= .80 * max(1., limit.sum())
+               for part, limit in zip(np.array_split(lo, cells, axis=1), np.array_split(hi, cells, axis=1)))
+
+
 def preview(record):
     buf = io.BytesIO()
     Image.fromarray(np.uint8(255*unpack(record))).save(buf, format="PNG")

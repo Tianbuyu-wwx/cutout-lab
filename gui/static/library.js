@@ -396,16 +396,45 @@
     img.style.width=Math.round(36*width)+'px';
     return img;
   }
-  function titlePreview(data,fromPixels=false){
+  const pendingScan=x=>x.status!=='candidate'&&x.status!=='poor'&&x.status!=='empty'&&!x.binding;
+  async function focusedIntake(picker){
+    if(!canDiscard())return;
+    const rows=work.results.filter(pendingScan).map(identify);
+    const focus={batch_id:work.batch_id,revision:work.revision,rows};
+    alertMessage(picker==='folder'?'请选择透明 PNG 文件夹。正在核对文件名和已核准的标题…':
+      '请选择另一批万象馆原图。正在本机逐张读取，可能需要几分钟…');
+    const data=await api('/preview',{picker,focus});
+    alertMessage('');
+    if(data.cancelled)return;
+    if(data.revision!==snapshot.revision)throw Error('图库已变化，请重新检索。');
+    referencePreview(data,true,picker==='folder');
+  }
+  async function afterIntake(count,photos){
+    const saved='已核准 '+count+(photos?' 张样图':' 份标题')+'。';
+    // A new scan is a separate read. A failed refresh must not replay a successful import.
+    dirty=false;work=null;screen('scan');
+    try{
+      await load();await ctx.refresh();
+      work=await search(ctx.items().filter(ctx.hasIcon));
+      drawScan('new');
+      alertMessage(saved+'已重新检索，现有 '+work.results.filter(x=>!x.binding&&x.status!=='candidate').length+' 项未关联待核。');
+    }catch(err){
+      alertMessage(saved+'刷新失败，请点“批量检索”重试。'+err.message,true);
+    }
+  }
+  function referencePreview(data,fromPixels=false,photos=false){
     screen('import');
     const [main,aside]=split(),selected=new Map();
     const count=make('span','','libSummary','libTitleCount');
     foot(count);
-    const submit=button(footer,'核准所选标题',async()=>{
-      const rows=[...selected].map(([item_id,index])=>({index,item_id,op:'title',reviewed:true}));
+    const submit=button(footer,photos?'追加所选样图':'核准所选标题',async()=>{
+      const rows=[...selected].map(([item_id,index])=>({index,item_id,op:photos?'sample':'title',reviewed:true}));
       const replaces=rows.filter(r=>data.rows[r.index].replace).length;
-      if(!rows.length||!confirm('保存 '+rows.length+' 份已核对的标题样本？'+(replaces?'将替换其中 '+replaces+' 份已有样本。':'已有样本会保留。')))return;
+      const message=photos?'已逐张对照这 '+rows.length+' 张图片？将追加到手动指定的物品，保留原图。':
+        '保存 '+rows.length+' 份已核对的标题样本？'+(replaces?'将替换其中 '+replaces+' 份已有样本。':'已有样本会保留。');
+      if(!rows.length||!confirm(message))return;
       await api('/import',{token:data.token,revision:data.revision,rows});
+      if(data.focus)return afterIntake(rows.length,photos);
       dirty=false;work=null;
       await load();catalog(selected.keys().next().value);
       alertMessage('已核准 '+rows.length+' 份标题样本。请重新检索查看结果。');
@@ -422,10 +451,25 @@
     const manual=make('details','','libPoseSkipped'),unpaired=available.filter(r=>r.manual).length;
     manual.open=!!unpaired&&available.length===unpaired;
     manual.append(make('summary','手动指定物品 · '+unpaired+' 张'));
-    main.append(title((fromPixels?'已找到同名物品':'逐字核对标题和物品')+' · '+(available.length-unpaired)+' 张'));
+    if(data.focus){
+      const {usable,requested,total}=data.focus,bar=row();
+      bar.append(title(photos?'按需补样图':'按需补标题'));
+      button(bar,'返回检索',()=>{if(canDiscard())drawScan('new')},'','libFocusBack');
+      main.append(bar,make('p','待核项中有 '+usable+' / '+requested+' 项可按原图筛选。文件夹共 '+total+
+        ' 张，列出 '+data.rows.length+' 张。','libHint','libFocusSummary'));
+      aside.append(title('先核实资料，再决定是否收录'),
+        note('类别、编号和尺寸仅用于缩小范围。不同物品也可能相同。核准后会重新检索，不会改名或绑定当前条目。'));
+      if(!data.rows.length){
+        main.append(note(photos?'没有可核对的同名图片。请先补充标题，或在“导入建库”中手动查看。':
+          '没有可核对的新标题。请选另一批原图，或在“导入建库”中查看全部。'));
+        totals();return;
+      }
+    }
+    if(!photos&&available.length>unpaired)main.append(title((fromPixels?'已找到同名物品':'逐字核对标题和物品')+' · '+(available.length-unpaired)+' 张'));
     if(unpaired)main.append(manual);
-    if(fromPixels)aside.append(note('按截图标题查找唯一同名物品。文件名、名称表和规则补字均不参与。未读全时展开“手动指定物品”。请对照字形和样图，再逐张勾选。'));
-    aside.append(title('只勾选完全一致的标题'),
+    if(photos)aside.append(note('文件名只用于筛选。请手动选同名物品，左边看库内样图，右边看新图。外观不同或版本不确定请跳过。'));
+    else if(fromPixels)aside.append(note('按截图标题查找唯一同名物品。文件名、名称表和规则补字均不参与。未读全时展开“手动指定物品”。请对照字形和样图，再逐张勾选。'));
+    if(!photos)aside.append(title('只勾选完全一致的标题'),
       note('核对黑底字形、标准名、编号和尺寸。橙色表示原始 OCR 与物品名有差异，请特别留意漏字。'),
       note('每个物品可勾选一份。保存字形、原图摘要和核对字段，不保存整张截图。检索时会排除同一截图的自我比对。'));
     for(const x of data.rows){
@@ -442,12 +486,15 @@
           if(v)selected.set(x.item_id,x.index);else selected.delete(x.item_id);
           alertMessage('');totals();
         });
-        info.append(note(x.metadata),make('span','原始 OCR　'+(x.raw||'未读到'),x.raw===x.name?'libNote':'libWarn'));
-        const img=titleImage('/api/library/preview/'+data.token+'/'+x.index,x.name,x.width);
+        if(!photos)info.append(note(x.metadata),make('span','原始 OCR　'+(x.raw||'未读到'),x.raw===x.name?'libNote':'libWarn'));
+        const url='/api/library/preview/'+data.token+'/'+x.index;
+        const img=photos?image(url,'待核对的 '+x.file):titleImage(url,x.name,x.width);
+        if(photos)img.classList.add('libTitleIcon');
         let icon;
         function ready(){
           const images=icon?[img,icon]:[img];
-          check.disabled=!x.item_id||!images.every(i=>i.complete&&i.naturalWidth);
+          check.disabled=!x.item_id||(photos&&byId.get(x.item_id)?.name!==x.name)||
+            (fromPixels&&!icon)||!images.every(i=>i.complete&&i.naturalWidth);
           if(check.disabled&&check.checked){check.checked=false;selected.delete(x.item_id);totals()}
           if(line.isConnected&&images.some(i=>i.complete&&!i.naturalWidth))alertMessage('有图片加载失败，相关项不能勾选。请重新预览。',true);
         }
@@ -456,13 +503,17 @@
           x.item_id=id;
           icon?.remove();icon=null;
           const item=byId.get(id),sample=item?.samples.find(s=>s.active&&!s.shared);
-          if(x.manual)info.firstChild.textContent=item?.name||'待核对';
+          if(x.manual){
+            const wrong=photos&&item&&item.name!==x.name;
+            info.firstChild.textContent=wrong?'名称不一致，请重新选择':item?.name||'待核对';
+            info.firstChild.classList.toggle('libWarn',!!wrong);
+          }
           if(fromPixels&&sample){
             icon=image(sampleURL(sample.id),'库内的'+item.name);
             icon.classList.add('libTitleIcon');
             icon.onload=icon.onerror=ready;line.prepend(icon);
           }
-          check.setAttribute('aria-label','核准标题 '+(item?.name||'待指定')+' 第 '+(x.index+1)+' 张');
+          check.setAttribute('aria-label',(photos?'追加样图 ':'核准标题 ')+(item?.name||'待指定')+' 第 '+(x.index+1)+' 张');
           ready();totals();
         }
         img.onload=img.onerror=ready;
@@ -472,7 +523,7 @@
           const fill=()=>{
             if(pick.options.length!==1)return;
             for(const item of snapshot.items){
-              if(item.title_sample||item.version||!item.samples.some(s=>s.active)||item.samples.some(s=>s.active&&s.shared))continue;
+              if((!photos&&item.title_sample)||item.version||!item.samples.some(s=>s.active)||item.samples.some(s=>s.active&&s.shared))continue;
               pick.add(new Option([item.name,detail(item)].filter(Boolean).join(' · '),item.id));
             }
           };
@@ -499,7 +550,7 @@
     if(!data.rows.length)throw Error('没有可供预览的 PNG。');
     if(!snapshot||snapshot.revision!==data.revision)await load();
     if(snapshot.revision!==data.revision)throw Error('图库刚刚发生变化，请重新选择文件。');
-    if(titles)titlePreview(data,picker==='read_titles');else imports(data);
+    if(titles)referencePreview(data,picker==='read_titles');else imports(data);
   }
   async function comparePoses(data){
     if(!canDiscard())return;
@@ -934,6 +985,15 @@
     const gallery=div('libGroups');main.append(tools,note('按外观分组，仅供核对。点图片看详情，逐张勾选确认是同一物品的图。'),gallery);
     const picks=new Set(),name=input('填写统一名称','','libGroupName'),count=note('');
     name.oninput=totals;
+    if(snapshot.items.length&&work.results.some(pendingScan)){
+      const box=div('libFocus'),actions=row();
+      box.append(title('按需补库'),note('按整批未关联待核项的类别、编号和尺寸筛选。先补其他截图的标题，再看还缺哪些样图。'),actions);
+      button(actions,'筛选原图标题',()=>focusedIntake('read_titles'),'','libFocusTitles');
+      const photos=button(actions,'筛选同名 PNG',()=>focusedIntake('folder'),'','libFocusPhotos');
+      photos.disabled=!snapshot.items.some(item=>item.title_sample);
+      if(photos.disabled)photos.title='请先核准标题样本';
+      aside.append(box);
+    }
     aside.append(title('给所选图片命名'),count,name);
     const mass=button(aside,'应用到勾选项',()=>{
       const text=name.value.trim();

@@ -33,6 +33,8 @@
 .libraryDialog .libTile[aria-pressed=true],.libraryDialog .libChoice:is(.isCurrent,:has(:checked)) .libTile{border-color:var(--ac);box-shadow:inset 0 0 0 1px var(--ac);background:var(--tint)}
 .libTile b{font-size:14px}.libTile small{font-size:12px;white-space:normal;line-height:1.5;color:var(--mut)}
 .libTile .libReason{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.libFocus{display:grid;gap:8px;border-bottom:1px solid var(--bd);padding-bottom:16px}
+.libFocus button{flex:1;padding:8px 6px;font-size:13px}
 .libHint{background:var(--tint);color:var(--fg);padding:12px 14px;border-radius:9px;line-height:1.6;font-size:14px}
 .libDiagnostic{display:block;font-size:12px;color:var(--ac);margin-top:3px}
 .libEvidence{border-left:3px solid var(--ac);padding:0 12px;overflow-wrap:anywhere}

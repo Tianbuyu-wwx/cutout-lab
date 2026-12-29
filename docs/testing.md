@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.3 按需补库
+
+- `tests/test_library_workflow.py` 使用临时图库检查原图变化、跨批次、过期修订、同图、近名、同编号同尺寸、不同笔画、别名与版本冲突。核对导入预览不会绑定，拒绝改写目标、索引与操作类型。
+- 在装有 Playwright 和 Edge 的环境运行 `python -B -X utf8 tests/verify_pose_ui.py --focus`。可加 `--app 解压目录/app`。检查从批量检索到筛选、放弃勾选、核准、重查和撤销的完整路径，包括已保存后重查失败。固定 OCR 只验证界面和数据流。
+- 实图复验时先冻结查询、参考库和可选材料。分别统计原始推荐、补标题后的推荐和再补样图后的推荐，记录多列、漏列、人工指定次数及库外误推。单独统计核对时间与机器等待。
+
 ## v1.10.2 标题与参考图
 
 - 运行 tests/test_title_reread.py、tests/test_field_review.py、tests/test_library_workflow.py 和 tests/test_library_evidence.py。覆盖字体缺字、空标题候选不预填、字位裁图、同一来源与重复字形、同名对照、伪造目标、重复项、容量与修订变化、撤销和人工指定目标。

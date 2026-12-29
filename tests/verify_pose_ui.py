@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-def serve(location, root):
+def serve(location, root, focus=False):
     from PIL import Image, ImageDraw, ImageFont
     from werkzeug.serving import make_server
     sys.path[:0] = [str(location), str(location/"src")]
@@ -54,7 +54,9 @@ def serve(location, root):
         img.save(path)
     api.picker = lambda kind: titles if kind=="read_titles" else folder
 
-    def read(file):
+    def read(file, expected=""):
+        if expected and expected!=hashlib.sha256(file.read_bytes()).hexdigest():
+            raise ValueError("截图变化")
         # Deterministic OCR test double, keeping the real raster and template checks.
         with Image.open(file) as photo:
             return dict(title=names[0] if file.stem=="0" else "", category="鱼", size="1-2",
@@ -68,6 +70,15 @@ def serve(location, root):
                版式="万象馆图鉴",标签页="基础信息",类别="鱼",原始标题="",名称来源="OCR",
                编号="002",尺寸="1-2",原图尺寸=[2560,1440],字段来源={},原图摘要=read(path)["sha"],
                字形复读=second,疑点=["身份待确认"],cls_conf=1)
+    if focus:
+        path = root/"0.png"
+        with Image.open(titles/"0.png") as pic:
+            pic.putpixel((0,0),(128,128,128))
+            pic.save(path)
+        # Deliberately conflicting thumbnail, which must not auto-bind.
+        row.pop("字形复读")
+        row.update(名称=names[0],原始标题=names[0],编号="001",疑点=[],
+                   源文件路径=str(path),源文件=path.name,原图摘要=read(path)["sha"])
     dataset.save([row],[],backup_first=False,import_id="e"*32)
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     server = make_server("127.0.0.1",0,app.app,threaded=True)
@@ -188,28 +199,120 @@ def exercise(browser,url,root,screens):
     page.close()
 
 
+def exercise_focus(browser,url,root,screens):
+    from playwright.sync_api import expect
+    page = browser.new_page(viewport={"width":1280,"height":860})
+    errors = []
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    page.on("request",lambda r:errors.append(r.url) if r.url.startswith("http") and not r.url.startswith(url+"/") else None)
+    page.goto(url+"/proof")
+    q = page.locator
+
+    def snapshot():
+        return page.request.get(url+"/api/library").json()
+
+    def capture(label):
+        if screens:
+            page.screenshot(path=screens/(label+".png"))
+        assert q("#libraryDialog").evaluate("d=>d.scrollWidth<=d.clientWidth+1")
+        assert not errors,errors
+
+    def confirm(ok=True):
+        page.once("dialog",lambda dlg:dlg.accept() if ok else dlg.dismiss())
+
+    before = snapshot()
+    red,blue = (item["id"] for item in before["items"])
+    q("#libraryBtn").click()
+    q("#libScan").click()
+    expect(q("#libFocusPhotos")).to_be_disabled()
+    capture("intake")
+    q("#libFocusTitles").click()
+    expect(q("#libFocusSummary")).to_contain_text("共 2 张，列出 1 张")
+    box = q(".libTitleRow input")
+    expect(box).to_be_enabled()
+    expect(box).not_to_be_checked()
+    box.press("Space")
+    confirm(False)
+    q("#libFocusBack").click()
+    expect(box).to_be_checked()
+    capture("focus-titles")
+    confirm()
+    q("#libFocusBack").click()
+    assert snapshot()==before
+    q("#libFocusTitles").click()
+    box.check()
+    confirm()
+    q("#libTitleCommit").click()
+    expect(q(".libStatus")).to_contain_text("已重新检索")
+    expect(q("#libScanFilter")).to_have_value("new")
+    titled = snapshot()
+    assert [bool(i.get("title_sample")) for i in titled["items"]]==[True,False]
+    page.set_viewport_size({"width":1000,"height":680})
+    page.evaluate("document.documentElement.classList.add('dark')")
+    q("#libFocusTitles").click()
+    expect(q("#libFocusSummary")).to_contain_text("列出 0 张")
+    expect(q("#libTitleCommit")).to_be_disabled()
+    q("#libFocusBack").click()
+    q("#libFocusPhotos").click()
+    expect(q("#libFocusSummary")).to_contain_text("列出 1 张")
+    expect(box).to_be_disabled()
+    pick = q(".libTitleRow select")
+    pick.focus()
+    pick.select_option(blue)
+    expect(box).to_be_disabled()
+    pick.select_option(red)
+    box.check()
+    pick.select_option("")
+    expect(box).not_to_be_checked()
+    pick.select_option(red)
+    box.press("Space")
+    capture("focus-png")
+    confirm(False)
+    q("#libTitleCommit").click()
+    assert snapshot()==titled
+    # Simulate the scan failing after a successful write. No second approval.
+    page.route("**/api/library/search",lambda route:route.abort(),times=1)
+    confirm()
+    q("#libTitleCommit").click()
+    expect(q(".libStatus")).to_contain_text("刷新失败")
+    expect(q("#libTitleCommit")).to_have_count(0)
+    assert [len(x["samples"]) for x in snapshot()["items"]]==[2,1]
+    q("#libScan").click()
+    expect(q("#libScanFilter")).to_be_visible()
+    assert all(not r.get("binding") for r in page.request.get(url+"/api/review").json())
+    q("#libManage").click()
+    q("#libUndo").click()
+    q("#libImpactApply").click()
+    expect(q(".libStatus")).to_contain_text("撤销")
+    assert snapshot()["items"]==titled["items"]
+    assert not errors,errors
+    page.close()
+    print("PASS scoped title and PNG, return, cancel, manual target, no binding, refresh interruption, retry and undo")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app",type=Path,default=Path(__file__).resolve().parents[1])
     parser.add_argument("--serve",type=Path)
     parser.add_argument("--screenshots",type=Path)
+    parser.add_argument("--focus",action="store_true")
     opt = parser.parse_args()
     location = opt.app.resolve()
     if opt.serve:
-        serve(location,opt.serve)
+        serve(location,opt.serve,opt.focus)
         return
     from playwright.sync_api import sync_playwright
     if opt.screenshots:
         opt.screenshots.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="Cutout-poses ") as name:
         server = subprocess.Popen([location/"runtime/venv/Scripts/python.exe","-I","-B","-X","utf8",
-                                   Path(__file__).resolve(),"--app",location,"--serve",name],stdout=subprocess.PIPE)
+                                   Path(__file__).resolve(),"--app",location,"--serve",name,*(["--focus"] if opt.focus else [])],stdout=subprocess.PIPE)
         try:
             url = "http://127.0.0.1:"+str(int(server.stdout.readline()))
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(channel="msedge",headless=True)
                 try:
-                    exercise(browser,url,Path(name),opt.screenshots)
+                    (exercise_focus if opt.focus else exercise)(browser,url,Path(name),opt.screenshots)
                 finally:
                     browser.close()
         finally:

@@ -15,6 +15,7 @@ from PIL import Image
 import game_spaces
 import image_features
 import library_match
+import title_evidence
 from dataset import is_icon_name
 
 
@@ -117,6 +118,72 @@ def flag_conflicts(entries, items):
         seen.add((name, digest))
         row["issues"] = list(dict.fromkeys(issues))
     return entries
+
+
+def focus_key(header):
+    """Exact catalogue fields are a folder filter, never proof of identity."""
+    key = tuple(header.get(k) for k in ("category", "number", "size"))
+    if (all(isinstance(v, str) and v.strip() for v in key)
+            and re.fullmatch(r"[0-9]{3}", key[1])
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?-[0-9]+(?:\.[0-9]+)?", key[2])):
+        return key
+    return None
+
+
+def focus_rows(entries, items, keys, sources, titles, prints):
+    """Only narrow an intake preview. Keep lookup evidence and gallery ownership separate."""
+    kept = []
+    if titles:
+        excluded = sources | {i["title_sample"]["sha"] for i in items if i.get("title_sample")}
+        for row in entries:
+            h = row.get("title_sample") or row.get("reading")
+            if not h or row.get("invalid") or not h.get("sha") or h["sha"] in excluded:
+                continue
+            words = keys.get(focus_key(h))
+            # Different objects may have the same catalogue fields. A clear
+            # conflicting title vetoes a direct pairing, even in a preview.
+            if not words or len(words) != 1 or (not row.get("manual") and "" not in words and row["name"] not in words):
+                continue
+            if title_evidence.same_print(prints.get(focus_key(h)), h.get("glyph") or h):
+                kept.append(row)
+        return kept
+
+    # A filename is a search term only. Require a previously approved title
+    # from a different source. No near-name search or user correction.
+    owners = Counter()
+    by_name = {}
+    digests = set()
+    occupied = Counter()
+    for item in items:
+        owners.update(set(library_match._names(item)))
+        by_name[item["name"]] = item
+        digests.update(s["digest"] for s in item["samples"])
+        if item.get("title_sample"):
+            occupied[focus_key(item["title_sample"])] += 1
+    counts = Counter(row.get("digest") for row in entries)
+    for row in entries:
+        if row.get("invalid") or row.get("source", {}).get("kind") != "png":
+            continue
+        item = by_name.get(row["name"])
+        if not item or not item.get("title_sample") or item.get("version") or row.get("version"):
+            continue
+        template = item["title_sample"]
+        key = focus_key(template)
+        if (not key or occupied[key] != 1 or keys.get(key) != {item["name"]}
+                or template["sha"] in sources or Path(row["source"]["file"]).stem != item["name"]
+                or any(owners[n] != 1 for n in library_match._names(item))):
+            continue
+        if not title_evidence.same_print(prints.get(key), template):
+            continue
+        active = [s for s in item["samples"] if s["active"]]
+        if (not 0 < len(active) < library_match.MAX_POSES or any(s["shared"] for s in active)
+                or row["digest"] in digests or counts[row["digest"]] != 1
+                or set(row["issues"]) - {"库内已有同名物品", "同名异图"}
+                or any(row.get(k) and row[k] != template[k] for k in ("category", "number", "size"))
+                or row.get("latin") and row["latin"] != item.get("latin")):
+            continue
+        kept.append(dict(row, focus_target=item["id"], manual=True, file=row["source"]["file"]))
+    return kept
 
 
 def pose_comparisons(entries, items, references, extract):

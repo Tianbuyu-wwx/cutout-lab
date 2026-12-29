@@ -215,6 +215,150 @@ class LibraryFlow(unittest.TestCase):
         api.db().apply("undo",{},res["revision"])
         self.assertEqual(self.snapshot()["items"], before["items"])
 
+    def focus_query(self):
+        # A blue reference and a visibly different red query. A name can
+        # narrow the intake but must not independently trigger a suggestion.
+        self.setup_gallery()
+        file = self.base/"source.png"
+        Image.new("RGB", (100, 100), "blue").save(file)
+        row = dict(self.rows[1], 名称="鱼乙", 原始标题="鱼乙", 类别="鱼", 编号="001",
+                   尺寸="2-4", 源文件=file.name, 源文件路径=str(file),
+                   原图摘要=hashlib.sha256(file.read_bytes()).hexdigest())
+        dataset.save([row], [], backup_first=False, import_id=uuid4().hex)
+        import numpy as np
+        glyph = api.title_evidence._pack_glyph(np.eye(8, dtype=np.float32), 2.05)
+        folder = self.base/"screens"
+        folder.mkdir()
+        for i in range(3):
+            Image.new("RGB", (100, 100), ("blue", "magenta", "yellow")[i]).save(folder/f"{i}.png")
+
+        def read(path, expected=""):
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            if expected and expected != sha:
+                raise ValueError("原图变化")
+            return dict(sha=sha, title="鱼乙", glyph=glyph, number="002" if path.stem=="2" else "001",
+                        category="鱼", size="2-4")
+
+        for mock in [patch.object(api.title_evidence, "read", side_effect=read),
+                     patch.object(api.title_evidence, "contradicts", return_value=False)]:
+            mock.start()
+            self.addCleanup(mock.stop)
+        scan = self.post("library/search", ids=["b"])
+        self.assertNotEqual(scan["results"][0]["status"], "candidate")
+        return file, folder, dict(batch_id=scan["batch_id"], revision=scan["revision"], rows=self.select("b"))
+
+    def test_focus_limits_review_to_other_sources_then_rechecks_changes(self):
+        file, folder, focus = self.focus_query()
+        before = self.snapshot()
+        with patch.object(api, "picker", return_value=folder):
+            for bad in [dict(focus,batch_id="wrong"), dict(focus,revision="stale"),
+                        dict(focus,rows=[dict(id="b",rev="wrong")])]:
+                self.post("library/preview",409,picker="read_titles",focus=bad)
+            self.post("library/preview",400,picker="titles",focus=focus)
+            preview = self.post("library/preview",picker="read_titles",focus=focus)
+        self.assertEqual(preview["focus"],dict(total=3,usable=1,requested=1))
+        self.assertEqual([r["file"] for r in preview["rows"]],["1.png"])
+        self.assertEqual(preview["rows"][0]["index"],0)
+        self.assertNotIn("reading",preview["rows"][0])
+        self.assertEqual(before,self.snapshot())
+        request = dict(token=preview["token"],revision=focus["revision"])
+        self.post("library/poses",400,**request)
+        good = dict(index=0, op="title", reviewed=True)
+        self.post("library/import",400,rows=[dict(good,index=1)],**request)
+        file.write_bytes(b"changed")
+        self.post("library/import",409,rows=[good],**request)
+        self.assertEqual(before,self.snapshot())
+
+    def test_focus_filters_wrong_strokes_even_when_overall_overlap_is_high(self):
+        import numpy as np
+        pack = api.title_evidence._pack_glyph
+        similar = api.title_evidence.same_print
+        mask = np.zeros((32,192), dtype=np.float32)
+        mask[5:26,::2] = 1
+        first = pack(mask, 10)
+        self.assertTrue(similar(first, first))
+        self.assertFalse(similar(first, dict(first,width=9)))
+        self.assertFalse(similar(first, {"bits":"?"}))
+        mask[5:26, :7] = 0
+        # One altered cell in a long title vetoes good global overlap.
+        self.assertFalse(similar(first, pack(mask, 10)))
+
+    def test_focus_cannot_use_confirmed_matches_rejections_or_user_edits(self):
+        _, folder, focus = self.focus_query()
+        result = self.post("library/search",ids=["b"])
+        for change in (dict(binding={"item_id":"B"}), dict(status="candidate"), dict(status="poor")):
+            response = dict(result, results=[dict(result["results"][0], **change)])
+            with patch.object(api,"search",return_value=response):
+                self.assertFalse(api.focus_clues(focus,self.snapshot(),True)[2])
+        for override in ({"__rejected":{"b":{}}},{"b":{"名称":"鱼乙"}}):
+            with patch.object(proofdata,"load_corr",return_value=override):
+                self.assertFalse(api.focus_clues(focus,self.snapshot(),True)[2])
+
+    def test_focus_png_requires_manual_target_and_never_binds(self):
+        file, folder, focus = self.focus_query()
+        with patch.object(api, "picker", return_value=folder):
+            p = self.post("library/preview",picker="read_titles",focus=focus)
+        item = p["rows"][0]["item_id"]
+        self.post("library/import",token=p["token"],revision=p["revision"],
+                  rows=[dict(index=0,item_id=item,op="title",reviewed=True)])
+        prior = self.snapshot()
+        focus["revision"] = prior["revision"]
+        folder = self.pose_source("鱼乙",(14,35,237),1)
+        self.pose_source("草鱼")
+        with patch.object(api,"picker",return_value=folder):
+            png = self.post("library/preview",picker="folder",focus=focus)
+        self.assertEqual(len(png["rows"]),1)
+        row = png["rows"][0]
+        self.assertTrue(row["manual"])
+        self.assertFalse({"item_id","focus_target","source","reading"} & set(row))
+        self.assertEqual(row["file"],"鱼乙.png")
+        request = dict(token=png["token"],revision=png["revision"])
+        good = dict(index=0,item_id=item,op="sample",reviewed=True)
+        for changes in (dict(reviewed=1),dict(item_id="fake"),dict(op="new"),dict(name="ignored")):
+            self.post("library/import",400,rows=[dict(good,**changes)],**request)
+        self.assertEqual(prior,self.snapshot())
+        self.post("library/import",rows=[good],**request)
+        self.assertEqual(len(next(r for r in self.snapshot()["items"] if r["id"]==item)["samples"]),2)
+        self.assertNotIn("binding", self.cards()["b"])
+        self.assertEqual(proofdata.load_corr().get("__links",{}),{})
+        self.post("library/import",409,rows=[good],**request)
+        api.db().apply("undo",{},self.snapshot()["revision"])
+        self.assertEqual(prior["items"],self.snapshot()["items"])
+
+    def test_focus_veto_for_alias_shared_source_name_collision_and_version(self):
+        lib = api.library_import
+        for value in ("", "1-2 ", "2", "1.2-3cm", [1,2]):
+            self.assertIsNone(lib.focus_key(dict(category="鱼",number="011",size=value)))
+        import numpy as np
+        glyph = api.title_evidence._pack_glyph(np.eye(8,dtype=np.float32),2.05)
+        other = api.title_evidence._pack_glyph(np.fliplr(np.eye(8,dtype=np.float32)),2.05)
+        template = dict(category="鱼",number="011",size="1-2",sha="f"*64,**glyph)
+        key = lib.focus_key(template)
+        subject = dict(name="甲鱼", title_sample=template)
+        def titles(words, rows=(), sources=set()):
+            return lib.focus_rows([subject], rows, {key:words}, sources, True, {key:glyph})
+        self.assertEqual(titles({"甲鱼"}), [subject])
+        self.assertFalse(titles({"乙鱼"}))
+        self.assertFalse(lib.focus_rows([subject], [], {key:{"甲鱼"}}, set(), True, {key:other}))
+        self.assertFalse(titles({"甲鱼","乙鱼"}))
+        self.assertFalse(titles({"甲鱼"}, [subject]))
+        self.assertFalse(titles({"甲鱼"}, sources={template["sha"]}))
+        item = dict(name="甲鱼",id="A",title_sample=template,samples=[dict(digest="d",active=True,shared=False)])
+        row = dict(name="甲鱼",source=dict(kind="png",file="甲鱼.png"),digest="e",issues=[])
+        def pick(items, entries, keys={key:{"甲鱼"}}, sources=set()):
+            return lib.focus_rows(entries,items,keys,sources,False,{key:glyph})
+        self.assertEqual(len(pick([item],[row])),1)
+        self.assertFalse(pick([item],[row],sources={template["sha"]}))
+        for terms in ({"甲鱼","甲鲤"},{"甲鲤"},{""}):
+            self.assertFalse(pick([item],[row],keys={key:terms}))
+        for edits in [dict(version="v"),dict(source=dict(kind="png",file="乙鱼.png")),
+                      dict(digest="d"),dict(size="2-3"),dict(issues=["同图异名"])]:
+            self.assertFalse(pick([item],[dict(row,**edits)]))
+        self.assertFalse(pick([item],[row,dict(row,name="乙鱼")]))
+        self.assertFalse(pick([item,dict(item,id="B",name="乙鱼")],[row]))
+        self.assertFalse(pick([item,dict(item,id="B",name="乙鱼",aliases=["甲鱼"],title_sample=None)],[row]))
+        self.assertFalse(pick([dict(item,samples=[dict(item["samples"][0],shared=True)])],[row]))
+
     def scan(self):
         return self.post("library/search", ids=list("abc"))
 

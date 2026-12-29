@@ -382,6 +382,69 @@ def _name_owners(items):
     return owners
 
 
+def focus_clues(focus, snap, titles):
+    """Revalidate a previous scan in this workspace without trusting browser results."""
+    if not isinstance(focus, dict) or not focus.get("batch_id") or focus["batch_id"] != batch_id():
+        raise library.StaleRevision("批次已变化，请重新检索")
+    check_revision(snap, focus)
+    selected(focus.get("rows"))
+    ids = [r["id"] for r in focus["rows"]]
+    raw = dataset.load()["details"]
+    before = {proofdata.record_id(r):r for r in raw}
+    edits = proofdata.load_corr()
+    scan = search({"ids": ids})
+    if scan["revision"] != snap["revision"] or scan["batch_id"] != focus["batch_id"]:
+        raise library.StaleRevision("检索范围已变化，请重新检索")
+    originals = title_evidence.Originals(raw)
+    sources = {p["原图摘要"] for r in raw for p in [r, *(r.get("证据页") or [])] if p.get("原图摘要")}
+    keys, eligible, prints = {}, {}, {}
+    if not titles:
+        owners = _name_owners(snap["items"])
+        refs = db().references(revision=snap["revision"])
+        templates = title_evidence.Titles(library_match.prepare_references(refs))
+    for result in scan["results"]:
+        rid = result["id"]
+        row = before[rid]
+        if (result["status"] in ("candidate", "empty", "poor") or result.get("binding")
+                or rid in edits.get("__rejected", {}) or row.get("版式") != library_verify.MUSEUM
+                or row.get("version") or row.get("身份字段已修订") or not row.get("原图摘要")
+                or any(k in edits.get(rid, {}) for k in library_verify.IDENTITY)):
+            continue
+        reading = originals.inspect(row)
+        key = library_import.focus_key(reading or {})
+        if not key or key != tuple(row.get(k) for k in ("类别", "编号", "尺寸")):
+            continue
+        glyph = reading.get("glyph")
+        if not glyph:
+            continue
+        if key in prints and not title_evidence.same_print(prints[key], glyph):
+            # More than one distinct title owns this key in the pending batch.
+            prints[key] = None
+            continue
+        prints[key] = glyph
+        name = reading.get("title") or ""
+        if (row.get("名称来源") != "OCR" or name != row.get("名称") or name != row.get("原始标题")
+                or library_match.has_reread(row) or row.get("name_suspect")):
+            name = ""
+        if not titles:
+            # OCR may omit a rare character. Use independent, approved lettering
+            # only to choose which files to inspect. Never nominate a query item.
+            verified = templates.identify(reading)
+            if verified:
+                item = templates.items[verified][0]
+                if (templates.conflicting_source(reading, verified)
+                        or any(owners.get(library_match._text(text), set()) - {verified}
+                               for text in (reading.get("title"), row.get("原始标题")))):
+                    continue
+                name = item["name"]
+            elif len(templates.items) >= 2:
+                continue
+        keys.setdefault(key, set()).add(name)
+        eligible[rid] = key
+    usable = {rid for rid, key in eligible.items() if prints[key] and len(keys[key]) == 1}
+    return keys, sources, usable, prints
+
+
 def title_rows(path, snap, item_id=None, *, read_titles=False):
     """Use exactly one pairing method. Never follow paths from a CSV."""
     items = {}
@@ -467,6 +530,9 @@ def approved_operations(entries, chosen, snap):
             raise ValueError("请核对导入行号")
         used.add(pos)
         row = entries[pos]
+        if "focus_target" in row:
+            if spec != dict(index=pos, op="sample", reviewed=True, item_id=row["focus_target"]) or spec["reviewed"] is not True:
+                raise ValueError("请手动指定同名物品，逐张核准样图")
         if row.get("title_mode"):
             if row["invalid"] or spec.get("op") != "title" or spec.get("reviewed") is not True:
                 raise ValueError("请逐项核准有效标题")
@@ -596,11 +662,11 @@ def decision(data, invalidate):
 
 
 def preview_rows(token):
-    stamp, entries, rev = _PENDING.get(token, (0,[],None))
+    stamp, entries, rev, scope = _PENDING.get(token, (0,[],None,None))
     if not stamp or time.monotonic()-stamp>3600:
         _PENDING.pop(token, None)
         raise library.StaleRevision("导入预览已过期，请重新选择文件")
-    return entries, rev
+    return entries, rev, scope
 
 
 def pose_operations(entries, pairs, chosen):
@@ -706,10 +772,18 @@ def register(app, exclusive, invalidate):
         titles = kind in ("title","titles","read_titles")
         if kind=="title" and not data.get("item_id"):
             raise ValueError("请指定物品")
+        scoped = "focus" in data
+        if scoped and kind not in ("read_titles", "folder"):
+            raise ValueError("仅支持按需筛选原图标题或 PNG 文件夹")
         path = picker(kind)
         if path is None:
             return jsonify(cancelled=True)
         snap = db().snapshot()
+        if scoped:
+            with LOCK:
+                clues = focus_clues(data["focus"], snap, titles)
+            if not clues[2]:
+                raise ValueError("没有可核实类别、编号和尺寸的待核项，请在导入建库中逐项查看")
         rows = (title_rows(path, snap, data.get("item_id") if kind=="title" else None,
                            read_titles=kind=="read_titles")
                 if titles else library_import.preview(path))
@@ -719,17 +793,27 @@ def register(app, exclusive, invalidate):
             check_revision(db().snapshot(),snap)
             if not titles:
                 library_import.flag_conflicts(rows, snap["items"])
+            scope, summary = None, {}
+            if scoped:
+                if data["focus"]["batch_id"] != batch_id():
+                    raise library.StaleRevision("批次已变化，请重新检索")
+                selected(data["focus"]["rows"])
+                keys, sources, usable, prints = clues
+                scope = data["focus"], clues, titles
+                summary["focus"] = dict(total=len(rows), usable=len(usable), requested=len(data["focus"]["rows"]))
+                rows = library_import.focus_rows(rows, snap["items"], keys, sources, titles, prints)
             token = uuid4().hex
             _PENDING.clear()
-            _PENDING[token] = time.monotonic(), rows, snap["revision"]
-        return jsonify(token=token,revision=snap["revision"],rows=[
-            {**{k:v for k,v in row.items() if k not in ("png","source","title_sample","reading")}, "index":i}
+            _PENDING[token] = time.monotonic(), rows, snap["revision"], scope
+        private = {"png", "source", "title_sample", "reading", "focus_target"}
+        return jsonify(token=token,revision=snap["revision"],**summary,rows=[
+            {**{k:v for k,v in row.items() if k not in private}, "index":i}
             for i,row in enumerate(rows)])
 
     @app.get("/api/library/preview/<token>/<int:index>")
     @guarded
     def preview_image(token,index):
-        rows, _ = preview_rows(token)
+        rows, _, _ = preview_rows(token)
         if index>=len(rows) or rows[index].get("invalid"):
             return "",404
         return send_file(io.BytesIO(rows[index]["png"]), mimetype="image/png")
@@ -739,10 +823,12 @@ def register(app, exclusive, invalidate):
     def library_import_selected():
         data = request_body()
         with LOCK:
-            entries, revision = preview_rows(data.get("token"))
+            entries, revision, scope = preview_rows(data.get("token"))
             store = db()
             snap = store.snapshot()
             check_revision(snap, data)
+            if scope and focus_clues(scope[0], snap, scope[2]) != scope[1]:
+                raise library.StaleRevision("待核项目或原图已变化，请重新检索")
             if revision!=snap["revision"]:
                 raise library.StaleRevision("预览内容已过期，请重新核准")
             ops = approved_operations(entries,data.get("rows"),snap)
@@ -755,7 +841,9 @@ def register(app, exclusive, invalidate):
     def library_poses():
         data = request_body()
         with LOCK:
-            entries, revision = preview_rows(data.get("token"))
+            entries, revision, scope = preview_rows(data.get("token"))
+            if scope:
+                raise ValueError("按需筛选的图片需要手动指定物品")
             store = db()
             snap = store.snapshot()
             check_revision(snap, data)
