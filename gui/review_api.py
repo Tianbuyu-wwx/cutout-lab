@@ -197,6 +197,7 @@ def register(app, send_original, invalidate):
                 if data.get("batch")!=field_api.batch():
                     return jsonify(error="批量确认需要当前批次标识"),409
                 info=field_api.state().get("batches",{}).get(data["batch"],{})
+            originals = review.original_rows(dataset.load()) if bulk or len(selection) > 1 else {}
             batch_cards=[]
             remaining = set(selection)
             for row in current_rows():
@@ -207,6 +208,8 @@ def register(app, send_original, invalidate):
                     return jsonify(error="内容已变化，请重新核对"), 409
                 if row.get("版式")=="万象馆图鉴" and row.get("类别") not in review.ORDERS:
                     return jsonify(error="请先核对类别"), 409
+                if review.legacy_misreads(originals.get(rid), row):
+                    return jsonify(error="旧版疑似误填，请逐条核对"), 409
                 if len(selection)>1 and "标题字形复读待确认" in proofdata.flags_of(row):
                     return jsonify(error="字形复读的名称需要逐项核对"),409
                 if bulk:
@@ -345,18 +348,28 @@ def register(app, send_original, invalidate):
         import io
         from flask import send_file
         from PIL import Image
-        rows=dataset.load()["details"]
+        raw = dataset.load()
+        rows = raw["details"]
+        legacy = request.args.get("legacy") == "1"
+        if legacy and (request.args.get("batch") != field_api.batch(raw)
+                       or sum(proofdata.record_id(r) == rid for r in rows) != 1):
+            return "工作批次已变化", 409
         for row in rows:
             if proofdata.record_id(row)!=rid:
                 continue
             pages=row.get("证据页") or [row]
             if i>=len(pages):
                 break
+            if legacy and (not review.legacy_page(pages[i]) or not pages[i].get("原图摘要")
+                           or request.args.get("digest") != pages[i]["原图摘要"]):
+                return "旧版原图不可用", 404
             try:
                 blob=field_api.field_evidence.read_bytes(pages[i],rows)
                 with Image.open(io.BytesIO(blob)) as im:
-                    if request.args.get("collection") == "1":
-                        if not row.get("收藏栏") or row.get("证据页") or not row.get("原图摘要"):
+                    if legacy or request.args.get("collection") == "1":
+                        if legacy and (list(im.size) != pages[i].get("原图尺寸") or im.width*im.height > 32*1024*1024):
+                            return "旧版原图尺寸不符", 404
+                        if not legacy and (not row.get("收藏栏") or row.get("证据页") or not row.get("原图摘要")):
                             return "收藏栏不可用", 404
                         band = im.crop((0, round(im.height*.68), im.width, im.height))
                         buf = io.BytesIO()

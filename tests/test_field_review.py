@@ -188,6 +188,100 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(resp.status_code,status,resp.data[:180])
         return resp.get_json()
 
+    def old_record(self, i=0):
+        row = self.rows[i]
+        lines = [dict(text="首次捕获", left=38, top=234), dict(text="累计捕获", left=149, top=235)]
+        row.update(标签页="基础信息", _raw=lines, 地区="24.01.02", 出没地="23次", 活跃季节="3.1厘",
+                   出没时间="全天", 活跃天气="晴")
+        row["字段来源"].update({key: [dict(raw=row[key])] for key in ("地区", "出没地", "活跃季节")})
+        return row
+
+    def test_legacy_requires_aligned_distinct_table_headers_and_field_transcript(self):
+        row = self.old_record()
+        a, b = row["_raw"]
+        self.assertEqual(review.legacy_page(row), "收藏纪录")
+        for lines in ([a], [a,a], [a,dict(b,left=49)], [a,dict(b,top=240)],
+                      [dict(a,text="谈到首次捕获"),b], [dict(a,text="首次捕获 累计捕获")],
+                      [None,b,{}], [a,dict(b,left=float("nan"))], [a,dict(b,top="235")]):
+            self.assertFalse(review.legacy_page(dict(row,_raw=lines)))
+        for changes in (dict(版式="其他"),dict(标签页="万象科普"),dict(原图尺寸=[500,0]),
+                        dict(原图尺寸=True),dict(收藏栏=True),dict(字段来源={"地区":None})):
+            self.assertIsNone(review.legacy_misreads(dict(row,**changes),row))
+        # An edited, re-imported single page still has the original field transcript.
+        row.update(地区="南部",出没地="河流",活跃季节="夏")
+        self.assertIsNone(review.legacy_misreads(row,row))
+
+    def test_legacy_locked_notice_is_not_prose(self):
+        row = self.old_record()
+        left = dict(text="万象馆捐赠手续后将解锁更",left=205,top=252)
+        right = dict(text="内容",left=291,top=253)
+        row.update(_raw=[right,left],活跃季节=left["text"],出没时间="内容",
+                   字段来源={"活跃季节":[dict(raw=left["text"])],"出没时间":[dict(raw="内容")]})
+        self.assertEqual(review.legacy_page(row),"未解锁")
+        self.assertEqual(review.legacy_misreads(row,row)["fields"],["活跃季节","出没时间"])
+        for lines in ([left],[right],[dict(left,left=5),right],[left,dict(right,top=246)],
+                      [dict(left,text="参观"+left["text"]),right]):
+            self.assertFalse(review.legacy_page(dict(row,_raw=lines)))
+
+    def test_legacy_merged_page_digest_and_batch_required_before_read(self):
+        bad = self.old_record(1)
+        main = self.rows[0]
+        main.update(证据页=[dict(main), dict(bad)], 活跃季节=bad["活跃季节"])
+        self.write()
+        risk = self.cards[0]["legacy"]
+        self.assertEqual(risk["fields"],["活跃季节"])
+        self.assertEqual(risk["pages"],[dict(page=1,kind="收藏纪录",digest=bad["原图摘要"])])
+        url = "/api/review/0/page/1?legacy=1&full=1&batch="+self.key["batch"]+"&digest="+bad["原图摘要"]
+        resp = self.client.get(url)
+        self.assertTrue(resp.cache_control.no_store)
+        with Image.open(BytesIO(resp.data)) as im:
+            self.assertEqual(im.size,(500,96))
+            self.assertEqual(im.getpixel((2,4)),(255,192,203))
+        with patch.object(fe,"read_bytes",side_effect=AssertionError("must reject before reading")):
+            self.assertEqual(self.client.get(url.replace("/1?","/0?")).status_code,404)
+            self.assertEqual(self.client.get(url+"1").status_code,404)
+            self.assertEqual(self.client.get(url.replace("batch=","batch=x")).status_code,409)
+        self.paths[1].write_bytes(self.paths[0].read_bytes())
+        self.assertEqual(self.client.get(url).status_code,404)
+        main["证据页"][1].pop("原图摘要")
+        self.write()
+        self.assertEqual(self.cards[0]["legacy"]["pages"][0]["digest"],"")
+
+    def test_legacy_bulk_block_and_edited_transcript_cannot_hide_or_create_risk(self):
+        self.old_record()
+        self.write()
+        versions = {r["id"]:r["rev"] for r in self.cards}
+        for params in [dict(versions=versions),dict(versions={"0":versions["0"]},bulk=True)]:
+            self.post("confirm",409,**params)
+        self.assertFalse(proofdata.load_corr())
+        self.post("confirm",versions={"0":versions["0"]})
+        self.assertEqual(self.get()[0]["status"],"已确认")
+        old = (self.data/"_raw.json").read_bytes()
+        edits = proofdata.load_corr()
+        edits["0"]={"地区":"南部","出没地":"23次","__lines":{"0":"地区"}}
+        proofdata.save_corr(edits)
+        card = self.get()[0]
+        self.assertEqual(card["status"],"需重核")
+        self.assertEqual(card["legacy"]["fields"],["出没地","活跃季节"])
+        self.assertEqual(card["legacy"]["clearable"],["活跃季节"])
+        self.post("item",409,fields={"地区":""})
+        fixed = self.post("item",rev=card["rev"],fields={"出没地":"河流","活跃季节":"夏"})
+        self.assertNotIn("legacy",fixed)
+        self.assertEqual(fixed["status"],"需重核")
+        self.assertEqual(old,(self.data/"_raw.json").read_bytes())
+
+    def test_legacy_wiki_only_quarantines_residual_values(self):
+        import delivery
+        row = self.old_record()
+        self.write()
+        with self.assertRaisesRegex(ValueError,"旧版疑似误填"):
+            delivery.prepare([row],"wiki","name")
+        _, icons = delivery.prepare([row],"icons","name")
+        self.assertNotIn("地区", icons[0])
+        fixed = dict(row, 地区="南部", 出没地="河流", 活跃季节="夏")
+        _, ready = delivery.prepare([fixed],"wiki","name")
+        self.assertEqual(ready[0]["地区"],"南部")
+
     def test_personal_band_uses_only_current_verified_pixels(self):
         url="/api/review/0/page/0?collection=1&full=1"
         self.assertEqual(self.client.get(url).status_code,404)

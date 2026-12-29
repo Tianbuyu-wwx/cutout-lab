@@ -7,6 +7,7 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
   const selectors={
     '全部风险':()=>true,'风险优先':()=>true,
     ...Object.fromEntries(categories.map(k=>[k,r=>r.status!=='已确认'&&r.risks.includes(k)])),
+    '旧版疑似误填':r=>!!r.legacy,
     '待抽查':r=>r.audit_selected&&!r.sampled,'已暂存':r=>r.held,'有草稿':r=>r.has_draft
   };
   for(const name of Object.keys(selectors))risk.add(new Option(name,name));

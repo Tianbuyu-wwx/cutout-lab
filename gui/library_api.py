@@ -294,6 +294,10 @@ def _search(data, evidence_icons):
         if rid not in ids:
             continue
         rev = review.revision(row, dataset.DATA)
+        if review.legacy_misreads(before[rid], row):
+            results.append(dict(id=rid, rev=rev, status="insufficient", candidates=[], ratio=None,
+                                reason="旧版疑似误填，请先核对基础信息", issues=[]))
+            continue
         if library_match.has_collection(row):
             results.append(dict(id=rid, rev=rev, status="insufficient", candidates=[], ratio=None,
                                 reason="个人纪录不参与推荐，请改用基础信息或万象科普页", issues=[]))
@@ -609,8 +613,12 @@ def decision(data, invalidate):
         invalidate()
         return {"ok":True}
     rows = selected(data.get("rows"), confirmed=op in ("new","sample"))
-    if op in ("new", "sample", "bind", "name") and any(map(library_match.has_collection, rows)):
-        raise ValueError("个人纪录不能作为素材依据，请另用基础信息或万象科普页")
+    if op in ("new", "sample", "bind", "name"):
+        if any(map(library_match.has_collection, rows)):
+            raise ValueError("个人纪录不能作为素材依据，请另用基础信息或万象科普页")
+        originals = review.original_rows(dataset.load())
+        if any(review.legacy_misreads(originals.get(proofdata.record_id(r)), r) for r in rows):
+            raise ValueError("旧版疑似误填，请先核对基础信息")
     if len(rows) != 1 and op != "name":
         raise ValueError("请一次只操作一个物品")
     row = rows[0]

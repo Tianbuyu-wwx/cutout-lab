@@ -106,8 +106,8 @@ def read_extra_page(encoded, row, pages):
     return result
 
 
-def batch():
-    key = dataset.load().get("meta",{}).get("import_id")
+def batch(raw=None):
+    key = (raw if raw is not None else dataset.load()).get("meta",{}).get("import_id")
     return key or hashlib.sha256((dataset.DATA/"_raw.json").read_bytes()).hexdigest()
 
 
@@ -187,7 +187,9 @@ def checked_title(data):
 
 
 def decorate(cards, full=False):
-    b = batch()
+    raw = dataset.load()
+    b = batch(raw)
+    originals = review.original_rows(raw)
     data = state()
     bucket = data.get("batches",{}).get(b,{})
     edits = proofdata.load_corr()
@@ -195,6 +197,17 @@ def decorate(cards, full=False):
     for card in cards:
         rid = card["id"]
         info = bucket.get(rid,{})
+        source = originals.get(rid)
+        if card.get("museum") and source:
+            current = {k: v for k, v, _ in card["fields"]}
+            warning = review.legacy_misreads(source, current)
+            if warning:
+                # Even a saved edit identical to the OCR value requires manual review.
+                old = {} if raw.get("meta", {}).get("import_id") else edits.get(source.get("名称"), {})
+                saved = edits.get(rid, old)
+                warning["clearable"] = [k for k in warning["fields"] if k not in saved]
+                card["legacy"] = warning
+                card["flags"].insert(0, "旧版疑似误填 · " + "、".join(warning["fields"]))
         if card.get("title_issue") and protected_title(rid, edits, info):
             card["title_issue"] = ""
         card.update(batch=b, risks=risk(card), has_draft=bool(info.get("draft")),

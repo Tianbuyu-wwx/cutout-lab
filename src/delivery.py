@@ -81,11 +81,17 @@ def workbook(records):
     return out.getvalue()
 
 
-def prepare(rows, kind, naming, *, exemptions=frozenset()):
+def source_index(kind):
+    """One snapshot per preview. The final archive always reloads its own."""
+    raw = dataset.load()
+    return raw.get("meta", {}).get("import_id", ""), review.original_rows(raw) if kind == "wiki" else {}
+
+
+def prepare(rows, kind, naming, *, exemptions=frozenset(), source=None):
     if kind not in ("icons", "wiki") or naming not in ("name", "sequence") or not rows:
         raise ValueError("请选择交付格式、命名方式和已确认条目")
     files, records, used = [], [], set()
-    batch = dataset.load().get("meta", {}).get("import_id", "")
+    batch, originals = source if source is not None else source_index(kind)
     for i, row in enumerate(rows, 1):
         icon = row.get("图标")
         if not dataset.is_icon_name(icon):
@@ -102,6 +108,9 @@ def prepare(rows, kind, naming, *, exemptions=frozenset()):
             # Keep the mapping stable across selections in the same batch.
             # A legacy row's ID may itself be an absolute path.
             rid = str(row.get("id") or icon)
+            warning = review.legacy_misreads(originals.get(rid, row), row)
+            if warning:
+                raise ValueError(f"{name} 仍有旧版疑似误填，请先核对" + "、".join(warning["fields"]))
             record["条目标识"] = hashlib.sha256(f"{batch}/{rid}".encode()).hexdigest()[:20]
             museum = row.get("版式") == "万象馆图鉴"
             record.update({k: text_value(row.get(k)) for k in (MUSEUM_FIELDS if museum else OTHER_FIELDS)})

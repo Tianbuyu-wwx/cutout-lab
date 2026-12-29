@@ -82,6 +82,48 @@ class LibraryFlow(unittest.TestCase):
             ("new", dict(name="鱼乙", png=buf.getvalue()))], store.snapshot()["revision"])["results"][0]
 
 
+    def test_busy_query_does_not_start_concurrent_work_or_change_selection(self):
+        before=self.snapshot()
+        with app.ON_DEMAND:
+            result=self.post("library/search",409,ids=["a"])
+            self.assertIn("正在处理中",result["error"])
+        self.assertEqual(len(self.post("library/search",ids=["a"])["results"]),1)
+        self.assertEqual(self.snapshot(),before)
+
+    def test_preview_shares_index_and_final_delivery_rereads_source(self):
+        from gui import asset_api
+        import delivery
+        spec=self.select("abc")
+        with patch.object(dataset,"load",wraps=dataset.load) as read:
+            report=asset_api.preview_delivery(self.rows,spec,"wiki","name",{})
+            self.assertEqual(read.call_count,1)
+            self.assertTrue(all(p["ready"] for p in report))
+        self.rows[1].update(标签页="基础信息",原图尺寸=[1000,600],
+                            _raw=[dict(text="首次捕获",left=75,top=468),dict(text="最佳捕获",left=515,top=469)],
+                            字段来源={"地区":[dict(raw=self.rows[1]["地区"])]})
+        dataset.save(self.rows, [], backup_first=False, import_id=uuid4().hex)
+        with self.assertRaisesRegex(ValueError,"旧版疑似误填"):
+            delivery.create(self.rows,"wiki","name",self.base)
+        self.assertFalse(list(self.base.glob("*.zip")))
+
+    def test_legacy_table_residual_not_a_reference_or_group_vote(self):
+        item=self.setup_gallery()
+        self.rows[0].update(版式="万象馆图鉴",类别="鱼",标签页="基础信息",原图尺寸=[1000,600],
+                            _raw=[dict(text="首次捕获",left=75,top=468),dict(text="最佳捕获",left=515,top=469)],
+                            地区="23.01.01",字段来源={"地区":[dict(raw="23.01.01")]})
+        dataset.save(self.rows, [], backup_first=False, import_id=uuid4().hex)
+        app._proof_cache["rows"]=None
+        before=self.snapshot()
+        self.confirm("a")
+        scan=self.post("library/search",ids=["a"])
+        self.assertFalse(scan["groups"])
+        result,=scan["results"]
+        self.assertEqual((result["status"],result["candidates"]),("insufficient",[]))
+        for op in ("new","sample","bind","name"):
+            denial=self.decide(op,"a",400,scan=scan,item_id=item["item_id"],name="示例")
+            self.assertIn("旧版疑似误填",denial["error"])
+        self.assertEqual(self.snapshot(),before)
+
     def test_collection_not_a_reference_or_group_vote(self):
         item=self.setup_gallery()
         self.rows[0].update(收藏栏=True,标签页="收藏纪录")

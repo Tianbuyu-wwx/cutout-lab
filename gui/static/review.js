@@ -114,6 +114,11 @@
   }
   function syncCounts(){
     const n=completed().length;
+    const legacy=items.filter(x=>x.legacy).length;
+    const checking=$('riskFilter').value==='旧版疑似误填';
+    $('legacyFilter').hidden=!legacy&&!checking;
+    $('legacyFilter').textContent=checking?'返回全部 · 仍有 '+legacy+' 条疑似误填':'查看旧版疑似误填 · '+legacy+' 条';
+    $('legacyFilter').setAttribute('aria-pressed',String(checking));
     $('reviewProgress').textContent='已确认 '+n+' / '+items.length;
     $('reviewMeter').max=items.length||1;
     $('reviewMeter').value=n;
@@ -198,7 +203,9 @@
   }
   function editField(key,value){
     const label=node('div','','fieldLine');
-    const caption=node('label',key);
+    const flagged=current.legacy?.fields.includes(key);
+    if(flagged)label.classList.add('legacyValue');
+    const caption=node('label',flagged?key+' · 疑似误填':key);
     const header=node('div','','fieldHeading');header.append(caption);label.append(header);
     caption.htmlFor='edit-'+key;
     if(key!=='类别'){
@@ -223,6 +230,31 @@
     };
     label.append(el);fields.append(label);
   }
+  function legacyNote(r){
+    const note=node('div','请先看原图，再用基础信息页补齐。疑似误填的值已暂停复制和 Wiki 交付。','legacyNote');
+    const actions=node('div','','entryActions');
+    for(const p of r.legacy.pages){
+      const title='第 '+(p.page+1)+' 页 · '+p.kind;
+      if(!p.digest){actions.append(node('small',title+'（缺原图摘要）'));continue}
+      const query=new URLSearchParams({legacy:'1',batch:r.batch,digest:p.digest});
+      button(actions,title,()=>openImg(rawURL(r,p.page)+'?'+query),'legacyPage');
+    }
+    if(r.legacy.clearable.length&&!r.has_draft){
+      button(actions,'清空疑似误填…',()=>{
+        const keys=r.legacy.clearable.filter(k=>!Object.hasOwn(draft,k));
+        if(!keys.length)throw Error('这些字段已有修改，请逐项核对。');
+        const inputs=keys.map(k=>document.getElementById('edit-'+k));
+        const preview=inputs.map(el=>el.dataset.field+'　'+el.value).join('\n');
+        if(!confirm('仅清空下列字段？\n'+preview+'\n\n先放入草稿。切换条目会保存修改，保存前可用“重新载入”放弃。'))return;
+        for(const input of inputs){
+          input.value='';
+          input.dispatchEvent(new Event('input'));
+        }
+        message('已清空 '+keys.length+' 项，请对照基础信息补齐。');
+      }).id='clearLegacy';
+    }
+    note.append(actions);fields.append(note);
+  }
   function drawFields(preserve){
     const top=fields.scrollTop;
     fields.replaceChildren();
@@ -233,6 +265,7 @@
     $('issueText').hidden=!hints;
     $('issueText').textContent=hints;$('issueText').title=hints;
     const data=textFields(r);
+    if(r.legacy)legacyNote(r);
     if(r.collection){
       const privateNote=node('div','','entryActions');
       privateNote.append(node('small','仅供本机核对。个人纪录未填入通用资料，请另选基础或科普页。','attention'));
@@ -244,10 +277,10 @@
     const lookup=node('div','','libraryActions');
     const match=button(lookup,'查相似图',()=>openLibrary('match'));
     match.id='libraryMatch';
-    match.disabled=r.collection||(!hasIcon(r)&&!r.binding);
+    match.disabled=!!r.legacy||r.collection||(!hasIcon(r)&&!r.binding);
     const add=button(lookup,'加入素材库',()=>openLibrary('add'));
     add.id='libraryAdd';
-    add.disabled=r.collection||r.status!==ACCEPTED||!hasIcon(r);
+    add.disabled=!!r.legacy||r.collection||r.status!==ACCEPTED||!hasIcon(r);
     add.title=add.disabled?'请先核对并确认当前条目':'选择当前成品作为参考图';
     if(r.binding)lookup.append(node('small',(r.binding.stale?'关联需复核 · ':'已关联 · ')+(r.binding.name||'物品已更改'),r.binding.stale?'attention':'good'));
     fields.append(lookup);
@@ -547,7 +580,9 @@
     if(!board.open)board.showModal();
     board.scrollTop=0;
     const currentOrder=CopyFlow.profile(r,orderStore);
-    const byName=new Map(r.fields.map(item=>[item[0],item]));
+    const blocked=new Set(r.legacy?.fields);
+    if(blocked.size)right.append(node('p','旧版疑似误填的字段已跳过，请回到校对页修正。','attention'));
+    const byName=new Map(r.fields.map(([k,v,t])=>[k,[k,blocked.has(k)?'':v,t]]));
     const pairs=currentOrder.order.map(name=>byName.get(name));
     const head=node('div','','copyOrderBar');
     right.append(head);
@@ -607,6 +642,7 @@
     async function performCopy(field,value){
       const live=await ensureCurrent(r);
       if(!open())throw Error('已切换条目，请重新选择');
+      if(live.legacy?.fields.includes(field))throw Error('旧版疑似误填，请先核对该字段。');
       if(!live.fields.some(([k,v,t])=>k===field&&v===value&&t!=='上传'))
         throw Error('字段已变化，请重新核对');
       await copy(value);
@@ -645,7 +681,7 @@
     for(const [field,value,type] of pairs){
       const line=node('div','','pair'),key=keyOf(field);lines.set(field,line);
       line.dataset.field=field;line.dataset.type=type;
-      line.append(node('b',field),node('span',value||'未提供，需核对'));
+      line.append(node('b',field),node('span',blocked.has(field)?'疑似误填，暂停复制':value||'未提供，需核对'));
       if(type==='上传'&&value){
         const group=node('div','','entryActions');
         button(group,'保存 PNG',async()=>{
@@ -707,6 +743,12 @@
   resizeGallery();
   click('deskView',()=>setLayout('desk'));
   click('gridView',()=>setLayout('grid'));
+  click('legacyFilter',()=>afterSave(()=>{
+    const checking=$('riskFilter').value==='旧版疑似误填';
+    resetFilter();
+    if(!checking)$('riskFilter').value='旧版疑似误填';
+    records.scrollTop=0;page=0;paint(true);
+  }));
   click('reviewTools',()=>tools.menu());
   click('undoBulk',()=>afterSave(()=>tools.undo()));
   $('riskFilter').onchange=()=>perform(async()=>{await save();records.scrollTop=0;page=0;paint(true)});
@@ -735,11 +777,11 @@
   click('batchConfirm',()=>afterSave(async()=>{
     const rows=visible.filter(chosen);
     if(!rows.length)return;
-    const safe=rows.filter(r=>!r.risks.includes('身份冲突')&&!r.has_draft&&!r.held&&r.status!==ACCEPTED);
+    const safe=rows.filter(r=>!r.risks.includes('身份冲突')&&!r.legacy&&!r.has_draft&&!r.held&&r.status!==ACCEPTED);
     const skipped=rows.length-safe.length;
-    if(!safe.length)throw Error('选中项含冲突、暂存、草稿或已确认，请逐条核对。');
+    if(!safe.length)throw Error('选中项含疑似误填、冲突、暂存、草稿或已确认，请逐条核对。');
     const names=safe.map(title).join('、');
-    if(!confirm('本次确认 '+safe.length+' 条，排除冲突、暂存或草稿 '+skipped+' 条，筛选外 '+(pick.size-rows.length)+' 条保持不变。\n需重核 '+safe.filter(r=>r.status==='需重核').length+' 条\n'+names+'\n已逐项核对并确认吗？'))return;
+    if(!confirm('本次确认 '+safe.length+' 条，排除疑似误填、冲突、暂存或草稿 '+skipped+' 条，筛选外 '+(pick.size-rows.length)+' 条保持不变。\n需重核 '+safe.filter(r=>r.status==='需重核').length+' 条\n'+names+'\n已逐项核对并确认吗？'))return;
     await confirmRows(safe,true);paint(true,true);message('已确认 '+safe.length+' 条，可以撤销本次确认。');
   }));
   click('reviewBtn',()=>afterSave(async()=>{

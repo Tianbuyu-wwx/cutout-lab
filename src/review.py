@@ -1,6 +1,7 @@
 """本地校对与复制面板共享的只读视图。"""
 import hashlib
 import json
+import re
 from pathlib import Path
 from PIL import Image
 
@@ -46,6 +47,85 @@ def revision_with_icon(row, content):
     digest = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode())
     digest.update(content)
     return digest.hexdigest()
+
+
+def original_rows(raw):
+    """Look up source evidence before applying field and OCR line edits."""
+    from proofdata import record_id
+    return {record_id(r): r for r in raw["details"]}
+
+
+def legacy_page(page):
+    """Recognize the table layout misread by old museum parsers, never free text."""
+    if (not isinstance(page, dict) or page.get("版式") != "万象馆图鉴"
+            or page.get("标签页") != "基础信息" or page.get("收藏栏")):
+        return ""
+    size, lines = page.get("原图尺寸"), page.get("_raw")
+    if not (isinstance(size, list) and len(size) == 2
+            and all(type(n) is int and 0 < n <= 65536 for n in size)
+            and isinstance(lines, list) and len(lines) <= 128):
+        return ""
+    width, height = size
+    headers, notice = {}, []
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        text, x, y = line.get("text"), line.get("left"), line.get("top")
+        if not (isinstance(text, str) and len(text) <= 64
+                and type(x) in (int, float) and 0 <= x < width
+                and type(y) in (int, float) and 0 <= y < height):
+            continue
+        x, y = x / width, y / height
+        text = "".join(text.split())
+        if .755 <= y <= .81:
+            for i, (label, anchor) in enumerate((("首次捕获", .075), ("累[积计]捕获", .295),
+                                                 ("最佳捕获(?:[纪记]录)?", .515), ("最佳[纪记]录时间", .735))):
+                if abs(x - anchor) < .075 and re.fullmatch(label, text):
+                    headers[i] = y
+        if .81 <= y <= .88 and .33 <= x <= .67 and text:
+            notice.append((x, y, text))
+    if len(headers) >= 2 and max(headers.values()) - min(headers.values()) < .016:
+        return "收藏纪录"
+    if 1 <= len(notice) <= 3 and max(v[1] for v in notice) - min(v[1] for v in notice) < .016:
+        text = "".join(v[2] for v in sorted(notice))
+        if re.fullmatch(r"(?:完成)?万象馆捐赠手续后将解锁更(?:多)?内容[。！!]?", text):
+            return "未解锁"
+    return ""
+
+
+def legacy_misreads(source, current):
+    """Only quarantine values still matching the wrong OCR page, including in merged entries."""
+    if not source or source.get("版式") != "万象馆图鉴":
+        return None
+    pages = source.get("证据页") or [source]
+    if not isinstance(pages, list):
+        return None
+    hits, affected = [], set()
+    for i, page in enumerate(pages):
+        kind = legacy_page(page)
+        if not kind:
+            continue
+        # A re-exported work bundle may already contain manually corrected values.
+        # Compare the actual OCR transcript, never the page's edited display text.
+        evidence = page.get("字段来源")
+        if not isinstance(evidence, dict):
+            continue
+        keys = []
+        for key in BASIC:
+            value, lines = current.get(key), evidence.get(key)
+            if not (isinstance(value, str) and value.strip() and isinstance(lines, list)):
+                continue
+            if any(isinstance(line, dict) and isinstance(line.get("raw"), str)
+                   and line["raw"].strip() == value.strip() for line in lines):
+                keys.append(key)
+        if keys:
+            digest = page.get("原图摘要")
+            hits.append(dict(page=i, kind=kind, digest=digest if isinstance(digest, str)
+                             and re.fullmatch("[a-f0-9]{64}", digest) else ""))
+            affected.update(keys)
+    if hits:
+        return dict(pages=hits, fields=[k for k in BASIC if k in affected])
+    return None
 
 
 def row_warning(page, field):

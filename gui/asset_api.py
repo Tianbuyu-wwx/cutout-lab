@@ -56,8 +56,10 @@ def no_edu(data,rid,rev):
 
 def preview_delivery(rows,spec,kind,naming,private):
     refs=[dict(id=k["id"],rev=k["rev"]) for k in spec]
+    source=delivery.source_index(kind)
     if kind=="wiki":
-        library_api.add_bindings(refs,proofdata.load_corr())
+        edits=proofdata.load_corr()
+        library_api.add_bindings(refs,edits)
     results=[]
     for row,card in zip(rows,refs,strict=True):
         rid,rev=card["id"],card["rev"]
@@ -66,11 +68,11 @@ def preview_delivery(rows,spec,kind,naming,private):
             if card.get("binding",{}).get("stale"):
                 raise ValueError("请核对失效关联")
             if kind=="wiki" and row.get("字段冲突"):
-                corr=proofdata.load_corr().get(rid,{})
+                corr=edits.get(rid,{})
                 unresolved=[k for k in row["字段冲突"] if not str(corr.get(k,"")).strip()]
                 if unresolved:
                     raise ValueError("多页冲突待核 "+"、".join(unresolved))
-            paths,_=delivery.prepare([row],kind,naming,exemptions={rid} if skip else set())
+            paths,_=delivery.prepare([row],kind,naming,source=source,exemptions={rid} if skip else set())
             delivery.clean_png(paths[0])
             note="可交付"
             if kind=="wiki" and row.get("版式")=="万象馆图鉴":
