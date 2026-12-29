@@ -36,7 +36,8 @@ from classify import LABELS, classify  # noqa: E402
 import dataset as dataset_mod  # noqa: E402
 from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEMPLATES, Models,
                     OCR_BUFFER_MIN_MIB, allow_ocr_buffers, ocr_thread_budget, cutout_image, cutout_images, scale_box)
-from ocr_desc import get_ocr, limit_ocr_cpu, ocr_memory_mode, ocr_fallback_reason, parse as parse_desc, parse_category
+from ocr_desc import (get_ocr, limit_ocr_cpu, ocr_memory_mode, ocr_fallback_reason,
+                      detector_input_stats, parse as parse_desc, parse_category)
 import ocr_museum
 import info_row
 import edu_review
@@ -363,6 +364,7 @@ def main():
     ap.add_argument("--resume", action="store_true", help="恢复同一未完成批次")
     ap.add_argument("--reuse-subject", action="store_true", help="万象馆相同主体复用，默认逐页")
     ap.add_argument("--defer-pages", action="store_true", help="BEN2 已有完整基础页时，科普副页仅在检索需要时补算")
+    ap.add_argument("--no-ocr-lookup", action="store_true", help="使用原始文字检测像素换算，供兼容性排查")
     ap.add_argument("--no-prefetch", action="store_true", help="停用下一页预读取")
     ap.add_argument("--fast-cpu", action="store_true", help="试用：自动 BEN2 在纯 CPU、至少 16 逻辑处理器和可用 8 GiB 内存时使用 8 线程")
     ap.add_argument("--fast-ocr", action="store_true", help="自动模式最多用 8 个 OCR 线程，超过 2 线程且可用内存至少 6 GiB 时复用推理缓冲区")
@@ -422,7 +424,8 @@ def main():
     times.sample_ram(available)
     ocr_threads = ocr_thread_budget(args.fast_ocr, args.mode, args.model, os.cpu_count(), available)
     progress = Journal(OUT, [batch, args.mode, args.model, args.size, args.layout, args.reuse_subject,
-                              args.cpu, args.defer_pages, ocr_threads, 3] + (["fast_cpu"] if args.fast_cpu else []))
+                              args.cpu, args.defer_pages, ocr_threads, 3] + (["fast_cpu"] if args.fast_cpu else [])
+                       + (["no_ocr_lookup"] if args.no_ocr_lookup else []))
     pending, ready, keys_by_path = [], {}, {}
     for f in files:
         try:
@@ -438,7 +441,8 @@ def main():
         print(f"断点恢复 {len(ready)} 张，剩余 {len(pending)} 张", flush=True)
     if progress.rejected:
         print(f"校验未通过，重新处理 {progress.rejected} 张", flush=True)
-    limit_ocr_cpu(ocr_threads, reuse_memory=allow_ocr_buffers(ocr_threads, available))
+    limit_ocr_cpu(ocr_threads, reuse_memory=allow_ocr_buffers(ocr_threads, available),
+                  pixel_lookup=not args.no_ocr_lookup)
     print(f"OCR 线程上限 {ocr_threads}" + ("（当前条件保持低负载）" if args.fast_ocr and ocr_threads <= 2 else ""), flush=True)
     cv2.setNumThreads(1 if args.model == ASSISTED_MODE else 2)
     used_icons = {(record.get("图标") or "").casefold() for record in dataset_mod.load()["details"]}
@@ -770,6 +774,9 @@ def main():
                        model=args.model, size=args.size, prefetch=prefetch, ocr_threads=ocr_threads, cutout_threads=threads, cpu=args.cpu or assisted,
                        ocr_memory=ocr_memory_mode(), planned_gpu=list(plan.gpu_models) if plan else [], fallback=bool(engine.gpu_error or engine.gpu_shortfall),
                        failed=sum(bool(d.get("处理错误")) for d in details))
+        pixel_stats = detector_input_stats()
+        if pixel_stats is not None:
+            profile["ocr_pixels"] = pixel_stats
         with dataset_mod.atomic_path(OUT/"_timing.json") as tmp:
             tmp.write_text(json.dumps(profile,indent=2),encoding="utf-8")
     except Exception:

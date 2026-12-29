@@ -23,7 +23,7 @@ import ocr_desc
 
 class OcrSessionTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.multiple(ocr_desc, _ocr=None, _ocr_cpu_threads=None, _arena="off"))
+        self.enterContext(patch.multiple(ocr_desc, _ocr=None, _ocr_cpu_threads=None, _arena="off", _detector_input=None))
         self.memory = self.enterContext(patch("hardware.available_ram_mib", return_value=8192))
         import rapidocr_onnxruntime as rapid
         self.utils = rapid.utils
@@ -348,7 +348,7 @@ class SessionTests(unittest.TestCase):
                     Image.new("RGBA",(512,512),"blue"),None,dict(crop_box=[0,0,80,80]))) as infer:
             with patch("os.cpu_count",return_value=16),patch.object(pipeline,"limit_ocr_cpu") as set_limit:
                 pipeline.main()
-                set_limit.assert_called_once_with(8,reuse_memory=True)
+                set_limit.assert_called_once_with(8,reuse_memory=True,pixel_lookup=True)
             self.assertEqual(read.call_count,2)
             self.assertEqual(infer.call_count,1)
             row=dataset.load()["details"][0]

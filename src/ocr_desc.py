@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 _ocr = None
 _ocr_cpu_threads = None
+_detector_input = None
 _arena = "off"
 _fallback_reason = None
 SECTION_WORDS = ("获得途径", "获取途径", "获得方式", "来源")
@@ -55,15 +56,91 @@ def split_tags(line: str):
     return prefix, [p for p in parts if len(p) >= 2]
 
 
-def limit_ocr_cpu(threads, *, reuse_memory=False):
+class _DetectorInput:
+    """Fuse the two pixel-local steps of the bundled RapidOCR detector."""
+
+    def __init__(self):
+        self.converted = 0
+        self.fallback = False
+
+    def _convert(self, image):
+        import cv2
+
+        # Keep the channel order. Never keep a reference to a screenshot or
+        # reuse an output array that might still be consumed by the model.
+        planes = np.empty((3, *image.shape[:2]), dtype=np.float32)
+        for src, table, dst in zip(cv2.split(image), self.table, planes, strict=True):
+            if cv2.LUT(src, table, dst=dst) is not dst:
+                raise ValueError("unexpected lookup output")
+        return planes
+
+    def install(self, engine):
+        if self.fallback:
+            return
+        try:
+            detector = engine.text_detector
+            resize, normalize, transpose, keep = detector.preprocess_op
+            # Bind only the known, independent per-channel transforms.
+            if (type(normalize).__module__ != "ch_ppocr_v3_det.utils"
+                    or type(transpose).__module__ != type(normalize).__module__
+                    or type(normalize).__name__ != "NormalizeImage"
+                    or type(transpose).__name__ != "ToCHWImage"):
+                self.fallback = True
+                return
+            self.normalize = normalize
+            self.transpose = transpose
+            # Derive all 768 floats from the original operators, including
+            # their exact rounding. Validate on different channel permutations.
+            values = np.arange(256, dtype=np.uint8)
+            ramp = np.repeat(values[None, :, None], 3, axis=2)
+            self.table = transpose(normalize({"image": ramp}))["image"].copy()
+            probe = np.stack((values, values[::-1], values ^ 93), axis=1).reshape(8, 32, 3)
+            original = transpose(normalize({"image": probe}))["image"]
+            actual = self._convert(probe)
+            if (original.dtype != actual.dtype or original.shape != actual.shape
+                    or original.tobytes() != actual.tobytes()):
+                self.fallback = True
+                return
+            detector.preprocess_op = [resize, self, keep]
+        except Exception:
+            # Unsupported dependency versions keep their original processing.
+            self.fallback = True
+
+    def __call__(self, data):
+        image = data["image"]
+        if (not self.fallback and isinstance(image, np.ndarray) and image.dtype == np.uint8
+                and image.ndim == 3 and image.shape[2] == 3 and image.size):
+            try:
+                data["image"] = self._convert(image)
+            except Exception:
+                self.fallback = True
+            else:
+                self.converted += 1
+                return data
+        self.fallback = True
+        return self.transpose(self.normalize(data))
+
+
+def detector_input_stats():
+    if _detector_input is None:
+        return None
+    return dict(converted=_detector_input.converted, fallback=_detector_input.fallback)
+
+
+def limit_ocr_cpu(threads, *, reuse_memory=False, pixel_lookup=False):
     """Select CPU session limits before initializing OCR in a batch worker."""
-    global _ocr_cpu_threads, _ocr, _arena, _fallback_reason
+    global _ocr_cpu_threads, _ocr, _arena, _fallback_reason, _detector_input
     _fallback_reason = None
     enabled = bool(reuse_memory and threads and threads > 2)
-    if threads != _ocr_cpu_threads or enabled != (_arena in ("ready", "active")):
+    if (threads != _ocr_cpu_threads or enabled != (_arena in ("ready", "active"))
+            or pixel_lookup != (_detector_input is not None)):
         # A reused worker must not report a limit that differs from its existing sessions.
         _ocr = None
         _ocr_cpu_threads = threads
+    if _ocr is None:
+        _detector_input = _DetectorInput() if pixel_lookup else None
+    elif _detector_input is not None:
+        _detector_input.converted = 0
     _arena = ("active" if _ocr is not None else "ready") if enabled else "off"
 
 
@@ -121,6 +198,8 @@ def get_ocr():
                     _arena = "active"
             finally:
                 utils.InferenceSession = original
+        if _detector_input is not None:
+            _detector_input.install(_ocr)
     return _ocr
 
 

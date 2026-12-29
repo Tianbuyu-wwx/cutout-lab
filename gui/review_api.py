@@ -76,6 +76,12 @@ def current_timing():
             if data["ocr_memory"] not in ("active","off","fallback"):
                 return None
             result["ocr_memory"]=data["ocr_memory"]
+        if "ocr_pixels" in data:
+            pixels = data["ocr_pixels"]
+            if (not isinstance(pixels, dict) or type(pixels["fallback"]) is not bool
+                    or type(number(pixels["converted"])) is not int):
+                return None
+            result["ocr_pixels"] = {k:pixels[k] for k in ("converted", "fallback")}
         schedule = ("prefetched", "same_page", "overlap_ms", "min_ram_mib")
         if any(key in data for key in schedule):
             for key in schedule:

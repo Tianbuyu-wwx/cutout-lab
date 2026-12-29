@@ -120,6 +120,17 @@ class ReviewTiming(unittest.TestCase):
         for missing in (None,{},False,[],{"start_ram_mib":128}):
             self.assertEqual(self.save(resources=missing),{"available":False})
 
+    def test_detector_input_counts_are_optional_and_never_include_pixels(self):
+        self.assertNotIn("ocr_pixels", self.save())
+        for count in (0, 57):
+            for fallback in (True, False):
+                stats = dict(converted=count, fallback=fallback)
+                actual = self.save(ocr_pixels=dict(stats, image="private"))
+                self.assertEqual(actual["ocr_pixels"], stats)
+        for data in (None, [], {}, {"converted": 0}, {"fallback": True}, {"converted": 4, "fallback": 1},
+                     *[dict(converted=value, fallback=False) for value in (False, -1, 1.5, None, "private")]):
+            self.assertEqual(self.save(ocr_pixels=data), {"available": False})
+
     def test_malformed_profile_is_not_an_application_error(self):
         for changes in (dict(batch=None),dict(peak_mib=float("nan")),dict(size=123),dict(model="private"),
                         dict(pages=-1),dict(failed=True),dict(phases={"ocr":{}}),dict(wall_ms="private"),

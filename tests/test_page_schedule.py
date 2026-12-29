@@ -164,7 +164,7 @@ class PageSchedule(unittest.TestCase):
             self.enterContext(patch.object(dataset, "DATA", output))
             self.enterContext(patch.object(dataset, "HIST", output/"hist"))
             self.enterContext(patch.object(pp, "OUT", output))
-            self.enterContext(patch.multiple(ocr_desc,_ocr=None,_ocr_cpu_threads=None,_arena="off"))
+            self.enterContext(patch.multiple(ocr_desc,_ocr=None,_ocr_cpu_threads=None,_arena="off",_detector_input=None))
             self.enterContext(patch.object(pp,"Models",return_value=self.engine))
             self.enterContext(patch.object(self.engine,"plan",return_value=self.plan))
             self.enterContext(patch.object(self.engine,"can_prefetch",side_effect=[True,False,False,True]))

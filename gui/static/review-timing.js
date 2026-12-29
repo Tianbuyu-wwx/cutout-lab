@@ -95,6 +95,11 @@ async function batchReceipt(host){
         (p.ocr_memory?' · OCR 缓冲复用'+({active:'已启用',off:'未启用',fallback:'已回退'})[p.ocr_memory]:''));
       message('总用时 '+seconds(p.wall_ms)+' · 首张 '+seconds(p.first_ms)+' · 进程峰值 '+
         (p.peak_mib?p.peak_mib+' MiB':'未记录'));
+      if(p.ocr_pixels){
+        const {converted,fallback}=p.ocr_pixels;
+        if(fallback)message('文字检测已改用原始换算，此前加速处理 '+converted+' 个文字区域。');
+        else if(converted)message('文字检测已加速换算 '+converted+' 个区域。同一页可包含多个区域。');
+      }
       if(p.prefetched!=null){
         message('实际预取 '+p.prefetched+' 页 · 同页并行 '+p.same_page+' 页 · 文字识别与抠图重叠 '+
           seconds(p.overlap_ms)+' · 调度时最低可用内存 '+(p.min_ram_mib==null?'未记录':p.min_ram_mib+' MiB'));
