@@ -179,6 +179,28 @@ const RecordingSamples=(()=>{
     }
     return blocks;
   }
-  return {width,height,step,limit,maxItems,museumLimit,museumItems,museumPage,samePage,clock,times,describe,same,gaps,Holds};
+  const groupSize=16,maxBytes=96*1024*1024;
+  // Caller confirms each write before requesting more frames. Ordinary mode
+  // still validates the whole selection before yielding its single request.
+  async function* batches(picks,grouped,encode){
+    let files=[],size=0;
+    for(const [index,item] of picks.entries()){
+      const file=await encode(item,index);
+      if(file.size>maxBytes)throw Error('单张 PNG 超过 96 MiB，请减小录屏分辨率。');
+      if(size+file.size>maxBytes){
+        if(!grouped)throw Error('所选帧合计超过 96 MiB，请减少勾选数量，分批导入。');
+        yield files;
+        files=[];size=0;
+      }
+      files.push(file);size+=file.size;
+      if(grouped&&files.length===groupSize){
+        yield files;
+        files=[];size=0;
+      }
+    }
+    if(files.length)yield files;
+  }
+  return {width,height,step,limit,maxItems,museumLimit,museumItems,museumPage,samePage,clock,times,describe,same,gaps,Holds,
+    groupSize,maxBytes,batches};
 })();
 if(typeof module!=='undefined')module.exports=RecordingSamples;

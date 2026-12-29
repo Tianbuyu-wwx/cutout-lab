@@ -233,9 +233,10 @@
     </div>
     <div class="recRight">
       <div class="recListHead"><b id="recCount">候选画面</b><button id="recAll">全选</button></div>
+      <button id="recSelectAll" hidden>勾选全部可选帧</button>
       <button id="recGap" hidden title="跳到没有稳定候选的画面，检查快翻或动画">回看未选片段</button>
       <div id="recList" tabindex="0" aria-label="按时间排序的候选帧"></div>
-      <p>点击缩略图回看。短暂停留或动画可能漏选，可暂停后手动补帧。</p>
+      <p id="recReview">点击缩略图回看。短暂停留或动画可能漏选，可暂停后手动补帧。</p>
     </div>
   </div>
   <footer class="recFoot">

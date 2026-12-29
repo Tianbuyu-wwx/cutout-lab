@@ -2,8 +2,10 @@
 (()=>{
   const S=RecordingSamples, dialog=$('recordingDialog'), video=$('recVideo'), picker=$('recordingFile');
   const list=$('recList'), status=$('recStatus'), progress=$('recProgress');
-  const from=$('recFrom'),to=$('recTo'),maxBytes=96*1024*1024;
-  const museum=$('recMuseum'),hint=$('recHint'),defaultHint=hint.textContent,groupSize=16;
+  const from=$('recFrom'),to=$('recTo'),{maxBytes,groupSize}=S;
+  const museum=$('recMuseum'),hint=$('recHint'),defaultHint=hint.textContent;
+  const review=$('recReview'),defaultReview=review.textContent,selectAll=$('recSelectAll');
+  const excludedTimes=new Set();
   let grouped=false;
   const sample=document.createElement('canvas'),thumb=document.createElement('canvas');
   sample.width=S.width;sample.height=S.height;thumb.width=320;
@@ -34,8 +36,12 @@
     $('recAll').disabled=lock||(!remaining&&!count);
     $('recAll').textContent=grouped?(count?'清空选择':'勾选前 '+Math.min(groupSize,remaining)+' 张'):
       count&&count===remaining?'清空选择':'全选';
+    selectAll.hidden=!grouped||remaining<=groupSize;
+    selectAll.disabled=lock||count===remaining;
+    selectAll.textContent='勾选全部可选帧（'+remaining+'）';
+    review.textContent=grouped?'点缩略图核对隐私。每组最多 16 张、96 MiB，停止保留已加入的组。':defaultReview;
     $('recAdd').disabled=lock||count===0||chosen().some(x=>!inRange(x.ms));
-    $('recAdd').textContent=count?'加入待处理（'+count+'）':'加入待处理';
+    $('recAdd').textContent=count?(grouped&&count>groupSize?'分批加入（':'加入待处理（')+count+'）':'加入待处理';
     list.inert=blocked();
   }
   function render(){
@@ -58,6 +64,8 @@
         item.selected=box.checked;
         if(grouped){
           item.excluded=!box.checked;
+          if(item.excluded)excludedTimes.add(item.ms);else excludedTimes.delete(item.ms);
+          notice((item.excluded?'已排除 ':'已选回 ')+S.clock(item.ms)+'。请检查是否含私人内容。');
           info.textContent=item.excluded?'已排除 · 可重选':item.manual?'手动保留':item.sample.page||'已选';
         }
         buttons();
@@ -151,6 +159,7 @@
     catch(e){
       if(owner===session)notice(e.name==='AbortError'?'已停止，保留上一次的选择。':e.message,true);
     }finally{
+      controller.abort();
       if(owner===session){
         task=null;posting=false;video.inert=false;video.controls=true;
         $('recBusy').hidden=true;buttons();
@@ -200,7 +209,7 @@
     check(signal);
     skipped=groups.skipped;nextGap=0;
     grouped=layout;
-    for(const item of keep)item.excluded=false;
+    for(const item of [...keep,...fresh])item.excluded=layout&&excludedTimes.has(item.ms)&&!item.selected;
     items=keep.concat(fresh);render();list.scrollTop=0;
     if(groups.truncated)notice('候选已满，请分段处理并检查末尾是否漏页。',true);
     else if(!items.length)notice('这段没有找到稳定画面，请暂停到合适位置并手动保留。');
@@ -219,53 +228,102 @@
     if(items.reduce((sum,x)=>sum+(x.ms!==ms&&x.manual?x.manual.size:0),0)+manual.size>maxBytes)
       throw Error('手动帧合计超过 96 MiB，请先导入已选择的画面。');
     items=items.filter(x=>x.ms!==ms);
+    excludedTimes.delete(ms);
     items.push({ms,sample,thumb,manual,selected:true});
     render();notice('已保留 '+S.clock(ms)+'。取消勾选即可排除。');
     document.getElementById('recPick'+ms)?.scrollIntoView({block:'nearest'});
   });
   $('recAdd').onclick=()=>run(async signal=>{
-    const picks=chosen(), files=[];
+    const picks=chosen();
     if(!picks.length||timer||launching||loadingInputs)throw Error('请等待当前操作结束后再导入。');
-    if(picks.some(item=>item.warning))throw Error('请先回看有遮挡的画面并手动保留。');
+    if(picks.some(item=>item.warning||item.excluded))throw Error('请先回看有遮挡或已排除的画面。');
     if(picks.some(item=>!inRange(item.ms)))throw Error('请重新核对选帧范围。');
-    let size=0;
-    for(const [i,item] of picks.entries()){
-      showPhase('生成原尺寸 PNG · '+(i+1)+' / '+picks.length,i+1,picks.length);
+    let added=0;
+    async function encode(item,i){
+      check(signal);
+      showPhase('已加入 '+added+' 张 · 生成 PNG '+(i+1)+' / '+picks.length,i+1,picks.length);
       let blob=item.manual;
       if(!blob){
         await seek(item.ms,signal);check(signal);
         if(!S.same(read(item.ms),item.sample))throw Error('画面与预览不一致，未导入。请手动保留该帧。');
-        blob=await capture(item.digest);check(signal);
+        // capture draws synchronously into a private canvas before hashing.
+        // Seek only within this selection while the snapshot is encoded.
+        const next=grouped&&picks[i+1];
+        try{
+          [blob]=await Promise.all([capture(item.digest),
+            next&&!next.manual?seek(next.ms,signal):null]);
+        }catch(error){
+          check(signal);
+          throw Error(S.clock(item.ms)+' · '+error.message);
+        }
+        check(signal);
       }
-      size+=blob.size;
-      if(size>maxBytes)throw Error('所选帧合计超过 96 MiB，请减少勾选数量，分批导入。');
-      files.push(new File([blob],'录屏-'+S.clock(item.ms).replaceAll(':','-')+'.png',{type:'image/png'}));
+      return new File([blob],'录屏-'+S.clock(item.ms).replaceAll(':','-')+'.png',{type:'image/png'});
     }
-    check(signal);
-    posting=true;$('recStop').hidden=true;buttons();
-    showPhase('加入待处理…',1,1);
-    const reply=await addInputs([],files);
-    if(!reply)throw Error('未收到导入确认，请关闭窗口核对待处理列表后再试。');
-    if(reply.added!==files.length){
-      if(!reply.added)throw Error('导入失败，请检查保存目录的可写权限和剩余空间。');
-      // The queue reports exactly which files made it. Never retry a partial commit silently.
-      inputWarnings(['只导入了 '+reply.added+' / '+files.length+' 张，请检查待处理列表。',...(reply.errors||[])]);
-    }else if(grouped&&picks.length<items.length){
-      items=items.filter(item=>!item.selected);
-      render();list.scrollTop=0;
+    try{
+      for await(const files of S.batches(picks,grouped,encode)){
+        check(signal);
+        if(timer||launching||loadingInputs)throw Error('待处理列表正忙，请稍后继续。');
+        posting=true;buttons();
+        $('recStop').hidden=!grouped||added+files.length===picks.length;
+        $('recStop').textContent='本组完成后停止';
+        showPhase('加入待处理 · '+(added+1)+'–'+(added+files.length)+' / '+picks.length,added,picks.length);
+        let reply,stale=false;
+        try{
+          reply=await addInputs([],files);
+          // The service may have written the group before its reply was lost.
+          // Only read the queue back. Never infer success from its length.
+          if(!reply){
+            try{await refresh();}catch{stale=true;}
+          }
+        }finally{
+          posting=false;buttons();
+          $('recStop').hidden=false;$('recStop').textContent='停止';
+        }
+        if(reply?.added===0)throw Error('本组未导入，请检查保存目录的可写权限和剩余空间。');
+        if(reply?.added!==files.length){
+          // A missing or partial receipt cannot tell us which frames to retry.
+          const info=reply?'本组只导入了 '+reply.added+' / '+files.length+' 张':'未收到本组的导入确认';
+          const step=stale?'队列刷新失败，请重新打开后核对再补选。':'请对照待处理列表补选。';
+          inputWarnings(['此前已加入 '+added+' 张。'+info+'，已停止。'+step,...(reply?.errors||[])]);
+          dialog.close();
+          return;
+        }
+        added+=files.length;
+      }
+    }catch(error){
+      if(!added||!dialog.open)throw error;
+      const why=error.name==='AbortError'?'已停止。':error.message;
+      notice(why+' 已加入 '+added+' 张，保留其余 '+(picks.length-added)+' 张选择。',true);
+      return;
+    }finally{
+      if(added&&grouped&&dialog.open){
+        const done=new Set(picks.slice(0,added));
+        items=items.filter(item=>!done.has(item));
+        render();list.scrollTop=0;
+      }
+    }
+    if(grouped&&items.length){
       const warnings=items.filter(item=>item.warning).length;
-      notice('已加入 '+picks.length+' 张，剩余 '+available().length+' 张可选。'+
+      notice('已加入 '+added+' 张，剩余 '+available().length+' 张可选。'+
         (warnings?'另有 '+warnings+' 张疑似通知，请手动回看。':'可继续检查或关闭。'),!!warnings);
       return;
     }
     dialog.close();
   });
+  $('recSelectAll').onclick=()=>{
+    if(!grouped||blocked())return;
+    for(const item of available())item.selected=true;
+    render();
+    notice('请回看勾选的画面，取消含私人内容的帧，确认后分批加入。');
+  };
   $('recAll').onclick=()=>{
     if(grouped){
       const group=chosen().length?[]:available().slice(0,groupSize);
       for(const item of items)item.selected=group.includes(item);
       render();
       if(group.length)document.getElementById('recPick'+group[0].ms)?.scrollIntoView({block:'nearest'});
+      notice(group.length?'请核对本组画面，取消勾选可排除。':'已清空选择，单独排除的画面仍会跳过。');
       return;
     }
     const select=items.some(item=>inRange(item.ms)&&!item.selected);
@@ -305,13 +363,17 @@
   from.onchange=to.onchange=trim;
   $('recIn').onclick=()=>{from.value=(time()/1000).toFixed(3);trim();};
   $('recOut').onclick=()=>{to.value=(time()/1000).toFixed(3);trim();};
-  $('recStop').onclick=()=>{if(!posting)task?.abort();};
+  $('recStop').onclick=()=>{
+    task?.abort();
+    if(posting)$('recStop').textContent='等待本组完成…';
+  };
   $('recClose').onclick=()=>{if(!posting)dialog.close();};
   dialog.oncancel=e=>{if(posting)e.preventDefault();};
   dialog.onclose=()=>{
     session++;task?.abort();task=null;posting=false;ready=false;
     video.pause();video.removeAttribute('src');video.load();
     if(url)URL.revokeObjectURL(url);
+    excludedTimes.clear();
     url='';items=[];skipped=[];nextGap=0;list.replaceChildren();picker.value='';
     ctx.clearRect(0,0,S.width,S.height);thumb.height=0;
   };

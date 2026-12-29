@@ -142,3 +142,49 @@ test('museum avoids notifications and their edges, or leaves the whole stop for 
   assert.equal(run([false,false,true,false,false]).warning,true);
   assert.equal(run([true,true,true]).warning,true);
 });
+
+async function collectRequests(sizes,grouped=true,requests=[]){
+  for await(const batch of s.batches(sizes,grouped,async(size,index)=>({size,index}))){
+    requests.push(batch);
+  }
+  return requests;
+}
+
+test('selected frames retain order and wait for each batch to be acknowledged',async()=>{
+  const encoded=[];
+  const iterator=s.batches(Array.from({length:33},(_,i)=>i),true,async i=>{
+    encoded.push(i);
+    return {size:1,i};
+  });
+  const first=await iterator.next();
+  assert.equal(first.value.length,16);
+  assert.deepEqual(first.value.map(x=>x.i),encoded);
+  await iterator.return();
+  assert.equal(encoded.length,16);
+  const all=await collectRequests(Array(223).fill(1));
+  assert.deepEqual(all.map(x=>x.length),[...Array(13).fill(16),15]);
+  assert.deepEqual(all.flat().map(x=>x.index),Array.from({length:223},(_,i)=>i));
+});
+
+test('museum batches respect both limits and keep the first frame after a byte split',async()=>{
+  const cap=96*1024*1024;
+  const sizes=[cap-1,1,1,cap,3,cap-3,4];
+  const groups=await collectRequests(sizes);
+  assert.deepEqual(groups.map(g=>g.map(f=>f.size)),[[cap-1,1],[1],[cap],[3,cap-3],[4]]);
+  assert.deepEqual(await collectRequests([]),[]);
+  await assert.rejects(collectRequests([cap+1]),/单张/);
+});
+
+test('ordinary selection and failed frames never yield an unchecked partial group',async()=>{
+  const requests=[];
+  await assert.rejects(collectRequests([1,s.maxBytes],false,requests),/分批/);
+  assert.deepEqual(requests,[]);
+  assert.equal((await collectRequests(Array(48).fill(1),false)).length,1);
+  const failed=s.batches(Array(20).fill(1),true,async(size,i)=>{
+    if(i===18)throw Error('frame changed');
+    return {size};
+  });
+  assert.equal((await failed.next()).value.length,16);
+  await assert.rejects(failed.next(),/frame changed/);
+  assert.equal((await failed.next()).done,true);
+});

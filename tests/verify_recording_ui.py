@@ -237,7 +237,7 @@ def exercise(browser,url,root,screens,mp4):
     page.close()
 
 
-def exercise_museum(browser, url, root, mp4):
+def exercise_museum(browser, url, root, mp4, screens):
     """Two groups of mock pages. Only the title and text hold still."""
     from PIL import Image, ImageDraw
     from playwright.sync_api import expect
@@ -309,8 +309,85 @@ def exercise_museum(browser, url, root, mp4):
     assert len(queue())==before+17
     assert not errors and not external
     page.locator("#recClose").click()
+
+    def select_all():
+        with page.expect_file_chooser() as picker:
+            page.locator("#recordingOpen").click()
+        picker.value.set_files(clip_path)
+        mode.check()
+        page.locator("#recScan").click()
+        expect(items).to_have_count(19)
+        expect(page.locator(".recItem input:checked")).to_have_count(0)
+        page.locator("#recSelectAll").click()
+        expect(page.locator(".recItem input:checked")).to_have_count(18)
+        expect(warned.locator("input")).not_to_be_checked()
+        expect(page.locator("#recAdd")).to_contain_text("分批加入")
+
+    select_all()
+    items.first.locator("input").uncheck()
+    page.locator("#recAll").click()
+    page.locator("#recScan").click()
+    expect(page.locator("#recBusy")).to_be_hidden(timeout=30000)
+    page.locator("#recSelectAll").click()
+    expect(items.first.locator("input")).not_to_be_checked()
+    expect(page.locator(".recItem input:checked")).to_have_count(17)
+    names=["录屏-"+s.replace(":","-")+".png" for s in
+           items.locator("input:checked + button + label .recStamp").all_text_contents()]
+    assert len(names)==17
+    page.set_viewport_size({"width":840,"height":630})
+    expect(page.locator("#recAdd")).to_be_in_viewport(ratio=1)
+    for selector in (".recRight","#recordingDialog","#recList"):
+        assert page.locator(selector).evaluate("e=>e.scrollWidth<=e.clientWidth+1"),selector
+    if screens:page.screenshot(path=screens/"museum-batches.png")
+    # Stop as a real group is being acknowledged, then resume with the tail only.
+    page.evaluate("""()=>{
+        const original=window.fetch;
+        window.fetch=async (...args)=>{
+            const result=await original(...args);
+            if(args[0]==='/api/upload'){
+                window.fetch=original;
+                const stop=document.getElementById('recStop');
+                if(stop.hidden||!document.getElementById('recClose').disabled)throw Error('posting controls');
+                stop.click();
+            }
+            return result;
+        };
+    }""")
+    before=len(queue())
+    page.locator("#recAdd").click()
+    expect(page.locator("#recStatus")).to_contain_text("已停止",timeout=15000)
+    expect(items).to_have_count(3)
+    expect(page.locator(".recItem input:checked")).to_have_count(1)
+    assert len(queue())==before+16
+    page.locator("#recAdd").click()
+    expect(items).to_have_count(2)
+    assert [Path(row["source"]).name for row in queue()[before:]]==names
+    page.locator("#recClose").click()
+
+    # Ambiguous writes must never trigger the next batch or an automatic retry.
+    for partial in (True,False):
+        select_all()
+        attempts=[]
+        def interrupt(route):
+            attempts.append(route.request.url)
+            if partial:
+                route.fulfill(json={"added":3,"errors":["test partial"]})
+            else:
+                # The local service has already committed. Lose only its reply.
+                assert route.fetch().ok
+                route.abort()
+        page.route("**/api/upload",interrupt)
+        page.locator("#recAdd").click()
+        expect(page.locator("#recordingDialog")).not_to_be_visible(timeout=15000)
+        expect(page.locator("#inputWarnings")).to_contain_text("3 / 16" if partial else "未收到")
+        total=before+17+(0 if partial else 16)
+        assert len(attempts)==1 and len(queue())==total
+        expect(page.locator("#count")).to_have_text(f"共 {total} 张",timeout=3000)
+        page.unroute("**/api/upload",interrupt)
+    assert not errors and not external,(errors,external)
     page.close()
-    print("PASS museum moving subjects, missing body, 19 proposals, 2 batches, explicit exclusion, notification withheld",flush=True)
+    print("PASS museum moving subjects, 19 proposals, explicit exclusion and notification withheld, "
+          "stop at 16, resume one, partial and missing receipts, refresh committed queue",flush=True)
 
 
 def main():
@@ -338,7 +415,7 @@ def main():
                 browser=pw.chromium.launch(channel="msedge",headless=True)
                 try:
                     exercise(browser,url,Path(name),opt.screenshots,opt.mp4)
-                    exercise_museum(browser,url,Path(name),opt.mp4)
+                    exercise_museum(browser,url,Path(name),opt.mp4,opt.screenshots)
                 finally:
                     browser.close()
         finally:
