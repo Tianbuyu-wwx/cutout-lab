@@ -1,11 +1,14 @@
 """Cover repeated museum text without consuming different or missing sections."""
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import numpy as np
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import edu_review as er
@@ -25,6 +28,124 @@ def group():
                for i, body in enumerate((A+B, A+B+C))]
     return dict(证据页=sources, 科普接缝=[dict(状态="未连接", 页=1, 位置=len(A+B)+1)],
                 科普=A+B+"\n"+A+B+C, 疑点=["科普接缝待核"], 名称="池鱼", 编号="031")
+
+
+def scroll_fixture(root, index, *, offset=0, missed=False, mutation=None, font=None):
+    """Two views of a made-up article. Use simple strokes on CI without CJK fonts."""
+    page = Image.new("RGB",(2560,1440),"#84c5e9")
+    paint = ImageDraw.Draw(page)
+    source = [A, B, C]
+    evidence = {"学名":[dict(box=[163,1180+offset,560,1215+offset],raw="Test fish")],"科普":[]}
+    for i,text in enumerate(source):
+        y = 1230+i*49+offset
+        if font:
+            paint.text((166,y),text,fill="#273845",font=font,anchor="lt")
+        else:
+            for j in range(len(text)):
+                x = 166+j*34
+                for k in range(4):
+                    h = 29 if k==0 else 8+(j*9+i*3+k)%21
+                    paint.rectangle((x+k*7,y,x+k*7+3,y+h),fill="#273845")
+        if mutation and mutation[0]==i:
+            x = 166+mutation[1]*34
+            paint.rectangle((x,y,x+32,y+29),fill="#84c5e9")
+        if i==2 and missed:
+            continue
+        raw = text
+        if offset and i==0:
+            raw = text.replace("池塘","池")
+        if offset and i==2:
+            raw = "残行误读"
+        evidence["科普"].append(dict(box=[164,y,166+len(text)*34,min(y+33,1371)],raw=raw))
+    paint.rectangle((0,1371,2559,1439),fill="#84c5e9")
+    path = root / f"scroll{index}.png"
+    page.save(path)
+    record = dict(id=str(index),源文件路径=str(path),源文件=path.name,原图摘要=sha256(path.read_bytes()).hexdigest(),
+                  版式="万象馆图鉴",标签页="万象科普",名称="池鱼",原始标题="池鱼",类别="鱼",编号="031",
+                  名称来源="OCR",学名="Test fish",原图尺寸=list(page.size),字段来源=evidence,
+                  科普="".join(line["raw"] for line in evidence["科普"]))
+    er.record_tail(page, record)
+    return record
+
+
+class ScrollReviewTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.full = scroll_fixture(self.root, 0)
+        self.partial = scroll_fixture(self.root, 1, offset=27)
+
+    def test_rows_keep_both_readings_and_exclude_cutoff_in_either_order(self):
+        self.assertNotIn("科普末行", self.full)
+        self.assertEqual(self.partial["科普末行"],"截断")
+        for pages in ([self.full,self.partial],[self.partial,self.full]):
+            original = deepcopy(pages)
+            result = er.compare_scroll(pages)
+            self.assertEqual(result["page"],pages.index(self.full))
+            first, second, last = result["rows"]
+            self.assertEqual({item["text"] for item in first["variants"]},{A,A.replace("池塘","池")})
+            self.assertEqual(second["variants"],[dict(text=B,pages=[0,1])])
+            self.assertEqual(last["partial"],[pages.index(self.partial)])
+            self.assertEqual(last["variants"],[dict(text=C,pages=[pages.index(self.full)])])
+            self.assertNotIn(str(self.root),str(result))
+            self.assertEqual(pages,original)
+
+    def test_missing_last_line_can_be_shown_but_never_invented(self):
+        missing = scroll_fixture(self.root, 2, missed=True)
+        self.assertEqual(missing["科普末行"],"未读")
+        self.assertTrue(er.tail_image(missing,[missing]))
+        self.assertEqual(missing["科普"],A+B)
+        self.assertIsNone(er.compare_scroll([missing,self.partial]))
+
+    def test_extra_variant_is_limited_to_inserted_punctuation(self):
+        pages = [self.full,self.partial]
+        initial = deepcopy(pages)
+        reread = page(A.replace("池塘","鱼塘"), B.replace("，",""), C.replace("竹林","“竹林”"))
+        with patch.object(er,"_read_page",return_value=reread):
+            a,b,c = er.compare_scroll(pages,punctuation=True)["rows"]
+            self.assertEqual([len(s["variants"]) for s in (a,b,c)],[2,1,2])
+            self.assertEqual(c["variants"][1],dict(punctuation=True,pages=[0],text=reread[2][0]))
+        self.assertEqual(initial,pages)
+        with patch.object(er,"_read_page",side_effect=RuntimeError("offline")):
+            self.assertEqual(er.compare_scroll(pages,punctuation=True),er.compare_scroll(pages))
+
+    def test_faint_strokes_must_span_multiple_columns(self):
+        with Image.open(self.partial["源文件路径"]) as original:
+            im=original.convert("RGB")
+        p=scroll_fixture(self.root,2,offset=27,missed=True)
+        for i,word in enumerate(p["字段来源"]["科普"]):
+            word["box"][1]+=5
+            word["box"][3]+=5
+        page=Image.new("RGB",im.size,"#84c5e9")
+        page.paste(im.crop((0,0,2560,1352)),(0,5))
+        draw=ImageDraw.Draw(page)
+        p.pop("科普末行")
+        for n in range(9):
+            draw.rectangle((180+100*n,1368,192+100*n,1370),fill="#74b5d9")
+            er.record_tail(page,p)
+            if n==0:
+                self.assertNotIn("科普末行",p)
+        self.assertEqual(p["科普末行"],"截断")
+
+    def test_pixel_mismatch_vetoes_even_matching_transcripts(self):
+        for pos in ((0,1),(1,14),(2,2)):
+            different = scroll_fixture(self.root, 2, mutation=pos)
+            self.assertEqual(different["科普"], self.full["科普"])
+            self.assertIsNone(er.compare_scroll([different,self.partial]),pos)
+
+    def test_missing_middle_unverified_duplicate_and_damaged_sources(self):
+        for change in (dict(原图摘要=""),dict(原图尺寸=[800,600]),dict(标签页="基础信息"),
+                       dict(科普=A+C),dict(学名="")):
+            self.assertIsNone(er.compare_scroll([self.partial,dict(self.full,**change)]))
+        self.assertIsNone(er.compare_scroll([self.partial,self.full,self.full]))
+        middle = deepcopy(self.full)
+        middle["字段来源"]["科普"].pop(1)
+        middle["科普"]=A+C
+        self.assertIsNone(er.compare_scroll([self.partial,middle]))
+        Path(self.partial["源文件路径"]).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            er.compare_scroll([self.full,self.partial])
 
 
 class OverlapTests(unittest.TestCase):

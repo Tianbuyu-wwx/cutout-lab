@@ -625,6 +625,8 @@ def main():
                 })
                 if md.get("标签页") == "基础信息":
                     times.run("info_row", info_row.record, img, details[-1])
+                elif md.get("标签页") == "万象科普":
+                    times.run("edu_tail", edu_review.record_tail, img, details[-1])
                 if md.get("学名初读"):
                     details[-1].update(学名=md["学名初读"], 学名间距复核=md["学名"])
                 if md.get("科普页签"):

@@ -151,6 +151,12 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       if(key==='科普'&&data.assembly&&!host.querySelector('#eduPanel')){
         eduPanel({host,modal,el,action,data,show,draft,set,
           check:()=>{checkIdentity();return verify()},
+          compare:async()=>{
+            checkIdentity();
+            const result=await call('/api/review/edu-compare',identity(r));
+            checkIdentity();
+            return result.comparison;
+          },
           read:image=>{
             checkIdentity();
             return call('/api/review/edu-page',{...identity(r),sameEdition:true,image});
@@ -161,9 +167,19 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       source.replaceChildren();options.replaceChildren();
       const bar=el('div','','fieldBtns');source.append(bar);
       const pick=el('select');pick.setAttribute('aria-label','选择来源页');
-      for(const o of data.options)pick.add(new Option('第 '+(o.index+1)+' 页 '+o.name+(o.row_warning?' · 可能漏字':''),o.index));
+      for(const o of data.options)pick.add(new Option('第 '+(o.index+1)+' 页 '+o.name+
+        (o.tail?' · 末行'+o.tail:o.row_warning?' · 可能漏字':''),o.index));
       pick.value=selected;pick.onchange=()=>show(Number(pick.value)).catch(e=>notice.textContent=e.message);
       bar.append(pick);
+      const tail=data.options[selected]?.tail;
+      if(tail){
+        source.append(el('b',tail==='截断'?'末行可能只露出一部分。请查看下一页或向下滚动后补页。':
+          '末行可能漏读。请核对下方原图，手动补全建议值。','fieldNotice'));
+        if(data.tail_image){
+          const end=el('img');end.alt='科普末行原图';end.src='data:image/png;base64,'+data.tail_image;
+          source.append(end);
+        }
+      }
       if(data.image){
         const img=el('img');img.alt='来源页原文';img.src='data:image/png;base64,'+data.image;
         const output=el('div','','fieldReadout');

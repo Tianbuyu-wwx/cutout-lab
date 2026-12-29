@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.1 科普末行与逐行对照
+
+- `tests/test_edu_review.py` 用合成笔画检查滚动顺序、末行淡出、短末行漏读、同文异图、漏中行、原图改动和标点候选。核对原始证据不变。不同字形和版式仍需实图验收。
+- `tests/test_field_review.py` 检查风险分类、来源身份、过期修订和只读比较。页面处理只增加末行提示，逐行对照按需运行。验收时分别统计未连接的初读、可供选择的对照结果、人工选择和最终签收。
+- 在 Windows 安装 Playwright 和 Edge 后，运行 `python tests/verify_edu_ui.py --scroll` 检查两种窗口、浅色和深色、键盘选字、取消替换、还原、失效原图和保存未确认。去掉 `--scroll` 复测补页、调序和并发修改。加 `--app 解压后的app目录` 可复测交付包。
+
 ## v1.10.0 游戏空间与图鉴录屏
 
 - `tests/test_game_spaces.py` 和 `tests/test_versions.py` 检查索引损坏、并发写入、失效窗口、工作包、素材库备份、版本和协作标记。安装 Playwright 和 Edge 后用 `python tests/verify_spaces_ui.py` 验证六次启动、旧页面和同名共图隔离。加 `--app` 可指定解压后的 app。

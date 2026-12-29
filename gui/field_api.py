@@ -142,7 +142,7 @@ def risk(card):
     if card.get("binding",{}).get("stale") or card.get("conflicts") or any(
             any(t in f for t in ("冲突","版本","待确认","类别","拆分","错配","未核实")) for f in flags):
         groups.append("身份冲突")
-    if card["missing"] or any(any(t in f for t in ("接缝","缺失","缺页","未核实")) for f in flags):
+    if card["missing"] or any(any(t in f for t in ("接缝","缺失","缺页","未核实","科普末行疑似截断")) for f in flags):
         groups.append("待补拍")
     if any(any(t in f for t in ("抠","图标","蒙版","前景","触须","边缘","细肢","模型","透明","裁框")) for f in flags):
         groups.append("待精修")
@@ -258,6 +258,23 @@ def register(app):
             active(data)
         return result
 
+    @route("edu-compare")
+    def compare_pages(data):
+        import edu_review
+        with LOCK:
+            row = active(data)
+            _, pages = pages_for(data["id"])
+            context = assembly_context(row, pages)
+            if not context["allowed"]:
+                raise ValueError(context["reason"])
+        # Page indices always address the original evidence. Never accept
+        # browser-supplied paths, page assignments or OCR values here.
+        with OCR_LOCK:
+            comparison = edu_review.compare_scroll(pages, punctuation=True)
+        with LOCK:
+            active(data)
+        return dict(comparison=comparison)
+
     @route("field")
     def review_field(data):
         with LOCK:
@@ -269,7 +286,8 @@ def register(app):
             # Never use corrections as the original transcript.
             matches=[i for i,p in enumerate(pages) if p.get("字段来源",{}).get(field) or p.get(field)]
             warnings=[i for i in matches if field in review.BASIC and review.row_warning(pages[i],field)]
-            index=data.get("page",(warnings or matches or [0])[0])
+            tails = [i for i in matches if field=="科普" and pages[i].get("科普末行") in ("未读","截断")]
+            index=data.get("page",(warnings or [i for i in tails if pages[i]["科普末行"]=="未读"] or matches or [0])[0])
             if type(index) is not int or not 0<=index<len(pages):
                 raise ValueError("来源页无效")
             page=pages[index]
@@ -283,6 +301,8 @@ def register(app):
                         title_method=page.get("名称来源","") if field=="名称" else "",scope=key)
             if field=="科普":
                 result["assembly"]=assembly_context(row,pages)
+                for i in tails:
+                    options[i]["tail"] = pages[i]["科普末行"]
             if field=="科普" and isinstance(row.get("科普复核"),dict):
                 reading=row["科普复核"]
                 raw,checked=reading.get("初读"),reading.get("读数")
@@ -301,6 +321,9 @@ def register(app):
         else:
             try:
                 result.update(field_evidence.excerpt(page,rows,field))
+                if index in tails:
+                    import edu_review
+                    result["tail_image"]=edu_review.tail_image(page,rows)
                 if field=="名称" and result.get("boxes") and isinstance(page.get("字形复读"),dict):
                     result["second"]=page["字形复读"]
                 if field=="学名" and result.get("boxes") and page.get("学名间距复核"):

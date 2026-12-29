@@ -203,7 +203,7 @@
     caption.htmlFor='edit-'+key;
     if(key!=='类别'){
       const r=current;
-      const sourceLabel=key==='科普'&&r.body_reviewed?'核对拼接':key==='科普'&&r.museum?'原文与补页':r.conflicts.includes(key)?'对照冲突':
+      const sourceLabel=key==='科普'&&r.row_warnings?.includes(key)?'核对末行':key==='科普'&&r.body_reviewed?'核对拼接':key==='科普'&&r.museum?'原文与补页':r.conflicts.includes(key)?'对照冲突':
         r.row_warnings?.includes(key)?'核对整行':'看原文';
       const check=button(header,sourceLabel,()=>tools.inspect(r,key,el),'fieldSource');
       check.dataset.source=key;check.setAttribute('aria-label','查看'+key+'原文');

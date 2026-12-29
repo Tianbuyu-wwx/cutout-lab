@@ -279,6 +279,43 @@ class ReviewTests(unittest.TestCase):
         self.post("confirm",409,bulk=True,versions={r["id"]:r["rev"] for r in self.cards})
         self.assertFalse(proofdata.load_corr())
 
+    def test_review_flags_cover_clipped_and_unread_rows_without_changing_identity(self):
+        row=self.rows[0]
+        row.update(标签页="万象科普", 科普末行="未读", 疑点=[])
+        self.write()
+        self.assertIn("科普",self.cards[0]["row_warnings"])
+        self.assertIn("待补资料",self.cards[0]["risks"])
+        self.assertNotIn("待补拍",self.cards[0]["risks"])
+        self.assertEqual(self.post("field",field="科普")["options"][0]["tail"],"未读")
+        self.assertNotIn("tail",self.post("field",field="名称")["options"][0])
+        row.update(科普末行="截断")
+        self.write()
+        self.assertIn("待补拍",self.cards[0]["risks"])
+        row["证据页"]=[row.copy(),dict(row,科普末行="")]
+        self.write()
+        self.assertNotIn("科普",self.cards[0]["row_warnings"])
+        self.assertEqual(row["疑点"],[])
+
+    def test_scroll_checks_identities_revision_and_originals_on_server(self):
+        row=self.rows[0]
+        row.update(标签页="万象科普")
+        row["证据页"]=[row.copy(),dict(row,版本="乙")]
+        self.write()
+        with patch("edu_review.compare_scroll") as compare:
+            self.post("edu-compare",400)
+            compare.assert_not_called()
+        row["证据页"][1]["版本"]=row["版本"]
+        self.write()
+        before=self.get()
+        self.assertIsNone(self.post("edu-compare",pages=[{"源文件路径":"not used"}])["comparison"])
+        self.assertEqual(before,self.get())
+        def stale(pages, *, punctuation):
+            self.assertTrue(punctuation)
+            self.assertEqual(pages[1]["科普"],row["科普"])
+            self.post("item",fields={"科普":"另一个窗口刚提交的文字"})
+        with patch("edu_review.compare_scroll",side_effect=stale):
+            self.post("edu-compare",409)
+
     def test_overlap_is_read_only_field_scoped_and_preserves_original_after_source_loss(self):
         row = self.rows[0]
         row["科普复核"] = dict(初读="原始\n原始正文", 读数="原始正文", 路径="private")

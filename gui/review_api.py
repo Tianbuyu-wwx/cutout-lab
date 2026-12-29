@@ -39,7 +39,7 @@ def card_for(row, saved):
 def current_timing():
     """Never expose raw logs, paths, record text, unknown phases or another batch."""
     from cutout import MODES, OUTPUT_SIZES
-    names={"decode_layout":"解码与版式", "ocr":"文字识别", "info_row":"定位信息行", "title_reread":"标题字形复读", "cutout":"抠图", "rotate":"轮换推理",
+    names={"decode_layout":"解码与版式", "ocr":"文字识别", "info_row":"定位信息行", "edu_tail":"检查科普末行", "title_reread":"标题字形复读", "cutout":"抠图", "rotate":"轮换推理",
            "retry":"补算", "write":"写图", "merge":"合并", "edu_review":"科普跨页复核", "commit":"保存清单"}
 
     def number(n,optional=False):

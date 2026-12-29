@@ -72,6 +72,16 @@
 .eduProposal .eduStatus{margin:0}
 .eduCapture img{display:block;width:100%;height:auto}
 .eduPanel small{margin-top:4px}
+.eduComparison:not(:empty){margin:8px 0}
+.eduComparison fieldset{border:1px solid var(--bd);border-radius:8px;min-width:0;margin:8px 0;padding:3px 10px 8px}
+.eduComparison legend{font-size:13px;color:var(--ac);padding:0 5px}
+.eduStroke{overflow-x:auto;border-radius:4px}
+.eduStroke img{display:block;width:auto;max-width:none;height:32px}
+.eduComparison label{display:block;margin-top:4px;line-height:1.65;font-size:14px;overflow-wrap:anywhere}
+.eduComparison label small{display:inline}
+.eduComparison label:has(input){padding:3px 7px;background:var(--tint);border-radius:6px;cursor:pointer}
+.eduComparison label:has(:checked){outline:2px solid var(--ac)}
+.eduComparison input[type=radio]{width:auto;margin:0 7px 0 0;accent-color:var(--ac)}
 .eduHint{padding:7px 9px;display:flex;align-items:center;gap:5px 14px;flex-wrap:wrap;background:var(--warnbg);font-size:13px}
 .eduHint mark{font-weight:bold;text-decoration:underline;text-underline-offset:3px}
 @media(max-height:680px){

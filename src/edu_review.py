@@ -14,6 +14,186 @@ import title_evidence
 import title_reread
 
 
+def _panel(im, page):
+    """Locate actual strokes below the Latin heading, including rows missed by OCR.
+
+    Coordinates below are in the 2560 x 1440 museum layout. Resize only the
+    bottom strip. No model, item dictionary or other page supplies missing text.
+    """
+    w, h = im.size
+    if not (1280 <= w <= 4096 and abs(w * 9 - h * 16) <= 16):
+        return None
+    lines = field_evidence.fragments(page, "科普", im.size)
+    header = field_evidence.fragments(page, "学名", im.size)
+    if not 1 <= len(lines) <= 3 or len(header) != 1:
+        return None
+    scale = w / 2560
+    first = round(lines[0]["box"][1] / scale)
+    heading = round(header[0]["box"][1] / scale)
+    if not (1210 <= first <= 1275 and 35 <= first-heading <= 65):
+        return None
+    area = tuple(round(t * scale) for t in (150, 1200, 2390, 1385))
+    strip = im.crop(area).convert("RGB").resize((2240, 185), Image.Resampling.BILINEAR)
+    pixels = np.asarray(strip)
+    gray = cv2.cvtColor(pixels, cv2.COLOR_RGB2GRAY)
+    # Estimate the local blue background rather than thresholding its gradient.
+    ink = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((17,17), np.uint8))
+    ink[pixels[:,:,0].astype(int) - pixels[:,:,2] > 45] = 0
+    ink[:first-1200-7] = 0
+    active = np.flatnonzero((ink > 36).sum(axis=1) >= 6)
+    runs = np.split(active, np.flatnonzero(np.diff(active) > 6)+1)
+    bands = [(int(r[0]), int(r[-1])+1) for r in runs if len(r) >= 4]
+    if not len(lines) <= len(bands) <= 3 or len(bands) > len(lines)+1:
+        return None
+    if any(not 40 <= c-a <= 60 for (a,b),(c,d) in zip(bands,bands[1:])):
+        return None
+    for (a,b), line in zip(bands, lines):
+        _, top, _, bottom = line["box"]
+        if abs(top/scale-1200-a)>9 or bottom/scale < 1200+b-8:
+            return None
+    a,b = bands[-1]
+    # The tops of a few strokes can be all that survives the fade. Look for
+    # many separated marks at the expected next baseline, not a single cursor.
+    if (len(bands)==len(lines)==2 and 110<=a<=121 and b<=156
+            and np.percentile(ink[157:164],99)<10):
+        marks = ink[165:177] > 10
+        if marks.sum() >= 120 and ((marks.any(0).reshape(28,80).sum(1)>4).sum()>=5):
+            bands.append((165,177))
+            a,b = bands[-1]
+    clipped = a >= 141 and b >= 163 and b-a < 32
+    missing = len(lines) < len(bands)
+    return strip, ink, bands, clipped, missing
+
+
+def record_tail(im, page):
+    """Attach a review hint only. Never change identity evidence or OCR values."""
+    panel = _panel(im, page)
+    if panel and (panel[3] or panel[4]):
+        page["科普末行"] = "截断" if panel[3] else "未读"
+
+
+def _strip_preview(panel, index):
+    a,b = panel[2][index]
+    cols = np.flatnonzero((panel[1][a:b] > 10).any(axis=0))
+    end = int(cols[-1])+40
+    return field_evidence.encode(panel[0].crop((0, a-5, min(2240,end), min(185,b+6))))
+
+
+def tail_image(page, pages):
+    with Image.open(BytesIO(field_evidence.read_bytes(page,pages))) as im:
+        panel = _panel(im, page)
+        if panel:
+            return _strip_preview(panel,-1)
+
+
+def _same_ink(panel, target, i):
+    """Compare an entire visible row, with a local veto for changed glyphs."""
+    a,b = panel[2][i]
+    c,d = target[2][i]
+    partial = panel[3] and i == len(panel[2])-1
+    if partial:
+        b -= 3  # text fades out at the edge of the scrolling area
+    elif abs((b-a)-(d-c)) > 5:
+        return False
+    if b-a < 9 or b-a > d-c+5:
+        return False
+    src = panel[1][a:b]
+    if np.count_nonzero(src>36) < 90:
+        return False
+    search = target[1][c-4:c+(b-a)+4]
+    scores = cv2.matchTemplate(search, src, cv2.TM_CCORR_NORMED)
+    _, peak, _, (_,dy) = cv2.minMaxLoc(scores)
+    if peak < .91:
+        return False
+    other = search[dy:dy+len(src)]
+    # Inspect short runs in both directions. A high whole-line score alone
+    # can hide a dropped character in a long paragraph.
+    for left, right in ((src,other),(other,src)):
+        loss = (left>45) & (cv2.dilate(right, np.ones((3,3),np.uint8))<30)
+        sums = np.pad(loss.sum(axis=0).cumsum(), (1,0))
+        if (sums[36:]-sums[:-36]).max() > 24:
+            return False
+    return True
+
+
+def _inserted_marks(initial, proposed):
+    edits = SequenceMatcher(None, initial, proposed, autojunk=False).get_opcodes()
+    return proposed!=initial and all(
+        op=="equal" or op=="insert" and re.fullmatch("[，。！？、；：“”]+",proposed[k:l])
+        for op,_,_,k,l in edits)
+
+
+def compare_scroll(pages, *, punctuation=False):
+    """Read-only comparison of two or more positions of one short article.
+
+    The caller checks the current record and source identities. Only compare
+    pages with the same first two visible lines and an uncut third line on at
+    least one page. A page with a cropped last line is never a text donor for it.
+    """
+    sources = [(i,p) for i,p in enumerate(pages) if p.get("科普")]
+    if not 2 <= len(sources) <= 5:
+        return None
+    hashes = {p.get("原图摘要") for _,p in sources}
+    if not all(hashes) or len(hashes)!=len(sources):
+        return None
+    views = []
+    for i,p in sources:
+        if p.get("标签页")!="万象科普" or not p.get("学名"):
+            return None
+        with Image.open(BytesIO(field_evidence.read_bytes(p,pages))) as im:
+            if getattr(im, "is_animated", False):
+                return None
+            panel = _panel(im,p)
+            if not panel or len(panel[2])<2:
+                return None
+            lines = ["".join(line["raw"].split())
+                     for line in field_evidence.fragments(p, "科普", im.size)]
+        if (not 2 <= len(lines) <= 3 or any(not 1<=len(s)<=96 for s in lines)
+                or "".join(lines)!=p["科普"] or lines[0]==lines[1]
+                or len(lines[0]+lines[1]) < 32):
+            return None
+        views.append((i, panel, lines))
+    complete = [v for v in views if len(v[2])==3 and not v[1][3]]
+    if not complete:
+        return None
+    index, target, text = min(complete, key=lambda v:v[1][2][-1][0])
+    if (len(set(text)) != 3 or target[2][-1][0]>138
+            or max(v[1][2][0][0] for v in views)-target[2][0][0] < 6):
+        return None
+    rows = []
+    for i,(a,b) in enumerate(target[2]):
+        variants = {}
+        partial = []
+        for j,panel,lines in views:
+            if i<len(panel[2]) and j!=index:
+                shift = panel[2][i][0]-a
+                if (abs(shift-(panel[2][0][0]-target[2][0][0]))>5
+                        or not _same_ink(panel,target,i)):
+                    return None
+            if i>=len(lines) or (panel[3] and i==len(panel[2])-1):
+                if i!=2:
+                    return None
+                partial.append(j)
+                continue
+            if SequenceMatcher(None,text[i],lines[i],autojunk=False).ratio() < .78:
+                return None
+            variants.setdefault(lines[i],[]).append(j)
+        rows.append(dict(image=_strip_preview(target,i), partial=partial,
+                         variants=[dict(text=t,pages=ids) for t,ids in variants.items()]))
+    if punctuation:
+        try:
+            reread = _read_page(pages[index], pages, check_gaps=False)
+        except (OSError,ValueError):
+            raise  # never treat source loss as a missing optional model
+        except Exception:
+            reread = None
+        for line, first, (other,_,_) in zip(rows,text,reread or []):
+            variants = line["variants"]
+            if _inserted_marks(first,other) and all(v["text"]!=other for v in variants):
+                variants.append(dict(text=other, pages=[index], punctuation=True))
+    return dict(page=index, rows=rows)
+
+
 def _ink(rgb):
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
     lo, hi = np.percentile(gray, [5, 90])
@@ -117,7 +297,7 @@ def _line_read(first, pair, other_lines=()):
     return value if value.count("“")==value.count("”") else first
 
 
-def _read_page(page, pages):
+def _read_page(page, pages, *, check_gaps=True):
     with Image.open(BytesIO(field_evidence.read_bytes(page, pages))) as im:
         if im.width*im.height>32*1024*1024 or getattr(im,"is_animated",False):
             return None
@@ -159,7 +339,7 @@ def _read_page(page, pages):
                       if other is not page and other.get("科普")
                       and len(lines := other.get("字段来源",{}).get("科普",[])) > k}
             text = _line_read(initial,readings[2*k:2*k+2],others)
-            result.append((text,_gaps(text,masks[k],im.width),layout[k]))
+            result.append((text,_gaps(text,masks[k],im.width) if check_gaps else [],layout[k]))
         return result
 
 

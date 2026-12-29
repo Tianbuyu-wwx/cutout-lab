@@ -27,14 +27,14 @@ def make_page(name, body, filename):
     picture.save(filename)
 
 
-def serve(location,root):
+def serve(location,root,scroll=False):
     from werkzeug.serving import make_server
-    from PIL import Image,ImageDraw
-
     sys.path.insert(0,str(location))
+    sys.path.insert(0,str(location/"src"))
+    import game_spaces
+    game_spaces.HOME=root.resolve()
     from gui import app
     import dataset
-    import field_evidence
     import proofdata
     assert Path(app.__file__).resolve().is_relative_to(location)
     assert root.name.startswith("Cutout-补页 ") and root.is_dir()
@@ -51,6 +51,28 @@ def serve(location,root):
     app.SAVED=out/"gui"
     app.UPLOADS=out/"uploads"
     app.INBOX=root/"inbox"
+    if scroll:
+        import edu_review
+        from test_edu_review import scroll_fixture
+        from PIL import ImageFont
+        assert Path(edu_review.__file__).resolve().is_relative_to(location)
+        font=ImageFont.truetype("C:/Windows/Fonts/msyh.ttc",32)
+        pages=[scroll_fixture(root,1,offset=27,font=font),scroll_fixture(root,0,font=font)]
+        row=dict(pages[0],证据页=pages,科普="\n".join(p["科普"] for p in pages),
+                 科普接缝=[dict(页=1,位置=len(pages[0]["科普"])+1,状态="未连接",重叠=0)],疑点=["科普接缝待核"])
+        dataset.save([row],[],backup_first=False,import_id="f"*32)
+        proofdata.save_corr({"1":{"科普":BEFORE}})
+    else:
+        setup_extra(root, data)
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    service=make_server("127.0.0.1",0,app.app,threaded=True)
+    print(service.server_port,flush=True)
+    service.serve_forever()
+
+
+def setup_extra(root, data):
+    from PIL import Image,ImageDraw
+    import dataset, field_evidence, proofdata
     pages=[]
     for i,body in enumerate(["春天来临，"+LEFT,RIGHT+"，夜间潜入水底。"]):
         path=root/f"旧截图{i}.png"
@@ -73,10 +95,81 @@ def serve(location,root):
     proofdata.save_corr({"page0":{"科普":BEFORE}})
     make_page("蓝色飞鱼",BRIDGE,root/"错误补页.png")
     make_page("蓝色小鱼",BRIDGE,root/"补拍.png")
-    logging.getLogger("werkzeug").setLevel(logging.ERROR)
-    service=make_server("127.0.0.1",0,app.app,threaded=True)
-    print(service.server_port,flush=True)
-    service.serve_forever()
+
+
+def exercise_scroll(browser,url,root,screens):
+    from playwright.sync_api import expect
+    page=browser.new_page(viewport={"width":1250,"height":810})
+    page.set_default_timeout(9500)
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    page.on("request",lambda r:errors.append("outside request") if r.url.startswith("http") and
+            not r.url.startswith(url+"/") else None)
+    raw=root/"out/wiki_data/_raw.json"
+    initial=raw.read_bytes()
+    expected=json.loads(initial)["details"][0]["证据页"][1]["科普"]
+    card=lambda:page.request.get(url+"/api/review").json()[0]
+    before=card()
+    q=page.locator
+    page.goto(url+"/proof")
+    target=q("#edit-科普")
+    proposal=page.get_by_label("建议值",exact=True)
+    def start():
+        expect(target).to_have_value(BEFORE)
+        q('[data-source="科普"]').click()
+        expect(page.get_by_alt_text("科普末行原图")).to_be_visible()
+        q("#eduPanel summary").first.click()
+        q("#eduCompare").press("Enter")
+        expect(q(".eduComparison fieldset")).to_have_count(3)
+        expect(q("#eduCompareUse")).to_be_disabled()
+        q(".eduComparison input").last.press("Space")
+        expect(q("#eduCompareUse")).to_be_enabled()
+        assert "残行误读" not in q(".eduComparison").inner_text()
+        expect(proposal).to_have_value(BEFORE)
+    start()
+    if screens:q(".eduComparison").screenshot(path=screens/"compare.png")
+    page.once("dialog",lambda d:d.dismiss())
+    q("#eduCompareUse").click()
+    expect(q("#eduCompareUse")).to_be_enabled()
+    expect(proposal).to_have_value(BEFORE)
+    page.once("dialog",lambda d:d.accept())
+    q("#eduCompareUse").click()
+    expect(proposal).to_have_value(expected)
+    proposal.fill("稍后手改")
+    page.once("dialog",lambda d:d.dismiss())
+    page.get_by_text("还原采用前的文字",exact=True).click()
+    expect(proposal).to_have_value("稍后手改")
+    page.once("dialog",lambda d:d.accept())
+    page.get_by_text("还原采用前的文字",exact=True).click()
+    expect(proposal).to_have_value(BEFORE)
+    page.get_by_role("button",name="第 2 页上移").click()
+    expect(q("#eduCompare")).to_have_count(0)
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width":840,"height":630})
+    page.evaluate("localStorage.setItem('theme','dark')")
+    page.reload()
+    start()
+    assert q(".fieldDialog").evaluate("e => e.scrollWidth <= e.clientWidth+1")
+    if screens:q(".eduComparison").screenshot(path=screens/"compare-dark.png")
+    source=root/"scroll1.png"
+    original=source.read_bytes()
+    source.write_bytes(b"changed")
+    q("#eduCompareUse").click()
+    expect(q(".fieldDialog>.fieldNotice")).to_contain_text("变化")
+    expect(proposal).to_have_value(BEFORE)
+    source.write_bytes(original)
+    page.once("dialog",lambda d:d.accept())
+    q("#eduCompareUse").click()
+    expect(proposal).to_have_value(expected)
+    q("#fieldAdopt").click()
+    expect(target).to_have_value(expected)
+    assert card()["rev"]==before["rev"]
+    q("#saveItem").click()
+    expect(q("#saveItem")).to_be_disabled()
+    assert card()["rev"]!=before["rev"] and card()["status"]!="已确认"
+    assert raw.read_bytes()==initial and not errors,errors
+    page.close()
+    print("PASS scroll comparison, line choice, clipping, changed source, reorder, manual restore, save without confirmation, two viewports")
 
 
 def exercise(browser,url,root,screens):
@@ -214,11 +307,12 @@ def main():
     args.add_argument("--app",type=Path,default=Path(__file__).resolve().parents[1])
     args.add_argument("--python",type=Path)
     args.add_argument("--serve",type=Path)
+    args.add_argument("--scroll",action="store_true")
     args.add_argument("--screenshots",type=Path)
     opt=args.parse_args()
     location=opt.app.resolve()
     if opt.serve:
-        serve(location,opt.serve)
+        serve(location,opt.serve,opt.scroll)
         return
     from playwright.sync_api import sync_playwright
     if opt.screenshots:
@@ -226,13 +320,13 @@ def main():
     worker=opt.python or location/"runtime/venv/Scripts/python.exe"
     with tempfile.TemporaryDirectory(prefix="Cutout-补页 ") as name:
         server=subprocess.Popen([str(worker),"-B","-X","utf8",str(Path(__file__).resolve()),
-                                 "--app",str(location),"--serve",name],stdout=subprocess.PIPE)
+                                 "--app",str(location),"--serve",name,*(["--scroll"] if opt.scroll else [])],stdout=subprocess.PIPE)
         try:
             url="http://127.0.0.1:"+str(int(server.stdout.readline()))
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(channel="msedge",headless=True)
                 try:
-                    exercise(browser,url,Path(name),opt.screenshots)
+                    (exercise_scroll if opt.scroll else exercise)(browser,url,Path(name),opt.screenshots)
                 finally:
                     browser.close()
         finally:

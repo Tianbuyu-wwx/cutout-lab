@@ -54,7 +54,7 @@ function pagePlan(compare=compareSeam){
 if(typeof module!=='undefined')module.exports={compareSeam,pagePlan};
 
 // One scratchpad per open dialog. The only way out is the explicit proposal button.
-function eduPanel({host,modal,el,action,data,show,read,check,set,draft}){
+function eduPanel({host,modal,el,action,data,show,read,check,compare,set,draft}){
   const box=el('details','','eduPanel');
   box.id='eduPanel';
   const summary=el('summary','按页拼接与补读');
@@ -67,7 +67,7 @@ function eduPanel({host,modal,el,action,data,show,read,check,set,draft}){
   const original=data.options.filter(o=>o.value.trim()).map(o=>({
     id:'p'+o.index,index:o.index,label:'第 '+(o.index+1)+' 页',text:o.value
   }));
-  let pages=original.slice(), plan=pagePlan(), counter=0, busy=false, saved;
+  let pages=original.slice(), plan=pagePlan(), counter=0, busy=false, saved, applied;
   const keep=new Set();
   const temporary=new Set();
   modal.addEventListener('close',()=>{
@@ -94,22 +94,91 @@ function eduPanel({host,modal,el,action,data,show,read,check,set,draft}){
   const tip=el('small','补页只在本窗口临时使用，关闭后不保留截图。');
   const proposal=el('div','','eduProposal');
   proposal.append(status,line);
-  box.append(el('b',data.assembly.title),context,order,toolbar,file,tip,info,capture,proposal,preview);
+  const comparison=el('div','','eduComparison');
+  box.append(el('b',data.assembly.title),context,comparison,order,toolbar,file,tip,info,capture,proposal,preview);
   const active=()=>modal.open&&box.isConnected;
   const accept=action(line,'用作建议值',async()=>{
     const before=draft.value, proposed=value;
     await check();
     if(!active()||busy||before!==draft.value||proposed!==value)return;
-    if(before!==value)saved=before;
+    if(before!==value){saved=before;applied=value}
     undo.hidden=saved===undefined;
     set(value);
   },'primary');
   accept.id='eduUse';
   const undo=action(line,'还原采用前的文字',()=>{
-    set(saved);saved=undefined;undo.hidden=true;
+    if(draft.value!==applied&&!confirm('建议值已修改，仍还原采用前的文字？'))return;
+    set(saved);saved=applied=undefined;undo.hidden=true;
   });
   undo.hidden=true;
   let value;
+  function offerComparison(){
+    comparison.replaceChildren();
+    if(pages.length<2||pages.length>5||keep.size||pages.some((p,i)=>p!==original[i]))return;
+    const report=el('div');
+    report.setAttribute('role','status');
+    const button=action(comparison,'逐行对照滚动页',async()=>{
+      report.replaceChildren(el('small','正在对齐原图并复读标点…'));
+      let view;
+      try{view=await compare()}
+      finally{report.replaceChildren()}
+      if(!active()||busy||!report.isConnected)return;
+      if(!view){
+        report.append(el('small','原图无法逐行对齐，请检查末行、补页或保留分段。'));
+        return;
+      }
+      const selected=[];
+      report.append(el('small','对照第 '+(view.page+1)+' 页原图。请逐行核对，读数不同时请选择一项。仍可在建议值里改字。'));
+      const controls=el('div','','fieldBtns');
+      const apply=action(controls,'采用对照结果',async()=>{
+        const before=draft.value, proposed=selected.join('');
+        if(!selected.every(Boolean)||busy)return;
+        const latest=await compare();
+        if(!active()||busy||!apply.isConnected||draft.value!==before||proposed!==selected.join(''))return;
+        if(JSON.stringify(latest)!==JSON.stringify(view))throw Error('原图或读数已变，请重新对照');
+        if(before!==proposed){
+          if(before!==original.map(p=>p.text).join('\n')&&!confirm('替换建议值中的现有文字？可还原。'))return;
+          saved=before;applied=proposed;undo.hidden=false;
+        }
+        set(proposed);
+      },'primary');
+      apply.id='eduCompareUse';
+      const update=()=>{apply.disabled=!selected.every(Boolean)};
+      for(const [i,row] of view.rows.entries()){
+        const group=el('fieldset');
+        group.append(el('legend','第 '+(i+1)+' 行'));
+        const frame=el('div','','eduStroke');
+        const img=el('img');img.alt='第 '+(i+1)+' 行原图';img.src='data:image/png;base64,'+row.image;
+        frame.append(img);group.append(frame);
+        if(row.partial.length)group.append(el('small','第 '+row.partial.map(n=>n+1).join('、')+' 页此行未读全，已保留原记录。','fieldNotice'));
+        selected.push(row.variants.length===1?row.variants[0].text:'');
+        const strings=row.variants.map(item=>Array.from(item.text));
+        const limit=Math.min(...strings.map(s=>s.length));
+        let left=0,right=0;
+        while(left<limit&&strings.every(s=>s[left]===strings[0][left]))left++;
+        while(left+right<limit&&strings.every(s=>s.at(-1-right)===strings[0].at(-1-right)))right++;
+        for(const [n,choice] of row.variants.entries()){
+          const label=el('label');
+          label.append(el('small','第 '+choice.pages.map(p=>p+1).join('、')+' 页'+
+            (choice.punctuation?' · 标点复读':'')+'　'));
+          if(row.variants.length>1){
+            const radio=el('input');
+            radio.type='radio';radio.name='eduChoice'+i;
+            radio.onchange=()=>{selected[i]=choice.text;update()};
+            const chars=strings[n],end=chars.length-right;
+            label.prepend(radio);
+            label.append(chars.slice(0,left).join(''),el('mark',chars.slice(left,end).join('')||'□'),
+                         chars.slice(end).join(''));
+          }else label.append(choice.text);
+          group.append(label);
+        }
+        report.append(group);
+      }
+      report.append(controls);update();
+    });
+    button.id='eduCompare';
+    comparison.append(report);
+  }
   const reset=action(toolbar,'重置顺序',()=>{
     if(pages.some(p=>p.digest)&&!confirm('重置会移除本次临时补页。已写到建议值的文字仍保留，确定重置？'))return;
     for(const url of temporary)URL.revokeObjectURL(url);
@@ -141,6 +210,7 @@ function eduPanel({host,modal,el,action,data,show,read,check,set,draft}){
   }
   function render(){
     const {text,seams,warnings}=plan(pages,keep);
+    offerComparison();
     order.replaceChildren();insert.replaceChildren(new Option('最前面','0'));
     capture.replaceChildren(el('summary','补页原图'));capture.hidden=true;
     let slot=-1;
@@ -212,6 +282,7 @@ function eduPanel({host,modal,el,action,data,show,read,check,set,draft}){
     if(!confirm('请核对截图属于「'+data.assembly.title+'」的同一游戏版本和变体。只读文字，不保存截图。继续？'))return;
     const at=Number(insert.value);
     busy=true;order.inert=true;insert.disabled=choose.disabled=reset.disabled=accept.disabled=true;
+    comparison.replaceChildren();
     info.textContent='正在补读科普页…';
     try{
       if(temporary.size&&crypto.subtle){

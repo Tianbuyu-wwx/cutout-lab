@@ -64,6 +64,13 @@ def card(row, data, flags):
     reasons = list(flags)
     row_warnings = []
     if museum:
+        articles = [p for p in row.get("证据页") or [row] if p.get("标签页") == "万象科普"]
+        if articles and all(p.get("科普末行") in ("未读","截断") for p in articles):
+            row_warnings.append("科普")
+            if any(p["科普末行"] == "未读" for p in articles):
+                reasons.append("科普末行可能漏读，请对照原图")
+            else:
+                reasons.append("科普末行疑似截断，请向下滚动后补页")
         for field in BASIC:
             if any(row_warning(page, field) for page in row.get("证据页") or [row]):
                 row_warnings.append(field)
