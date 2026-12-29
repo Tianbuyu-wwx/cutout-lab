@@ -78,6 +78,9 @@ def load_corr() -> dict:
 def save_corr(d: dict) -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     from dataset import atomic_path
+    if "__collaboration" in d:
+        from collaboration import protect_later_edits
+        protect_later_edits(d, load_corr())
     with atomic_path(correction_path()) as tmp:
         tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
 

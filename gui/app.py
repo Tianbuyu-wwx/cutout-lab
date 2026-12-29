@@ -417,6 +417,11 @@ def save_proof_field():
 @app.post("/api/proof/delete")
 def api_proof_delete():
     """软删除一张可疑卡片（截图识别错、重复项等）。"""
+    with review_api.LOCK:
+        return delete_proof_record()
+
+
+def delete_proof_record():
     d = request.json or {}
     name = d.get("id")
     import dataset
@@ -753,7 +758,8 @@ def exclusive_inference(view):
 
 library_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 project_api.register(app, exclusive_inference)
-from gui import asset_api
+from gui import asset_api, collaboration_api
+collaboration_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 asset_api.register(app, exclusive_inference, lambda: _proof_cache.update(rows=None))
 mask_api.register(app, compute, tpl_key_of, exclusive_inference, lambda: _proof_cache.update(rows=None))
 

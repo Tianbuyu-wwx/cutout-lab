@@ -386,6 +386,12 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
         ['已确认',rows.filter(r=>r.status==='已确认')]])host.append(el('p',label+'　'+list.length+' / '+rows.length));
     host.append(el('p','按类别固定抽取至少一条、约 10% 无疑点记录。抽查标记与确认分开保存。'));
     if(r)action(host,'管理更正词典',()=>dictionary(r));
+    if(rows.length)action(host,'离线协作 · 试用',async()=>{
+      if(Object.keys(changes()).length||window.saveQueue.size||[...window.unsavedReview].some(e=>e.isConnected))
+        throw Error('请先保存当前修改，再核对协作差异。');
+      const area=open('离线协作 · 试用');
+      await collaborationDesk({area,el,action,call,refresh,batch:rows[0].batch});
+    });
     action(host,'素材整理与录入记录',async()=>{
       if(Object.keys(changes()).length)throw Error('请先保存当前修改');
       dialog.close();await openAssets({items,refresh,call});
