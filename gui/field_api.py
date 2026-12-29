@@ -1,6 +1,7 @@
 """Field inspection and review-only state. No draft participates in delivery or recognition."""
 import base64
 from collections import defaultdict
+from copy import deepcopy
 from functools import wraps
 import hashlib
 from io import BytesIO
@@ -177,13 +178,63 @@ def protected_title(rid, edits, info):
             or bool(info.get("draft") or info.get("held")))
 
 
+def name_edits(meta=None):
+    # A broken correction file must not look like an empty set of manual edits.
+    path = proofdata.correction_path(meta)
+    try:
+        edits = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (ValueError, RecursionError):
+        raise ValueError("无法读取已有更正，请先检查本地记录") from None
+    if not isinstance(edits, dict) or any(not isinstance(edits.get(key, {}), dict)
+                                          for key in ("__links", "__review")):
+        raise ValueError("更正记录格式无效")
+    return edits
+
+
+def name_stamp():
+    path = proofdata.correction_path()
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return path, stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
 def checked_title(data):
-    row = active(data)
-    edits = proofdata.load_corr()
-    info = state().get("batches", {}).get(data["batch"], {}).get(data["id"], {})
-    if not title_issue(row) or protected_title(data["id"], edits, info):
+    # One snapshot per lock acquisition. Only the selected row needs its
+    # effective revision. Keep the originals unmodified for page verification.
+    raw = dataset.load()
+    if data.get("batch") != batch(raw):
+        raise RuntimeError("已切换批次，请重新载入")
+    rid = data["id"]
+    rows = raw["details"]
+    matches = [r for r in rows if proofdata.record_id(r) == rid]
+    if len(matches) != 1 or matches[0].get("deleted"):
+        raise RuntimeError("条目已变化，请重新载入")
+    source = matches[0]
+    meta = raw.get("meta", {})
+    edits = name_edits(meta)
+    if not isinstance(edits.get(rid, {}), dict):
+        raise ValueError("该条更正记录格式无效")
+    info = state().get("batches", {}).get(data["batch"], {}).get(rid, {})
+    if (protected_title(rid, edits, info) or legacy_name_edit(raw, source, rid, edits)):
         raise RuntimeError("该条已有核对记录、修改或草稿，请回到校对页查看")
-    return row, edits
+    row = deepcopy(source)
+    if not row.get("id"):
+        row["id"] = rid
+    review.effective({"meta":meta, "details":[row]}, edits, proofdata.FIELDS)
+    if not title_issue(row) or review.revision(row, dataset.DATA) != data.get("rev"):
+        raise RuntimeError("条目已变更，请先对照现值")
+    return row, edits, rows, source.get("证据页") or [source]
+
+
+def legacy_name_edit(raw, source, rid, edits):
+    if raw.get("meta", {}).get("import_id") or rid in edits:
+        return False
+    # Adding an ID entry would shadow every old correction keyed by the OCR name.
+    return bool(source and edits.get(source.get("名称")))
 
 
 def decorate(cards, full=False):
@@ -208,7 +259,7 @@ def decorate(cards, full=False):
                 warning["clearable"] = [k for k in warning["fields"] if k not in saved]
                 card["legacy"] = warning
                 card["flags"].insert(0, "旧版疑似误填 · " + "、".join(warning["fields"]))
-        if card.get("title_issue") and protected_title(rid, edits, info):
+        if card.get("title_issue") and (protected_title(rid, edits, info) or legacy_name_edit(raw, source, rid, edits)):
             card["title_issue"] = ""
         card.update(batch=b, risks=risk(card), has_draft=bool(info.get("draft")),
                     sampled=info.get("sampled")==card["rev"], held=info.get("held")==card["rev"])
@@ -257,14 +308,54 @@ def register(app, invalidate):
             return api
         return decorate_route
 
+    # Only the latest name saved by this process can be undone. The client
+    # receives a one-use handle, never authority to supply a previous value.
+    last_name = None
+
+    def title_card(row, edits):
+        from gui.review_api import card_for
+        card = card_for(row, edits.get("__review", {}))
+        decorate([card])
+        return card
+
+    def undo_name(data):
+        nonlocal last_name
+        rid = data["id"]
+        with LOCK:
+            if (not last_name or data.get("token") != last_name["token"]
+                    or rid != last_name["id"] or data.get("batch") != last_name["batch"]
+                    or data.get("rev") != last_name["rev"]
+                    or not last_name["stamp"] or name_stamp() != last_name["stamp"]):
+                raise RuntimeError("撤销已失效，请重新查看当前记录")
+            row = active(data)
+            edits = name_edits()
+            entry = edits.get(rid, {})
+            if entry.get("名称") != last_name["value"]:
+                raise RuntimeError("名称已更新，请重新查看当前记录")
+            del entry["名称"]
+            if last_name["created"] and not entry:
+                del edits[rid]
+            info = state().get("batches", {}).get(data["batch"], {}).get(rid, {})
+            if protected_title(rid, edits, info):
+                raise RuntimeError("已有其他核对或草稿，无法撤销")
+            original = dict(row, 名称=last_name["before"])
+            if review.revision(original, dataset.DATA) != last_name["previous_rev"]:
+                raise RuntimeError("原记录已变化，请重新载入")
+            proofdata.save_corr(edits)
+            last_name = None
+            invalidate()
+            return title_card(original, edits)
+
     @route("name-check")
     def review_name_check(data):
+        nonlocal last_name
         op = data.get("op")
-        if op not in ("preview", "save") or not isinstance(data.get("id"), str) or data["id"].startswith("__"):
+        if op not in ("preview", "save", "undo") or not isinstance(data.get("id"), str) or data["id"].startswith("__"):
             raise ValueError("请逐条核对名称")
+        if op == "undo":
+            return undo_name(data)
         with LOCK:
-            row, _ = checked_title(data)
-            rows, pages = pages_for(data["id"])
+            row, _, rows, pages = checked_title(data)
         # Read outside the editor lock. Recheck every page on save, including
         # non-primary screenshots, and never use browser-supplied paths.
         if op == "preview":
@@ -281,16 +372,20 @@ def register(app, invalidate):
             for page in pages:
                 field_evidence.title_preview(page, rows)
         with LOCK:
-            row, edits = checked_title(data)
+            row, edits, _, _ = checked_title(data)
             if op == "preview":
                 return dict(pages=previews)
             rid = data["id"]
+            created = rid not in edits
             edits.setdefault(rid, {})["名称"] = value.strip()
             proofdata.save_corr(edits)
+            last_name = None
             invalidate()
-            from gui.review_api import card_for
-            updated = card_for(dict(row, 名称=value.strip()), edits.get("__review", {}))
-            decorate([updated])
+            updated = title_card(dict(row, 名称=value.strip()), edits)
+            last_name = dict(token=uuid4().hex, id=rid, batch=data["batch"], rev=updated["rev"],
+                             stamp=name_stamp(), created=created, previous_rev=data["rev"],
+                             before=row.get("名称", ""), value=value.strip())
+            updated["undo_name"] = last_name["token"]
             return updated
 
     @route("workspace")

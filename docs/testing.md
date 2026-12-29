@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.11 集中核名与撤销
+
+- `test_field_review` 检查按条目和批次隔离、保存后撤销、重复撤销、文件损坏、同值重写、其他窗口的草稿及旧名称更正。读取原图前后各核对一次清单，变更后拒绝提交。
+- `verify_pose_ui.py` 在临时数据上验证先编辑、直接采用、快捷键、双击与长按保护、保存出错保留输入、重试及撤销。用临时解压的便携版复查，避免操作正式数据。
+- 操作对照从「校对工具」开始，包含进入集中核名、每次选择与保存、跳过或返工，直到返回校对页。按窗口尺寸、主题和输入方式拆分计数。用已知参照选候选的时间仅代表脚本耗时。另查重开后的更正、来源、图标、确认数与素材推荐。
+
 ## v1.10.10 双路识别图鉴文字
 
 - `test_page_schedule` 验证会话隔离、线程预算、内存与 GPU 退出、乱序完成、同一像素重试、提前关闭和交集去重。`test_capture_sessions` 验证推理选项和降级。`test_cutout_regressions` 检查仅明确勾选才启动，`test_review_timing` 验证双路计数与退出原因。`verify_recording_ui.py` 覆盖界面开关的互斥与复位。

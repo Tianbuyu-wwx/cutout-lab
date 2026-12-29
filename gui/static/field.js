@@ -427,7 +427,35 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       throw Error('请先保存当前修改，再集中核名。');
     const host=open('集中核名'),modal=dialog,status=notice,close=modal.querySelector('header button');
     host.className='nameCheck';
-    let index=0,count=0,saving=false,changed=false;
+    let index=0,count=0,saving=false,changed=false,lastSaved=null,adoptAfter=0;
+    const receipt=el('div','','nameReceipt');
+    close.before(receipt);
+    const undo=action(receipt,'撤销上次保存',async()=>{
+      if(!lastSaved||saving||changed||!modal.open)return;
+      const saved=lastSaved;
+      status.textContent='';
+      saving=true;close.disabled=host.inert=true;
+      try{
+        const card=await call('/api/review/name-check',{...saved.ref,op:'undo',token:saved.token});
+        if(!modal.open)return;
+        // Bring the restored record back without replaying intervening skips.
+        queue.splice(saved.index,1);
+        queue.splice(--index,0,card);
+        lastSaved=null;count--;updateName(card);show();
+      }finally{
+        saving=close.disabled=host.inert=false;
+      }
+    });
+    undo.id='nameUndo';
+    const previous=el('span');
+    receipt.prepend(previous);
+    // Holding a key or double-clicking must not act on the following record.
+    modal.addEventListener('keydown',e=>{
+      if(e.repeat&&(e.key==='Enter'||e.key===' ')&&e.target.closest('button'))e.preventDefault();
+    },true);
+    modal.addEventListener('click',e=>{
+      if(e.detail>1&&e.target.closest('button'))e.stopImmediatePropagation();
+    },true);
     function leave(){
       return !saving&&(!changed||confirm('放弃本条未保存的名称？'));
     }
@@ -435,6 +463,7 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     modal.oncancel=e=>{if(!leave())e.preventDefault()};
     function dirty(value){
       changed=value;
+      undo.disabled=changed||saving;
       if(value)window.unsavedReview.add(modal);
       else window.unsavedReview.delete(modal);
     }
@@ -444,6 +473,8 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       const live=()=>modal.open&&serial===n;
       status.textContent='';
       dirty(false);
+      receipt.hidden=!lastSaved;
+      previous.textContent=lastSaved?'已保存「'+lastSaved.word+'」':'';
       host.replaceChildren();
       modal.scrollTop=0;
       if(!r){
@@ -463,28 +494,38 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       input.type='text';input.maxLength=64;input.autocomplete='off';
       input.setAttribute('aria-label','核对后的名称');input.placeholder='选用上方候选，或对照原图输入';
       const skip=action(buttons,'跳过',()=>{if(leave()){index++;show()}});
-      const save=action(buttons,'保存名称并继续',async()=>{
+      async function commit(){
         if(saving||!live()||!changed)return;
         status.textContent='';
-        saving=true;close.disabled=skip.disabled=input.disabled=true;choices.inert=true;
+        saving=true;undo.disabled=close.disabled=skip.disabled=save.disabled=input.disabled=true;choices.inert=true;
         try{
           const card=await call('/api/review/name-check',{...identity(r),op:'save',value:input.value.trim()});
           if(!live())return;
+          lastSaved=card.undo_name?{index,token:card.undo_name,ref:identity(card),word:card.fields[0][1]}:null;
+          delete card.undo_name;
           dirty(false);count++;updateName(card);index++;
         }finally{
           saving=false;close.disabled=skip.disabled=input.disabled=false;choices.inert=false;
+          save.disabled=!changed;
+          undo.disabled=changed;
         }
         show();
-      },'primary');
+      }
+      const save=action(buttons,'保存名称并继续',commit,'primary');
       save.id='nameSave';save.disabled=true;input.disabled=true;
+      function syncAdopt(){
+        const pending=performance.now()<adoptAfter;
+        for(const button of choices.querySelectorAll('.nameAdopt'))button.disabled=changed||pending;
+      }
       function edit(){
         dirty(!!input.value);
         save.disabled=!input.value.trim()||input.value.trim()===currentName;
+        syncAdopt();
       }
       let typed=false;
       input.oninput=()=>{typed=true;edit()};
       form.append(input,buttons);
-      host.append(pages,choices,form,el('small','仅保存当前名称。不会确认条目、写入素材库或修改原始读数。'));
+      host.append(pages,choices,form,el('small','只保存当前名称，仍需单独确认。不会写入素材库或修改原始读数。'));
       pages.append(el('p','正在核对来源页…'));
       const request=op=>call('/api/review/name-check',{...identity(r),op});
       request('preview').then(async data=>{
@@ -509,11 +550,16 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
         await Promise.all(images);
         if(!live())return;
         if(!images.length)throw Error('未找到原图，请回到校对页逐条检查。');
-        if(gap)choices.append(el('small','补字候选按字码排列，请核对笔画'));
-        else if(values.size>1)choices.append(el('small','各页读数不同，请逐页核对'));
+        values.delete(currentName);
+        if(values.size){
+          const hint=gap?'候选按字码排列，请核对笔画。':values.size>1?'各页读数不同，请逐页核对。':'';
+          choices.append(el('small',hint+'点名称可先编辑，点「采用并继续」直接保存。'+
+            (values.size>1?'← → 切换候选，':'聚焦候选后，')+'Shift + Enter 采用。'));
+        }
         for(const word of values){
-          if(word===currentName)continue;
-          const choice=action(choices,'',()=>{
+          const group=el('div','','nameOption');
+          choices.append(group);
+          const choice=action(group,'',()=>{
             if(!live()||saving)return;
             if(typed&&input.value&&input.value!==word&&!confirm('用所选候选替换手动输入的名称？'))return;
             typed=false;input.value=word;edit();save.focus();
@@ -525,8 +571,43 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
           choice.append(after.slice(0,first).join(''),el('mark',after.slice(first,after.length-last).join('')),
             after.slice(after.length-last).join(''));
           choice.setAttribute('aria-label',word);
+          choice.title='填入编辑框，暂不保存';
+          const adopt=el('button','采用并继续','nameAdopt');
+          adopt.type='button';
+          adopt.setAttribute('aria-label','采用「'+word+'」并继续');
+          choice.setAttribute('aria-keyshortcuts','Shift+Enter');
+          choice.onkeydown=e=>{
+            if(e.isComposing||e.ctrlKey||e.altKey||e.metaKey||!live())return;
+            if(e.shiftKey&&e.key==='Enter'){
+              e.preventDefault();
+              if(!e.repeat&&!changed)adopt.click();
+            }else if(!e.shiftKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
+              e.preventDefault();
+              const neighbor=e.key==='ArrowLeft'?group.previousElementSibling:group.nextElementSibling;
+              neighbor?.querySelector('.nameChoice')?.focus();
+            }
+          };
+          adopt.onclick=async event=>{
+            if(!live()||saving||changed||input.value||input.disabled)return;
+            // Browsers can reset click detail when the target DOM node changes.
+            if(event.detail)adoptAfter=performance.now()+400;
+            input.value=word;typed=false;edit();
+            try{await commit()}
+            catch(e){
+              if(live()){
+                adoptAfter=0;
+                status.textContent=e.message;
+                input.focus();
+              }
+            }
+          };
+          group.append(adopt);
         }
         input.disabled=false;
+        if(performance.now()<adoptAfter){
+          syncAdopt();
+          setTimeout(()=>{if(live())syncAdopt()},Math.ceil(adoptAfter-performance.now())+1);
+        }
         (choices.querySelector('button')||input).focus({preventScroll:true});
       }).catch(e=>{
         if(!live())return;

@@ -375,6 +375,85 @@ class ReviewTests(unittest.TestCase):
         self.post("name-check",409,op="preview")
         self.post("name-check",409,op="save",value="新名")
 
+    def test_name_check_preview_uses_two_snapshots_and_rejects_duplicate_id(self):
+        self.title_case()
+        with patch.object(dataset,"load",wraps=dataset.load) as load:
+            self.post("name-check",op="preview")
+            self.assertEqual(load.call_count,2)
+        self.rows[1]["id"]="0"
+        self.write()
+        self.post("name-check",409,op="save",value="不能写")
+        self.assertFalse(proofdata.correction_path().exists())
+
+    def test_name_check_undo_is_one_use_and_keeps_other_fields_and_sources(self):
+        self.title_case()
+        before=(self.data/"_raw.json").read_bytes()
+        other={"0":{"地区":"手填地区"},"1":{"名称":"同名记录"}}
+        proofdata.save_corr(other)
+        original=self.get()[0]
+        saved=self.post("name-check",op="save",rev=original["rev"],value="候选一")
+        key=dict(op="undo",token=saved["undo_name"],rev=saved["rev"])
+        self.assertNotIn("undo_name",self.get()[0])
+        for changed in (dict(id="1"),dict(batch="old"),dict(rev=original["rev"]),dict(token="wrong")):
+            self.post("name-check",409,**{**key,**changed})
+        self.assertEqual(proofdata.load_corr()["0"]["名称"],"候选一")
+        restored=self.post("name-check",**key,value="不能指定撤销值")
+        self.assertEqual(restored["rev"],original["rev"])
+        self.assertEqual(restored["title_issue"],original["title_issue"])
+        self.assertEqual(self.get()[0]["rev"],restored["rev"])
+        self.assertEqual(proofdata.load_corr(),other)
+        self.post("name-check",409,**key)
+        self.assertEqual((self.data/"_raw.json").read_bytes(),before)
+
+    def test_name_check_undo_rejects_superseded_tokens_and_identical_later_writes(self):
+        self.title_case()
+        first=self.post("name-check",op="save",value="新名")
+        previous=dict(op="undo",token=first["undo_name"],rev=first["rev"])
+        self.post("name-check",**previous)
+        self.assertEqual(proofdata.load_corr(),{})
+        again=self.post("name-check",op="save",value="新名")
+        self.assertEqual(first["rev"],again["rev"])
+        self.post("name-check",409,**previous)
+        proofdata.save_corr({"0":{"名称":"在别处修改"}})
+        proofdata.save_corr({"0":{"名称":"新名"}})
+        self.post("name-check",409,op="undo",rev=again["rev"],token=again["undo_name"])
+        self.assertEqual(proofdata.load_corr(),{"0":{"名称":"新名"}})
+
+    def test_name_check_undo_refuses_new_draft_or_changed_icon(self):
+        self.title_case()
+        saved=self.post("name-check",op="save",value="新名")
+        key=dict(rev=saved["rev"],op="undo",token=saved["undo_name"])
+        draft=self.post("workspace",op="draft",rev=saved["rev"],owner="other",fields={"地区":"手填"})
+        self.post("name-check",409,**key)
+        self.post("workspace",op="discard",rev=saved["rev"],token=draft["token"])
+        Image.new("RGBA",(64,64),"blue").save(self.data/"0.png")
+        self.post("name-check",409,**key)
+        self.assertEqual(proofdata.load_corr(),{"0":{"名称":"新名"}})
+
+    def test_name_check_undo_retry_after_io_failure(self):
+        self.title_case()
+        saved=self.post("name-check",op="save",value="新名")
+        key=dict(rev=saved["rev"],op="undo",token=saved["undo_name"])
+        with patch.object(proofdata,"save_corr",side_effect=OSError("disk")):
+            self.post("name-check",400,**key)
+        self.assertEqual(proofdata.load_corr(),{"0":{"名称":"新名"}})
+        self.post("name-check",**key)
+        self.assertEqual(proofdata.load_corr(),{})
+
+    def test_name_check_cannot_shadow_legacy_correction_or_overwrite_broken_json(self):
+        self.title_case()
+        dataset.save(self.rows,[],backup_first=False)
+        proofdata.save_corr({"原始":{"地区":"手改"}})
+        card=self.get()[0]
+        self.assertFalse(card["title_issue"])
+        self.post("name-check",409,batch=card["batch"],rev=card["rev"],op="save",value="另名")
+        self.assertEqual(proofdata.load_corr(),{"原始":{"地区":"手改"}})
+        self.write()
+        path=proofdata.correction_path()
+        path.write_bytes(b'{"partial":')
+        self.post("name-check",400,op="save",value="另名")
+        self.assertEqual(path.read_bytes(),b'{"partial":')
+
     def test_name_check_missing_character_follows_original_only(self):
         row=self.rows[0]
         row.update(标题估计字数=3)

@@ -55,9 +55,10 @@ def _icon_thumbnail(path: Path, size=150) -> str:
     return _b64(im)
 
 
-def correction_path():
+def correction_path(meta=None):
     try:
-        meta = json.loads((DATA / "_raw.json").read_text(encoding="utf-8")).get("meta", {})
+        if meta is None:
+            meta = json.loads((DATA / "_raw.json").read_text(encoding="utf-8")).get("meta", {})
         token = meta.get("import_id","")
         if isinstance(token,str) and len(token)==32 and token.isalnum():
             return DATA / ("corrections-"+token+".json")
