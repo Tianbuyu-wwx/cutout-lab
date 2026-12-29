@@ -17,7 +17,7 @@
   const inRange=ms=>!seekable||(ms>=Math.round(from.valueAsNumber*1000)&&
     ms<Math.round(to.valueAsNumber*1000)&&from.valueAsNumber>=0&&Math.round(to.valueAsNumber*1000)<=duration);
   const blocked=()=>!!task||posting;
-  const available=()=>items.filter(item=>inRange(item.ms)&&!item.excluded);
+  const available=()=>items.filter(item=>inRange(item.ms)&&!item.excluded&&!item.warning);
   function buttons(){
     const lock=blocked()||!ready;
     for(const id of ['recPrev','recNext','recFrom','recTo','recIn','recOut','recScan','recMuseum','recEnd'])
@@ -47,9 +47,9 @@
       const box=document.createElement('input'),when=document.createElement('span'),info=document.createElement('small');
       row.className='recItem';button.className='recThumb';
       when.className='recStamp';when.textContent=S.clock(item.ms);
-      box.type='checkbox';box.disabled=!inRange(item.ms);box.checked=item.selected;box.id='recPick'+item.ms;
+      box.type='checkbox';box.disabled=!!item.warning||!inRange(item.ms);box.checked=item.selected;box.id='recPick'+item.ms;
       label.htmlFor=box.id;
-      info.textContent=!inRange(item.ms)?'范围外':item.excluded?'已排除 · 可重选':item.manual?'手动保留':
+      info.textContent=!inRange(item.ms)?'范围外':item.warning?'疑似通知 · 暂停后手选':item.excluded?'已排除 · 可重选':item.manual?'手动保留':
         item.brief?'科普 · 短停待核':(item.sample.page||'稳定')+' '+((item.to-item.from)/1000).toFixed(2)+' 秒';
       button.setAttribute('aria-label','回看 '+when.textContent);
       button.disabled=!seekable;
@@ -62,7 +62,10 @@
         }
         buttons();
       };
-      button.onclick=()=>jump(item.ms);
+      button.onclick=()=>{
+        jump(item.ms);
+        if(item.warning)notice('疑似有通知或遮挡。请另找干净画面，暂停后点「保留当前帧」。',true);
+      };
       row.append(box,button,label);list.append(row);
     }
     buttons();
@@ -201,6 +204,8 @@
     items=keep.concat(fresh);render();list.scrollTop=0;
     if(groups.truncated)notice('候选已满，请分段处理并检查末尾是否漏页。',true);
     else if(!items.length)notice('这段没有找到稳定画面，请暂停到合适位置并手动保留。');
+    else if(layout&&items.some(x=>x.warning))
+      notice('有 '+items.filter(x=>x.warning).length+' 张疑似通知，已排除。请回看并手动补帧。',true);
     else if(layout)notice('找到 '+fresh.length+' 张图鉴候选。请逐组核对页签、长文与隐私，取消勾选可排除。');
     else notice('已找到 '+fresh.length+' 张候选。请回看并勾选，确认没有私人内容。');
   });
@@ -221,6 +226,7 @@
   $('recAdd').onclick=()=>run(async signal=>{
     const picks=chosen(), files=[];
     if(!picks.length||timer||launching||loadingInputs)throw Error('请等待当前操作结束后再导入。');
+    if(picks.some(item=>item.warning))throw Error('请先回看有遮挡的画面并手动保留。');
     if(picks.some(item=>!inRange(item.ms)))throw Error('请重新核对选帧范围。');
     let size=0;
     for(const [i,item] of picks.entries()){
@@ -247,7 +253,9 @@
     }else if(grouped&&picks.length<items.length){
       items=items.filter(item=>!item.selected);
       render();list.scrollTop=0;
-      notice('已加入 '+picks.length+' 张，剩余 '+available().length+' 张可选。可继续检查或关闭。');
+      const warnings=items.filter(item=>item.warning).length;
+      notice('已加入 '+picks.length+' 张，剩余 '+available().length+' 张可选。'+
+        (warnings?'另有 '+warnings+' 张疑似通知，请手动回看。':'可继续检查或关闭。'),!!warnings);
       return;
     }
     dialog.close();

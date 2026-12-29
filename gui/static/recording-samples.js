@@ -73,6 +73,22 @@ const RecordingSamples=(()=>{
     if(latin<16&&lit(12))return '基础';
     return '';
   }
+  // A side notification can coincide with a banner over the moving model.
+  // Look for a block in the normally smooth gutter, clear of the close and
+  // navigation buttons. Never try to read a notification or an account name.
+  function obstructed(s){
+    const a=s.rgba;
+    let count=0;
+    for(let x=177;x<188;x++){
+      const top=(13*width+x)*4;
+      for(let y=18;y<46;y++){
+        const i=(y*width+x)*4;
+        if(Math.max(Math.abs(a[i]-a[top]),Math.abs(a[i+1]-a[top+1]),
+                    Math.abs(a[i+2]-a[top+2]))>52&&++count>34)return true;
+      }
+    }
+    return false;
+  }
   function samePage(a,b){
     if(!a.page||a.page!==b.page)return false;
     // Only ignore motion in the model and controls. Preserve title, size,
@@ -88,13 +104,18 @@ const RecordingSamples=(()=>{
     constructor(museum=false){
       this.museum=museum;this.cap=museum?museumItems:maxItems;
       this.compare=museum?samePage:same;
-      this.pages=[];this.skipped=[];this.brief=[];this.active=null;this.last=-1;this.truncated=false;}
+      this.pages=[];this.skipped=[];this.brief=[];this.blockedUntil=-1;this.active=null;this.last=-1;this.truncated=false;}
     add(s){
       if(!Number.isSafeInteger(s.ms)||s.ms<0||s.ms<=this.last)
         throw Error('无法确认画面时间顺序，请手动选帧。');
       const gap=s.ms-this.last;
       this.last=s.ms;
-      if(this.museum)s.page=museumPage(s);
+      if(this.museum){
+        s.page=museumPage(s);
+        // A centred banner can animate out later than the side panel.
+        if(obstructed(s))this.blockedUntil=s.ms+750;
+        s.obstructed=s.ms<=this.blockedUntil;
+      }
       const usable=this.museum?!!s.page:s.usable;
       let a=this.active;
       if(a&&(!usable||gap>step*1.5||!this.compare(a.first,s)||!this.compare(a.last,s))){
@@ -103,12 +124,19 @@ const RecordingSamples=(()=>{
       if(!usable)return;
       if(!a){this.active={first:s,last:s,count:1,best:null};return;}
       // Ignore the endpoints adjoining transitions. Prefer sharp interior samples.
-      if(a.count>=2&&(!a.best||a.last.focus>a.best.focus))a.best=a.last;
+      if(a.count>=2){
+        // A banner can linger a frame after a notification disappears.
+        const risk=this.museum?(a.last.obstructed?2:a.previousBlocked||s.obstructed?1:0):0;
+        if(!a.best||risk<a.risk||(risk===a.risk&&a.last.focus>a.best.focus)){
+          a.best=a.last;a.risk=risk;
+        }
+      }
+      a.previousBlocked=a.last.obstructed;
       a.count++;a.last=s;
     }
     async checkBrief(read){
       const accepted=new Set();
-      for(const [from,to] of this.brief){
+      for(const [from,to,recent] of this.brief){
         if(this.pages.length>=this.cap){this.truncated=true;break;}
         const sample=await read(Math.floor((from+to)/2));
         if(museumPage(sample)!=='科普')continue;
@@ -116,7 +144,8 @@ const RecordingSamples=(()=>{
         const left=await read(from),right=await read(to);
         left.page=museumPage(left);right.page=museumPage(right);
         if(!samePage(left,right)||!samePage(left,sample)||!samePage(right,sample))continue;
-        this.pages.push({sample,from,to,brief:true});
+        const warning=recent||[left,sample,right].some(obstructed);
+        this.pages.push({sample,from,to,brief:true,warning});
         accepted.add(from);accepted.add(to);
       }
       this.brief=[];
@@ -132,13 +161,13 @@ const RecordingSamples=(()=>{
         // A short stop after scrolling can contain the only readable last line.
         // Remember times only. Never nominate a page based on two frames alone.
         if(this.museum&&a.count===2&&a.first.page==='科普'&&this.brief.length<64)
-          this.brief.push([a.first.ms,a.last.ms]);
+          this.brief.push([a.first.ms,a.last.ms,a.first.obstructed||a.last.obstructed]);
         this.skipped.push(a.first.ms);
         if(a.count>1)this.skipped.push(a.last.ms);
         return;
       }
       if(this.pages.length>=this.cap){this.truncated=true;return;}
-      this.pages.push({sample:a.best,from:a.first.ms,to:a.last.ms});
+      this.pages.push({sample:a.best,from:a.first.ms,to:a.last.ms,warning:a.risk>0});
     }
   }
   function gaps(stamps){

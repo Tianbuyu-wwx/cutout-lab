@@ -244,6 +244,8 @@ def exercise_museum(browser, url, root, mp4):
                 for j in range(5):
                     if k & (1<<j):
                         pen.rectangle((12+6*j,4,15+6*j,6),fill="black")
+                if k==19:
+                    pen.rectangle((177,24,188,36),fill="#301a09")
                 if k!=8:
                     for j in range(96 if k%2==0 else 91,102,3):
                         pen.line((12,j,88,j),fill="#26494c")
@@ -274,6 +276,9 @@ def exercise_museum(browser, url, root, mp4):
     expect(items).to_have_count(19)
     expect(items.first).to_contain_text("基础")
     expect(items.nth(1)).to_contain_text("科普")
+    warned=items.filter(has_text="疑似通知")
+    expect(warned).to_have_count(1)
+    expect(warned.locator("input")).to_be_disabled()
     expect(page.locator("#recAdd")).to_be_disabled()
     def queue():return page.request.get(url+"/api/images").json()
     before=len(queue())
@@ -285,14 +290,15 @@ def exercise_museum(browser, url, root, mp4):
     assert len(queue())==before+15
     page.locator("#recAll").click()
     expect(items.first.locator("input")).not_to_be_checked()
-    expect(page.locator(".recItem input:checked")).to_have_count(3)
+    expect(page.locator(".recItem input:checked")).to_have_count(2)
     page.locator("#recAdd").click()
-    expect(items).to_have_count(1,timeout=15000)
-    assert len(queue())==before+18
+    expect(items).to_have_count(2,timeout=15000)
+    expect(warned.locator("input")).to_be_disabled()
+    assert len(queue())==before+17
     assert not errors and not external
     page.locator("#recClose").click()
     page.close()
-    print("PASS museum moving subjects, missing body, 19 proposals, 2 batches, explicit exclusion",flush=True)
+    print("PASS museum moving subjects, missing body, 19 proposals, 2 batches, explicit exclusion, notification withheld",flush=True)
 
 
 def main():

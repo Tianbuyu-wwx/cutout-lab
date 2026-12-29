@@ -16,7 +16,7 @@ py -3.12 -m venv .venv
 ## v1.10.0 游戏空间与图鉴录屏
 
 - `tests/test_game_spaces.py` 和 `tests/test_versions.py` 检查索引损坏、并发写入、失效窗口、工作包、素材库备份、版本和协作标记。安装 Playwright 和 Edge 后用 `python tests/verify_spaces_ui.py` 验证六次启动、旧页面和同名共图隔离。加 `--app` 可指定解压后的 app。
-- `node --test tests/recording.test.cjs` 覆盖主体移动、双页签高亮、缺少正文、滚动、短停中点复核、短停留、时间边界和数量上限。安装 FFmpeg 后用 `python tests/verify_recording_ui.py` 和加 `--mp4` 的第二轮分别验证 WebM 和 MP4。两轮都只生成合成视频，检查分组导入、排除与像素一致性。
+- `node --test tests/recording.test.cjs` 覆盖主体移动、通知遮挡与手动保留、双页签高亮、缺少正文、滚动、短停中点复核、短停留、时间边界和数量上限。安装 FFmpeg 后用 `python tests/verify_recording_ui.py` 和加 `--mp4` 的第二轮分别验证 WebM 和 MP4。两轮都只生成合成视频，检查分组导入、排除与像素一致性。
 - 真实录屏应另在本地对照可见标题和页签，区分重复访问、同编号不同物品、长文滚动、锁定页和收藏记录。分别统计候选覆盖、OCR 识别与人工确认。候选覆盖无法证明所有正文完整、名称正确或库外零误推。
 
 ## v1.9.4 离线协作

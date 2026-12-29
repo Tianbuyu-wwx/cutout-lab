@@ -109,7 +109,7 @@ test('long museum scans keep half-open bounds, hold continuity, and a hard cap',
 test('brief education holds need a matching midpoint and both readable endpoints',async()=>{
   const pair=[{tab:'edu'},{tab:'edu'}];
   const h=scanMuseum([...pair,{}, {}, ...pair]);
-  assert.deepEqual(h.brief,[[0,250],[1000,1250]]);
+  assert.deepEqual(h.brief,[[0,250,false],[1000,1250,false]]);
   await h.checkBrief(async ms=>museum(ms,{tab:'edu',shift:ms===125?1:0}));
   assert.deepEqual(h.pages.map(p=>[p.sample.ms,p.brief]),[[1125,true]]);
   assert.deepEqual(h.skipped,[0,250,500,750]);
@@ -119,4 +119,26 @@ test('brief education holds need a matching midpoint and both readable endpoints
   const cancelled=scanMuseum(pair);
   await assert.rejects(cancelled.checkBrief(async()=>{throw Error('cancelled');}),/cancelled/);
   assert.deepEqual(cancelled.pages,[]);
+});
+
+test('museum avoids notifications and their edges, or leaves the whole stop for manual review',()=>{
+  function run(blocked){
+    const h=new s.Holds(true);
+    blocked.forEach((warn,i)=>{
+      const f=museum(i*250);
+      if(warn){
+        for(let y=24;y<37;y++)for(let x=178;x<188;x++)f.rgba.fill(0,(y*s.width+x)*4,(y*s.width+x)*4+3);
+        f.focus=1e8;
+      }
+      h.add(f);
+    });
+    h.finish();
+    return h.pages[0];
+  }
+  assert.equal(run([true,false,false,false,false]).warning,true);
+  const clean=run([false,true,true,false,false,false,false,false,false,true]);
+  assert.equal(clean.sample.ms,1750);
+  assert.equal(clean.warning,false);
+  assert.equal(run([false,false,true,false,false]).warning,true);
+  assert.equal(run([true,true,true]).warning,true);
 });
