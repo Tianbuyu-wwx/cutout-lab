@@ -60,6 +60,28 @@ def encode(im):
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
+def changed_letters(im, second, box):
+    """Magnify changed positions in the original title, never render a guessed glyph."""
+    word, edits = second.get("读数"), second.get("字位")
+    if (not isinstance(word, str) or not re.fullmatch(r"[一-鿿]{2,9}", word)
+            or not isinstance(edits, list) or not 1 <= len(edits) <= 2):
+        return []
+    x, y, u, v = box
+    step = (u-x)/len(word)
+    result = []
+    for edit in edits:
+        pos = edit.get("position") if isinstance(edit, dict) else None
+        if type(pos) != int or not 1 <= pos <= len(word) or edit.get("char") != word[pos-1]:
+            return []
+        l, r = int(x+(pos-1)*step), math.ceil(x+pos*step)
+        if r <= l:
+            return []
+        tile = im.crop((l, y, r, v)).convert("RGB")
+        tile.thumbnail((144, 144), Image.Resampling.LANCZOS)
+        result.append(dict(position=pos, image=encode(tile)))
+    return result
+
+
 def excerpt(page, rows, field, reread=False):
     with Image.open(io.BytesIO(read_bytes(page, rows))) as im:
         if im.width*im.height > 32*1024*1024 or getattr(im,"is_animated",False):
@@ -102,6 +124,8 @@ def excerpt(page, rows, field, reread=False):
         for l,t,r,b in boxes:
             draw.rectangle((max(0,l-x-3),max(0,t-y-3),r-x+2,b-y+2),outline="#009e84",width=2)
         context = {}
+        if field == "名称" and isinstance(page.get("字形复读"), dict):
+            context["letter_images"] = changed_letters(im, page["字形复读"], boxes[0])
         if row:
             context["row"] = dict(warning=row.warning, first=row.first)
             if row.warning:

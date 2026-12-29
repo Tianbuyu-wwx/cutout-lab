@@ -244,6 +244,19 @@ class MuseumEvidenceTests(unittest.TestCase):
         page=dict(self.r,id="other",尺寸="2-7")
         self.reject(reading(),证据页=[self.r,page],疑点=[lv.TEXT_FLAG])
 
+    def test_excluding_source_cannot_promote_an_identical_other_title(self):
+        header = reading(glyph=stamp(51))
+        sample = te.as_template(header, "彩虹鱥")
+        self.refs[0]["title_sample"] = sample
+        self.refs[1].update(name="大黄鱼", title_sample=dict(sample, sha="b"*64))
+        titles = te.Titles(lm.prepare_references(self.refs))
+        self.assertIsNone(titles.identify(header))
+        self.assertIsNone(titles.identify(dict(header,sha="c"*64)))
+        self.assertTrue(titles.conflicting_source(header,"a"))
+        self.assertTrue(titles.conflicting_source(dict(header,glyph=None),"b"))
+        self.assertFalse(titles.conflicting_source(dict(header,glyph=None),"a"))
+        self.reject(header)
+
     def test_same_screenshot_does_not_verify_itself(self):
         header=reading(glyph=stamp(51))
         templ=te.as_template(header,"彩虹鱥")

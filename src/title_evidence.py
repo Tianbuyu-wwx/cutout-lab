@@ -404,19 +404,33 @@ class Titles:
     """Rank different active items, excluding the query screenshot as its own evidence."""
     def __init__(self, index):
         self.items = {}
+        self.sources = {}
+        self.glyph_owners = {}
         for row in index.rows:
             template = row.get("title_sample")
             if template and row["item_id"] not in self.items:
                 self.items[row["item_id"]] = (row, template, unpack(template))
+                self.sources.setdefault(template["sha"], set()).add(row["item_id"])
+                self.glyph_owners.setdefault(template["bits"], set()).add(row["item_id"])
+
+    def conflicting_source(self, reading, key):
+        """Registered sources and identical shapes can veto, never supply the query's own proof."""
+        if not reading:
+            return False
+        owners = self.sources.get(reading.get("sha"), set())
+        bits = (reading.get("glyph") or {}).get("bits")
+        return bool(owners - {key}) or len(self.glyph_owners.get(bits, ())) > 1
 
     def identify(self, reading):
-        if not reading or not reading["glyph"] or len(self.items)<2:
+        # Removing the source first would let a nearly identical runner-up
+        # appear to be the only independent template for this screenshot.
+        if not reading or not reading["glyph"] or len(self.items)<2 or reading["sha"] in self.sources:
             return None
         query = reading["glyph"]
         mask = unpack(query)
         scores = []
         for key, (row, template, target) in self.items.items():
-            if template["sha"] == reading["sha"] or abs(query["width"]-template["width"])>.4:
+            if abs(query["width"]-template["width"])>.4:
                 continue
             overlap = np.minimum(mask,target).sum()/np.maximum(mask,target).sum()
             scores.append((1-float(overlap),key))

@@ -183,6 +183,8 @@ class Verifier:
                     or h["sha"] in seen or lm._text(h["title"])!=title or
                     (h["glyph"] and not title_evidence.usable(h["glyph"],title))):
                 return result
+            if self.titles.conflicting_source(h, key):
+                return _block(result, "标题样本归属有冲突，请另查原图", "ambiguous")
             seen.add(h["sha"])
             glyph=self.titles.identify(h)
             if (glyph and glyph!=key) or (not glyph and title_evidence.contradicts(h,title)):
@@ -226,6 +228,8 @@ class Verifier:
         h=self.originals.inspect(row)
         if not h:
             return _block(result,"缺少可核实的原图或原图已变化，请手动对照") if result["status"]=="candidate" else result
+        if self.titles.conflicting_source(h, key):
+            return _block(result, "标题样本归属有冲突，请另查原图", "ambiguous")
         result={**result,"reread":h["title"]}
         if _disagreement(row,h):
             return _block(result,"原图的编号、尺寸或类别与记录冲突","conflict")
@@ -296,6 +300,8 @@ class Verifier:
                 if p.get("尺寸") and row.get("尺寸") and not _same_range(p["尺寸"],row["尺寸"]):
                     warnings.append("主副页尺寸不同，仅按主图推荐，请核对版本")
                 ph=self.originals.inspect(p)
+                if self.titles.conflicting_source(ph, key):
+                    return _block(result, "副页标题样本归属有冲突，请另查原图", "ambiguous")
                 if ph and ph["title"] and lm._text(ph["title"])!=title:
                     return _block(result,"副页原图标题不一致","conflict")
             result["issues"]=warnings
@@ -323,6 +329,8 @@ class Verifier:
             if not title_evidence.usable(ph["glyph"],title):
                 return _block(result,"副页笔画不清，请核对原图")
             hashes.add(ph["sha"])
+            if self.titles.conflicting_source(ph, key):
+                return _block(result, "副页标题样本归属有冲突，请另查原图", "ambiguous")
             other_glyph=self.titles.identify(ph)
             if other_glyph and other_glyph!=key:
                 return result

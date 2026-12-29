@@ -50,8 +50,8 @@ def downloads():
 
 
 def picker(kind):
-    if kind in ("folder","titles"):
-        prompt = "选择万象馆原始截图文件夹" if kind == "titles" else "选择透明 PNG 素材文件夹"
+    if kind in ("folder","titles","read_titles"):
+        prompt = "选择万象馆原始截图文件夹" if kind != "folder" else "选择透明 PNG 素材文件夹"
         dialog = ("$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
                   f"$d.Description='{prompt}';$d.ShowNewFolderButton=$false;")
         field = "SelectedPath"
@@ -356,9 +356,36 @@ def _search(data, evidence_icons):
                 groups=groups, metrics=metrics)
 
 
-def title_rows(path, snap, item_id=None):
-    """Never follow CSV paths. The file name selects a proposed target, not evidence."""
+def _title_target(reading, item, owners):
+    """Check an explicit gallery target without using edits or rule-based completions."""
+    if (not item or owners.get(library_match._text(item["name"])) != {item["id"]}
+            or item.get("version") or not any(s["active"] for s in item["samples"])
+            or any(s["shared"] and s["active"] for s in item["samples"])):
+        raise ValueError("名称、版本或样图需单独核对")
+    if item.get("title_sample"):
+        raise ValueError("已有标题样本，请到物品详情单独更换")
+    sample = title_evidence.as_template(reading, item["name"])
+    fields = dict(类别=sample["category"], 编号=sample["number"], 尺寸=sample["size"])
+    conflicts = library_match._conflicts(fields, item)
+    if conflicts:
+        raise ValueError("、".join(conflicts))
+    if title_evidence.contradicts(reading, item["name"]):
+        raise ValueError("笔画与物品名不一致，请逐字核对")
+    return sample
+
+
+def _name_owners(items):
+    owners = {}
+    for item in items:
+        for alias in library_match._names(item):
+            owners.setdefault(alias, set()).add(item["id"])
+    return owners
+
+
+def title_rows(path, snap, item_id=None, *, read_titles=False):
+    """Use exactly one pairing method. Never follow paths from a CSV."""
     items = {}
+    owners = _name_owners(snap["items"])
     for item in snap["items"]:
         items.setdefault(library_match._text(item["name"]), []).append(item)
     names = {}
@@ -370,7 +397,7 @@ def title_rows(path, snap, item_id=None):
     else:
         files = sorted(p for p in path.iterdir() if p.is_file() and p.suffix.lower() in title_evidence.SUFFIXES)
         manifest = path / "names.csv"
-        if manifest.exists():
+        if manifest.exists() and not read_titles:
             if manifest.is_symlink() or manifest.stat().st_size > library_import.MAX_META:
                 raise ValueError("请检查名称清单")
             with manifest.open("r",encoding="utf-8-sig",newline="") as reader:
@@ -386,21 +413,40 @@ def title_rows(path, snap, item_id=None):
         name = target["name"] if item_id else names.get(file.name,file.stem)
         row = dict(title_mode=True, file=file.name, name=name, invalid=True)
         rows.append(row)
-        choices = [target] if item_id else items.get(library_match._text(name),[])
-        if len(choices)!=1:
-            row["error"] = "无唯一同名物品，请到物品详情单独添加"
-            continue
-        item = choices[0]
         try:
-            reading = title_evidence.read(file)
-            sample = title_evidence.as_template(reading,item["name"])
-            fields = dict(类别=sample["category"], 编号=sample["number"], 尺寸=sample["size"])
-            conflicts = library_match._conflicts(fields,item)
-            if conflicts:
-                raise ValueError("、".join(conflicts))
+            if read_titles:
+                row["name"] = "待核对"
+                reading = title_evidence.read(file)
+                name = reading["title"]
+                key = library_match._text(name)
+                choices = items.get(key, [])
+                if not choices and not owners.get(key):
+                    glyph = reading.get("glyph")
+                    fields = [reading.get(k) for k in ("category", "number", "size")]
+                    if not glyph or not all(fields):
+                        raise ValueError("原图标题、编号、类别或尺寸不完整")
+                    row.update(invalid=False, manual=True, reading=reading, raw=name,
+                               png=title_evidence.preview(glyph), width=glyph["width"],
+                               metadata=" · ".join(fields))
+                    continue
+                if len(choices) != 1 or choices[0]["name"] != name:
+                    raise ValueError("名称或别名有冲突，请单独核对")
+                item = choices[0]
+                sample = _title_target(reading, item, owners)
+            else:
+                choices = [target] if item_id else items.get(library_match._text(name), [])
+                if len(choices) != 1:
+                    raise ValueError("无唯一同名物品，请到物品详情单独添加")
+                item = choices[0]
+                reading = title_evidence.read(file)
+                sample = title_evidence.as_template(reading, item["name"])
+                fields = dict(类别=sample["category"], 编号=sample["number"], 尺寸=sample["size"])
+                conflicts = library_match._conflicts(fields, item)
+                if conflicts:
+                    raise ValueError("、".join(conflicts))
             row.update(invalid=False, item_id=item["id"], name=item["name"], title_sample=sample,
                        png=title_evidence.preview(sample), raw=reading["title"],
-                       metadata=" · ".join(fields.values()), width=sample["width"],
+                       metadata=" · ".join(sample[k] for k in ("category","number","size")), width=sample["width"],
                        replace=bool(item.get("title_sample")))
         except ValueError as e:
             row["error"] = str(e)
@@ -414,6 +460,7 @@ def approved_operations(entries, chosen, snap):
         raise ValueError("请选择已经核对过的参考图")
     selected_rows, used = [], set()
     title_ops, targets = [], set()
+    manual_targets = owners = None
     for spec in chosen:
         pos = spec.get("index") if isinstance(spec, dict) else None
         if type(pos) is not int or pos in used or not 0<=pos<len(entries):
@@ -421,11 +468,25 @@ def approved_operations(entries, chosen, snap):
         used.add(pos)
         row = entries[pos]
         if row.get("title_mode"):
-            if (row["invalid"] or spec.get("op")!="title" or spec.get("reviewed") is not True
-                    or row["item_id"] in targets):
+            if row["invalid"] or spec.get("op") != "title" or spec.get("reviewed") is not True:
+                raise ValueError("请逐项核准有效标题")
+            target = spec.get("item_id", row.get("item_id"))
+            if row.get("manual"):
+                if manual_targets is None:
+                    manual_targets = {item["id"]: item for item in snap["items"]}
+                    owners = _name_owners(snap["items"])
+                try:
+                    sample = _title_target(row["reading"], manual_targets.get(target), owners)
+                except ValueError as exc:
+                    raise ValueError(f"第 {pos+1} 张未通过核对，{exc}。本次未保存。") from exc
+            elif target != row["item_id"]:
+                raise ValueError("标题对应的物品已变化，请重新预览")
+            else:
+                sample = row["title_sample"]
+            if target in targets:
                 raise ValueError("每个物品只能勾选一个已核对的标题样本")
-            targets.add(row["item_id"])
-            title_ops.append(("title",dict(item_id=row["item_id"],title_sample=row["title_sample"])))
+            targets.add(target)
+            title_ops.append(("title", dict(item_id=target, title_sample=sample)))
             continue
         if row.get("invalid") or spec.get("op") not in ("new", "sample", "alias"):
             raise ValueError("无效图片或操作")
@@ -542,6 +603,25 @@ def preview_rows(token):
     return entries, rev
 
 
+def pose_operations(entries, pairs, chosen):
+    if not isinstance(chosen, list) or not chosen:
+        raise ValueError("请先逐张对照并勾选要追加的样图")
+    available = {pair["index"]: pair for pair in pairs}
+    remaining, ops = {}, []
+    for spec in chosen:
+        index = spec.get("index") if isinstance(spec, dict) else None
+        pair = available.pop(index, None) if type(index) is int else None
+        if not pair or spec != {**pair, "reviewed": True} or spec["reviewed"] is not True:
+            raise ValueError("对照项重复或不符，请逐张重新核对")
+        target = pair["item_id"]
+        remaining[target] = remaining.get(target, pair["slots"]) - 1
+        if remaining[target] < 0:
+            raise ValueError("选择过多，请按各物品的剩余样图数量勾选")
+        row = entries[index]
+        ops.append(("sample", dict(item_id=target, png=row["png"], source=row["source"])))
+    return ops
+
+
 def register(app, exclusive, invalidate):
     @app.get("/api/library")
     @guarded
@@ -623,14 +703,15 @@ def register(app, exclusive, invalidate):
     def library_preview():
         data = request_body()
         kind = data.get("picker")
-        titles = kind in ("title","titles")
+        titles = kind in ("title","titles","read_titles")
         if kind=="title" and not data.get("item_id"):
             raise ValueError("请指定物品")
         path = picker(kind)
         if path is None:
             return jsonify(cancelled=True)
         snap = db().snapshot()
-        rows = (title_rows(path,snap,data.get("item_id") if kind=="title" else None)
+        rows = (title_rows(path, snap, data.get("item_id") if kind=="title" else None,
+                           read_titles=kind=="read_titles")
                 if titles else library_import.preview(path))
         if not rows:
             raise ValueError("未找到可导入的 PNG")
@@ -642,7 +723,7 @@ def register(app, exclusive, invalidate):
             _PENDING.clear()
             _PENDING[token] = time.monotonic(), rows, snap["revision"]
         return jsonify(token=token,revision=snap["revision"],rows=[
-            {**{k:v for k,v in row.items() if k not in ("png","source","title_sample")}, "index":i}
+            {**{k:v for k,v in row.items() if k not in ("png","source","title_sample","reading")}, "index":i}
             for i,row in enumerate(rows)])
 
     @app.get("/api/library/preview/<token>/<int:index>")
@@ -668,6 +749,28 @@ def register(app, exclusive, invalidate):
             result = store.apply_many(ops,revision)
             _PENDING.pop(data["token"],None)
             return jsonify(ok=True,**result)
+
+    @app.post("/api/library/poses")
+    @guarded
+    def library_poses():
+        data = request_body()
+        with LOCK:
+            entries, revision = preview_rows(data.get("token"))
+            store = db()
+            snap = store.snapshot()
+            check_revision(snap, data)
+            if revision != snap["revision"]:
+                raise library.StaleRevision("预览内容已过期，请重新核准")
+            # Rebuild from the original bytes and the entire current library on
+            # both requests. A client cannot nominate a different destination.
+            pairs = library_import.pose_comparisons(
+                entries, snap["items"], store.references(revision=revision), _FEATURES.extract)
+            if "rows" not in data:
+                return jsonify(**pairs)
+            ops = pose_operations(entries, pairs["rows"], data["rows"])
+            result = store.apply_many(ops, revision)
+            _PENDING.pop(data["token"], None)
+            return jsonify(ok=True, **result)
 
     @app.post("/api/library/backup")
     @guarded

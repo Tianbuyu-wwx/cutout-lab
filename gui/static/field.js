@@ -124,7 +124,8 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     const panes=el('div','','fieldPanes');
     panes.append(source,options);
     host.append(el('p','当前值　'+(initial||'未填')),panes,el('p','建议值 · 仅写入本条草稿'),draft,buttons);
-    function set(value){draft.value=value;draft.focus()}
+    let proposedTitle=null;
+    function set(value){proposedTitle=null;draft.value=value;draft.focus()}
     const verify=()=>call('/api/review/item',identity(r));
     function checkIdentity(){
       if(['名称','类别','编号','尺寸','学名'].some(k=>Object.hasOwn(changes(),k)))
@@ -132,6 +133,12 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
     }
     async function adopt(){
       if(key==='科普')await verify();
+      if(proposedTitle&&draft.value===proposedTitle.word){
+        const saved=proposedTitle;
+        const checked=await request(saved.page);
+        if(proposedTitle!==saved||draft.value!==saved.word||checked.second?.读数!==saved.word)
+          throw Error('原图或建议值已变化，请重新核对。');
+      }
       if(!modal.open)return;
       if(current()!==r||input.value!==initial)throw Error('当前记录已变，请重新核对');
       modal.close();apply(key,draft.value);
@@ -251,11 +258,30 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
       if(key==='名称'&&data.second){
         const {初读:first,读数:word,字位:edits}=data.second;
         const panel=el('section','','gapHint'),line=el('div','','fieldBtns');
-        const diff=edits.map(x=>'第 '+x.position+' 字 '+(x.old?x.old+' → ':'补 ')+x.char).join('，');
-        panel.append(el('b','字形复读　'+word),el('small',diff),line,
-                     el('small','请对照原图。选用后仍需写入草稿，复读不参与素材推荐。'));
-        action(line,'采用复读',()=>set(word)).id='fieldSecond';
-        action(line,'采用初读',()=>set(first)).id='fieldFirst';
+        panel.append(el('b',(data.second.仅供对照?'空标题候选　':'字形复读　')+word));
+        const zoom=el('img');zoom.hidden=true;
+        zoom.onload=()=>{if(!zoom.hidden)zoom.scrollIntoView({block:'nearest'})};
+        for(const edit of edits){
+          const label='第 '+edit.position+' 字 '+(edit.old?edit.old+' → ':'补 ')+edit.char;
+          const piece=data.letter_images?.find(p=>p.position===edit.position);
+          if(!piece){panel.append(el('small',label));continue}
+          action(panel,label,()=>{
+            const collapse=zoom.alt===label&&!zoom.hidden;
+            zoom.src='data:image/png;base64,'+piece.image;
+            zoom.alt=label;zoom.hidden=collapse;
+            if(!collapse&&zoom.complete)zoom.scrollIntoView({block:'nearest'});
+          },'fieldGlyph');
+        }
+        panel.append(zoom,line,el('small','点字位放大原图。选用后仍需写入草稿，复读不参与素材推荐。'));
+        function choose(value){
+          if(!live(n)||selected!==data.page)throw Error('来源已切换，请重新核对。');
+          if(draft.value!==initial&&draft.value!==value&&draft.value!==proposedTitle?.word&&
+             !confirm('建议值已经修改，确定替换？'))return;
+          set(value);
+          if(value===word)proposedTitle={page:data.page,word};
+        }
+        action(line,'采用复读',()=>choose(word)).id='fieldSecond';
+        action(line,'采用初读',()=>choose(first)).id='fieldFirst';
         source.append(panel);
       }else if(key==='名称'&&data.possible_gap&&data.source===initial){
         const gap=el('section','','gapHint');

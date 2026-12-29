@@ -396,31 +396,42 @@
     img.style.width=Math.round(36*width)+'px';
     return img;
   }
-  function titlePreview(data){
+  function titlePreview(data,fromPixels=false){
     screen('import');
     const [main,aside]=split(),selected=new Map();
     const count=make('span','','libSummary','libTitleCount');
     foot(count);
     const submit=button(footer,'核准所选标题',async()=>{
-      const rows=[...selected.values()].map(index=>({index,op:'title',reviewed:true}));
-      if(!confirm('保存 '+rows.length+' 份标题样本？每个物品只保留一份，已有的将被替换。'))return;
+      const rows=[...selected].map(([item_id,index])=>({index,item_id,op:'title',reviewed:true}));
+      const replaces=rows.filter(r=>data.rows[r.index].replace).length;
+      if(!rows.length||!confirm('保存 '+rows.length+' 份已核对的标题样本？'+(replaces?'将替换其中 '+replaces+' 份已有样本。':'已有样本会保留。')))return;
       await api('/import',{token:data.token,revision:data.revision,rows});
       dirty=false;work=null;
       await load();catalog(selected.keys().next().value);
       alertMessage('已核准 '+rows.length+' 份标题样本。请重新检索查看结果。');
     },'primary','libTitleCommit');
+    const assigned=new Set();
     function totals(){
-      dirty=!!selected.size;submit.disabled=!dirty;
-      count.textContent='已核准 '+selected.size+' / '+data.rows.length+' 份';
+      dirty=!!selected.size||assigned.size>0;submit.disabled=!selected.size;
+      count.textContent='已勾选 '+selected.size+' / '+data.rows.length+' 份';
     }
-    main.append(title('逐字核对标题和物品'));
+    const available=data.rows.filter(r=>!r.invalid),byId=new Map(snapshot.items.map(i=>[i.id,i]));
+    const skipped=make('details','','libPoseSkipped');
+    skipped.open=!available.length;
+    skipped.append(make('summary','有 '+(data.rows.length-available.length)+' 张需另行核对'));
+    const manual=make('details','','libPoseSkipped'),unpaired=available.filter(r=>r.manual).length;
+    manual.open=!!unpaired&&available.length===unpaired;
+    manual.append(make('summary','手动指定物品 · '+unpaired+' 张'));
+    main.append(title((fromPixels?'已找到同名物品':'逐字核对标题和物品')+' · '+(available.length-unpaired)+' 张'));
+    if(unpaired)main.append(manual);
+    if(fromPixels)aside.append(note('按截图标题查找唯一同名物品。文件名、名称表和规则补字均不参与。未读全时展开“手动指定物品”。请对照字形和样图，再逐张勾选。'));
     aside.append(title('只勾选完全一致的标题'),
       note('核对黑底字形、标准名、编号和尺寸。橙色表示原始 OCR 与物品名有差异，请特别留意漏字。'),
       note('每个物品可勾选一份。保存字形、原图摘要和核对字段，不保存整张截图。检索时会排除同一截图的自我比对。'));
     for(const x of data.rows){
-      const line=make('label','','libTitleRow');
+      const line=make(x.manual?'div':'label','','libTitleRow');
       const info=div('libInfo');
-      info.append(make('b',x.name+(x.replace?' · 替换已有样本':'')),note(x.file));
+      info.append(make('b',x.name+(x.replace?' · 替换已有样本':'')),note('第 '+(x.index+1)+' 张 · '+x.file));
       if(x.invalid){
         info.append(make('span',x.error,'libWarn'));line.append(info);
       }else{
@@ -432,22 +443,135 @@
           alertMessage('');totals();
         });
         info.append(note(x.metadata),make('span','原始 OCR　'+(x.raw||'未读到'),x.raw===x.name?'libNote':'libWarn'));
-        line.append(check,info,titleImage('/api/library/preview/'+data.token+'/'+x.index,x.name,x.width));
+        const img=titleImage('/api/library/preview/'+data.token+'/'+x.index,x.name,x.width);
+        let icon;
+        function ready(){
+          const images=icon?[img,icon]:[img];
+          check.disabled=!x.item_id||!images.every(i=>i.complete&&i.naturalWidth);
+          if(check.disabled&&check.checked){check.checked=false;selected.delete(x.item_id);totals()}
+          if(line.isConnected&&images.some(i=>i.complete&&!i.naturalWidth))alertMessage('有图片加载失败，相关项不能勾选。请重新预览。',true);
+        }
+        function target(id){
+          if(check.checked){selected.delete(x.item_id);check.checked=false}
+          x.item_id=id;
+          icon?.remove();icon=null;
+          const item=byId.get(id),sample=item?.samples.find(s=>s.active&&!s.shared);
+          if(x.manual)info.firstChild.textContent=item?.name||'待核对';
+          if(fromPixels&&sample){
+            icon=image(sampleURL(sample.id),'库内的'+item.name);
+            icon.classList.add('libTitleIcon');
+            icon.onload=icon.onerror=ready;line.prepend(icon);
+          }
+          check.setAttribute('aria-label','核准标题 '+(item?.name||'待指定')+' 第 '+(x.index+1)+' 张');
+          ready();totals();
+        }
+        img.onload=img.onerror=ready;
+        line.append(check,info,img);
+        if(x.manual){
+          const pick=select([['','请选择已有物品']],'第 '+(x.index+1)+' 张对应的物品');
+          const fill=()=>{
+            if(pick.options.length!==1)return;
+            for(const item of snapshot.items){
+              if(item.title_sample||item.version||!item.samples.some(s=>s.active)||item.samples.some(s=>s.active&&s.shared))continue;
+              pick.add(new Option([item.name,detail(item)].filter(Boolean).join(' · '),item.id));
+            }
+          };
+          pick.onfocus=pick.onpointerdown=fill;
+          pick.onchange=()=>{
+            if(pick.value)assigned.add(x.index);else assigned.delete(x.index);
+            target(pick.value);
+          };
+          info.append(pick);
+        }
+        target(x.item_id);
       }
-      main.append(line);
+      (x.invalid?skipped:x.manual?manual:main).append(line);
     }
+    if(available.length!==data.rows.length)main.append(skipped);
     totals();
   }
   async function readPreview(picker,item_id){
     if(!canDiscard())return;
-    const titles=picker==='title'||picker==='titles';
+    const titles=['title','titles','read_titles'].includes(picker);
     alertMessage(titles?'请选择万象馆截图。正在本机逐张复读标题，批量读取可能需要几分钟…':'请选择导入来源，正在生成核准清单…');
     const data=await api('/preview',{picker,item_id});
     if(data.cancelled){alertMessage('');return}
     if(!data.rows.length)throw Error('没有可供预览的 PNG。');
     if(!snapshot||snapshot.revision!==data.revision)await load();
     if(snapshot.revision!==data.revision)throw Error('图库刚刚发生变化，请重新选择文件。');
-    if(titles)titlePreview(data);else imports(data);
+    if(titles)titlePreview(data,picker==='read_titles');else imports(data);
+  }
+  async function comparePoses(data){
+    if(!canDiscard())return;
+    const request={token:data.token,revision:data.revision};
+    const pairs=await api('/poses',request);
+    screen('import');
+    const panel=div('libMain'),tools=row(),grid=div('libPoseGrid');
+    tools.append(title('对照同名样图 · '+pairs.rows.length+' 组'));
+    button(tools,'返回普通导入',()=>{if(canDiscard())imports(data)},'','libPoseBack');
+    panel.append(tools,note('左边是库内样图，右边是待导入图片。请核对形状、颜色、名称与版本，只勾选确属同一物品的图片。'));
+    const skipped=data.rows.length-pairs.rows.length;
+    if(skipped){
+      const details=make('details','','libPoseSkipped');
+      details.open=!pairs.rows.length;
+      details.append(make('summary',skipped+' 张未列入对照，可返回普通导入逐项核对'));
+      for(const [reason,n] of Object.entries(pairs.skipped))details.append(note(reason+' · '+n+' 张'));
+      panel.append(details);
+    }
+    panel.append(grid);body.append(panel);
+    const count=make('span','','libSummary','libPoseCount');
+    count.setAttribute('aria-live','polite');
+    foot(count);
+    const choices=[],selected=new Set(),used=new Map(),items=new Map(snapshot.items.map(i=>[i.id,i]));
+    const save=button(footer,'追加所选样图',async()=>{
+      const rows=choices.filter(c=>selected.has(c.pair)).map(c=>({...c.pair,reviewed:true}));
+      if(!rows.length||!confirm('已逐张核对这 '+rows.length+' 张图片？将追加到 '+new Set(rows.map(x=>x.item_id)).size+' 个已有物品，保留原样图和资料。'))return;
+      await api('/poses',{...request,rows});
+      dirty=false;work=null;
+      await load();if(ctx)await ctx.refresh();
+      catalog();alertMessage('已追加 '+rows.length+' 张样图。可在“记录与备份”撤销本次追加。');
+    },'primary','libPoseSave');
+    function update(){
+      used.clear();
+      for(const p of selected)used.set(p.item_id,(used.get(p.item_id)||0)+1);
+      dirty=selected.size>0;save.disabled=!dirty;
+      count.textContent='已勾选 '+selected.size+' / '+choices.length+' 张 · '+used.size+' 个物品';
+      for(const choice of choices)refresh(choice);
+    }
+    function refresh({pair,box,label,images}){
+      const left=pair.slots-(used.get(pair.item_id)||0);
+      const ready=images.every(img=>img.complete&&img.naturalWidth);
+      const failed=images.some(img=>img.complete&&!img.naturalWidth);
+      box.disabled=!ready||(!left&&!box.checked);
+      label.textContent=failed?'图片加载失败，请重新预览':!ready?'等待两张图片加载':
+        box.checked?'已选，保留原图':left?'追加这张图':'该物品名额已满';
+    }
+    for(const pair of pairs.rows){
+      const item=items.get(pair.item_id);
+      const card=make('label','','libPoseCard'),pics=div('libPosePics'),action=row();
+      const images=[image(sampleURL(pair.sample_id),'库内的'+item.name),
+                    image('/api/library/preview/'+uri(data.token)+'/'+pair.index,'待追加的'+item.name)];
+      const label=make('span'),box=checkbox('追加 '+item.name+' 第 '+(pair.index+1)+' 张',v=>{
+        if(v)selected.add(pair);else selected.delete(pair);
+        update();
+      });
+      box.disabled=true;
+      const choice={pair,box,label,images};
+      for(const [i,img] of images.entries()){
+        const frame=div('');
+        img.onload=img.onerror=()=>{
+          if(!img.naturalWidth&&box.checked){box.checked=false;selected.delete(pair);update()}
+          else refresh(choice);
+        };
+        frame.append(img,make('small',i?'待导入 · 第 '+(pair.index+1)+' 张':'库内样图'));
+        pics.append(frame);
+      }
+      action.append(box,label);
+      card.append(make('b',item.name),note([item.category,item.number,item.size,item.version].filter(Boolean).join(' · ')),pics,action);
+      choices.push(choice);
+      grid.append(card);
+    }
+    update();
   }
   function imports(data=null){
     screen('import');
@@ -455,11 +579,15 @@
     const [main,aside]=split(),tools=row();
     button(tools,'选择文件夹',()=>readPreview('folder'),'primary','libPreviewFolder');
     button(tools,'选择文件',()=>readPreview('file'),'','libPreviewFile');
-    if(snapshot.items.length)button(tools,'补充标题截图',()=>readPreview('titles'),'','libImportTitles');
+    if(snapshot.items.length){
+      button(tools,'按文件名补标题',()=>readPreview('titles'),'','libImportTitles');
+      button(tools,'按原图读标题',()=>readPreview('read_titles'),'','libReadTitles');
+    }
+    if(data&&snapshot.items.length)button(tools,'对照同名样图',()=>comparePoses(data),'','libComparePoses');
     main.append(tools);
     if(!data){
       empty(main,'导入参考图','支持透明 PNG、带图标的工作包和素材库备份 ZIP。预览后只收录你勾选核准的样图。');
-      if(snapshot.items.length)main.append(title('补充标题截图'),note('选择一组用标准名命名的万象馆原图，或用 names.csv 的“文件名、名称”两列对应已有物品。原图与待检索图片应来自不同截图。'));
+      if(snapshot.items.length)main.append(title('补充标题截图'),note('录屏截图还没改名时，点“按原图读标题”，选择只含万象馆原图的文件夹。逐张核对后勾选。已有标准名或 names.csv 的截图用“按文件名补标题”。请选与待检索图片不同的截图。'));
       aside.append(title('准备好名称'),note('默认从 PNG 文件名读取名称草稿。文件夹可同时放入 names.csv，列名为文件名、名称、类别、编号、尺寸、学名、版本。'),title('逐项检查冲突'),note('同名异图、共图、占位名等疑点需要逐项勾选。选择“追加样图”保留不同姿态，选择“添加别名”只记录名称。'),title('完整恢复'),note('如需替换本机图库，请在“记录与备份”中恢复本机备份。'));
       return;
     }

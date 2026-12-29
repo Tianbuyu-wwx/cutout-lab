@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.10.2 标题与参考图
+
+- 运行 tests/test_title_reread.py、tests/test_field_review.py、tests/test_library_workflow.py 和 tests/test_library_evidence.py。覆盖字体缺字、空标题候选不预填、字位裁图、同一来源与重复字形、同名对照、伪造目标、重复项、容量与修订变化、撤销和人工指定目标。
+- 在安装 Playwright 的 Python 环境运行 `python -B -X utf8 tests/verify_pose_ui.py`。可加 `--app 解压目录/app` 测试交付包。使用临时数据库、生成的图标和截图、固定的 OCR 读数及文件选择替身。实际点击核准、撤销、切换目标，测试加载失败、改动原图和手动输入保护。此项不测 OCR 准确度。
+- 实图回归分开核对初读、复读、合页预填和手动核准。比较单张参考、追加姿态、标题样本与组合，逐个移除被查询物品的所有姿态和标题。相同截图不得作为自身的独立证据。对照界面的勾选次数不能替代真人耗时或独立盲测。
+
 ## v1.10.1 科普末行与逐行对照
 
 - `tests/test_edu_review.py` 用合成笔画检查滚动顺序、末行淡出、短末行漏读、同文异图、漏中行、原图改动和标点候选。核对原始证据不变。不同字形和版式仍需实图验收。

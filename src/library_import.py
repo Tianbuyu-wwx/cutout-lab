@@ -7,12 +7,14 @@ import io
 import json
 import re
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path, PureWindowsPath
 
 from PIL import Image
 
 import game_spaces
+import image_features
+import library_match
 from dataset import is_icon_name
 
 
@@ -115,6 +117,78 @@ def flag_conflicts(entries, items):
         seen.add((name, digest))
         row["issues"] = list(dict.fromkeys(issues))
     return entries
+
+
+def pose_comparisons(entries, items, references, extract):
+    """Only pair a named PNG with an unambiguous existing sample for visual review."""
+    owners = defaultdict(set)
+    existing = set()
+    by_name = {}
+    for item in items:
+        by_name[item["name"]] = item
+        for name in library_match._names(item):
+            owners[name].add(item["id"])
+        existing.update(s["digest"] for s in item["samples"])
+    counts = Counter(row.get("digest") for row in entries)
+    # Even a sixth pose outside the normal retrieval shortlist can veto
+    # an import. The caller supplies only active local gallery samples.
+    patches = [(r, image_features.unpack(r["feature"])[1]) for r in references
+               if r.get("active", True) and r.get("trusted", True)]
+
+    def compare(row):
+        if row.get("invalid") or row.get("source", {}).get("kind") != "png":
+            return "请按普通导入核对来源"
+        item = by_name.get(row["name"])
+        if not item:
+            return "没有完全相同的标准名"
+        if any(len(owners[n]) != 1 for n in library_match._names(item)):
+            return "名称或别名冲突"
+        if (row.get("version", "") != item.get("version", "") or any(
+                row.get(k) and item.get(k) and row[k] != item[k]
+                for k in ("category", "number", "size", "latin"))):
+            return "版本或物品资料不一致"
+        if counts[row["digest"]] != 1 or row["digest"] in existing:
+            return "已有相同图片或同批重复"
+        active = [s for s in item["samples"] if s["active"]]
+        if not active or any(s["shared"] for s in active):
+            return "缺少独立有效样图或存在共图"
+        slots = library_match.MAX_POSES - len(active)
+        if slots <= 0:
+            return "有效样图已达到检索上限"
+        if set(row["issues"]) - {"库内已有同名物品", "同名异图"}:
+            return "有其他导入提示"
+        ft = extract(row["png"])
+        if ft["issues"] or ft["digest"] != row["digest"]:
+            return "新图片质量待核"
+        # Use the same spatial cost as representative-pose selection. The
+        # whole library participates, including items not in the import.
+        _, patch = image_features.unpack(ft)
+        best, competitor = None, float("inf")
+        for ref, other in patches:
+            shape, texture = library_match._compare(patch, other)
+            cost = 1 - shape + 2*texture
+            if ref["item_id"] != item["id"]:
+                competitor = min(competitor, cost)
+            elif best is None or cost < best[0]:
+                best = cost, shape, texture, ref
+        if not best or best[0] >= min(.30, competitor * .5):
+            return "外观有分歧或难以区分"
+        _, shape, texture, ref = best
+        if (shape < library_match.MIN_SHAPE or texture > library_match.MAX_TEXTURE
+                or ref["feature"]["issues"]):
+            return "外观有分歧或难以区分"
+        if shape >= .97 and texture <= .015:
+            return "与已有样图姿态相近"
+        return dict(item_id=item["id"], sample_id=ref["sample_id"], slots=slots)
+
+    rows, skipped = [], Counter()
+    for i, row in enumerate(entries):
+        pair = compare(row)
+        if isinstance(pair, str):
+            skipped[pair] += 1
+        else:
+            rows.append(dict(index=i, **pair))
+    return dict(rows=rows, skipped=dict(skipped))
 
 
 def _folder(path):

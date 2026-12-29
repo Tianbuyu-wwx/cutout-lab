@@ -81,6 +81,140 @@ class LibraryFlow(unittest.TestCase):
                          category="鱼", number="001", size="2-4")),
             ("new", dict(name="鱼乙", png=buf.getvalue()))], store.snapshot()["revision"])["results"][0]
 
+
+    def pose_source(self, name="草鱼", color=(230, 20, 15), delta=0):
+        path = self.base/"poses"
+        path.mkdir(exist_ok=True)
+        im = Image.new("RGBA", (80, 80))
+        ImageDraw.Draw(im).ellipse((8, 20+delta, 70, 59), fill=color)
+        im.save(path/(name+".png"))
+        return path
+
+    def preview_in(self, path, picker="folder"):
+        with patch.object(api, "picker", return_value=path):
+            result = self.post("library/preview", picker=picker)
+        return result.pop("rows"), result
+
+    def test_pose_approval_is_explicit_atomic_bound_to_preview_and_undoable(self):
+        item = self.setup_gallery()
+        before = self.snapshot()
+        folder = self.pose_source()
+        original = (folder/"草鱼.png").read_bytes()
+        _, request = self.preview_in(folder)
+        self.pose_source(color="blue")  # consent applies only to the preview
+        pair, = self.post("library/poses", **request)["rows"]
+        self.assertEqual(pair, dict(index=0, item_id=item["item_id"], sample_id=item["sample_id"], slots=4))
+        approved = dict(pair, reviewed=True)
+        for bad in ([], [pair], [dict(approved, reviewed=1)], [dict(approved, index=False)],
+                    [approved, approved], [dict(approved, item_id=before["items"][1]["id"])],
+                    [dict(approved, sample_id="changed")], [dict(approved, name="更改标题")]):
+            self.post("library/poses", 400, rows=bad, **request)
+        self.assertEqual(self.snapshot(), before)
+        out = self.post("library/poses", rows=[approved], **request)
+        self.post("library/poses", 409, rows=[approved], **request)
+        updated = self.snapshot()
+        self.assertEqual(len(updated["items"]), 2)
+        samples = updated["items"][0]["samples"]
+        self.assertEqual(samples[:1], before["items"][0]["samples"])
+        self.assertEqual(api.db().png(samples[1]["id"]), original)
+        self.assertEqual(updated["items"][1], before["items"][1])
+        api.db().apply("undo", {}, out["revision"])
+        self.assertEqual(self.snapshot()["items"], before["items"])
+
+    def test_pose_comparison_rejects_conflicts_aliases_shared_and_unusable_samples(self):
+        self.setup_gallery()
+        snap = self.snapshot()
+        folder = self.pose_source()
+        refs = api.db().references()
+        from copy import deepcopy
+        from library_import import pose_comparisons, preview, flag_conflicts
+        def valid(items, **fields):
+            entries = preview(folder)
+            entries[0].update(fields)
+            flag_conflicts(entries, items)
+            return pose_comparisons(entries, items, refs, api.image_features.extract)["rows"]
+        self.assertTrue(valid(snap["items"]))
+        for field, bad in (("version","v2"), ("category","其他"), ("number","002"),
+                           ("size","2-3"), ("name","鱼甲"), ("name","草虾")):
+            self.assertFalse(valid(snap["items"], **{field:bad}))
+        for change in (dict(shared=True), dict(active=False)):
+            items = deepcopy(snap["items"])
+            items[0]["samples"][0].update(change)
+            self.assertFalse(valid(items))
+        items = deepcopy(snap["items"])
+        items[1]["aliases"] = ["草鱼"]
+        self.assertFalse(valid(items))
+        items[1]["aliases"] = []
+        items[0]["samples"] *= 5
+        self.assertFalse(valid(items))
+        self.pose_source(color="blue", delta=3)
+        self.assertFalse(valid(snap["items"]))  # visually belongs to a different item
+        self.pose_source(color="red")
+        self.assertFalse(valid(snap["items"]))  # identical pixels, different PNG metadata
+        self.pose_source()
+        self.pose_source(name="他物")
+        self.assertFalse(valid(snap["items"]))  # shared within the import
+
+    def test_pose_changed_revision_and_over_capacity_fail_before_writing(self):
+        self.setup_gallery()
+        _, request = self.preview_in(self.pose_source())
+        pair, = self.post("library/poses", **request)["rows"]
+        pair["slots"] = 1
+        pairs = [pair,dict(pair,index=1)]
+        with self.assertRaises(ValueError):
+            api.pose_operations([dict(png=b"",source={})]*2, pairs,
+                                [dict(row,reviewed=True) for row in pairs])
+        api.db().apply("new", dict(name="临时"), request["revision"])
+        self.post("library/poses", 409, **request)
+        self.post("library/poses", 409, rows=[dict(pair, reviewed=True)], **request)
+        self.assertEqual(len(self.snapshot()["items"][0]["samples"]), 1)
+
+    def title_preview(self, texts):
+        import numpy as np
+        folder = self.base/"title"
+        folder.mkdir(exist_ok=True)
+        glyph = api.title_evidence._pack_glyph(np.eye(8, dtype=np.float32), 2.05)
+        def read(path):
+            k = int(path.stem)
+            return dict(title=texts[k], sha=str(k)*64, glyph=glyph, number="001", category="鱼", size="2-4")
+        for i in range(len(texts)):
+            (folder/f"{i}.png").touch()
+        (folder/"names.csv").write_text("文件名,名称\n0.png,鱼乙\n", "utf8")
+        with patch.object(api.title_evidence, "read", side_effect=read):
+            return self.preview_in(folder, "read_titles")
+
+    @patch.object(api.title_evidence, "contradicts", return_value=False)
+    def test_title_pixels_ignore_name_map_and_require_human_choices(self, _):
+        first = self.setup_gallery()
+        before = self.snapshot()
+        entries, request = self.title_preview(["草鱼","","鱼甲","鱼乙"])
+        self.assertEqual(entries[0]["item_id"],first["item_id"])
+        self.assertNotIn("reading", entries[1])
+        self.assertNotIn("title_sample", entries[0])
+        self.assertTrue(entries[1]["manual"])
+        self.assertNotIn("item_id",entries[1])
+        self.assertTrue(entries[2]["invalid"])  # alias
+        self.assertEqual(self.snapshot(), before)
+        original = dict(index=0, op="title", reviewed=True)
+        second_id = entries[3]["item_id"]
+        manual = dict(original, index=1, item_id=second_id)
+        for bad in ([dict(original,reviewed=False)], [dict(original,item_id=second_id)],
+                    [dict(original,index=1)], [dict(original,index=2)], [manual,dict(original,index=3)]):
+            self.post("library/import",400,rows=bad,**request)
+        with patch.object(api.title_evidence, "contradicts", return_value=True):
+            self.post("library/import",400,rows=[original,manual],**request)
+        self.assertEqual(self.snapshot(), before)
+        res = self.post("library/import", rows=[original,manual], **request)
+        saved = self.snapshot()
+        self.assertEqual([x["title_sample"]["sha"] for x in saved["items"]], ["0"*64,"1"*64])
+        self.assertEqual(api.title_evidence.Titles(api.library_match.prepare_references(
+            api.db().references())).identify(dict(glyph=saved["items"][0]["title_sample"],
+                                                  sha="0"*64, number="001", category="鱼", size="2-4")), None)
+        entries, _request = self.title_preview(["草鱼","","鱼甲","鱼乙"])
+        self.assertTrue(entries[0]["invalid"])
+        api.db().apply("undo",{},res["revision"])
+        self.assertEqual(self.snapshot()["items"], before["items"])
+
     def scan(self):
         return self.post("library/search", ids=list("abc"))
 

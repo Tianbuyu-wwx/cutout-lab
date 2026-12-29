@@ -52,6 +52,8 @@
 
 .gapHint{margin:10px 0;padding:12px;border-radius:9px;background:var(--tint)}
 .gapHint b,.gapHint small{display:block;margin:0 0 6px}
+.gapHint .fieldGlyph{margin:0 6px 8px 0;font-size:14px}
+.gapHint .fieldGlyph~img:not([hidden]){display:block;width:124px;max-height:144px;object-fit:contain}
 .gapHint img{min-width:0;width:80px;max-width:100%;margin:8px 0;border-radius:6px}
 .gapOptions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 

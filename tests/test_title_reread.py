@@ -105,3 +105,39 @@ class RereadTests(unittest.TestCase):
             row = dict(page(),疑点=[flag])
             tr.prefill([row])
             self.assertEqual(row["名称"], "白鱼")
+
+    def test_missing_character_rectangle_is_never_a_font_vote(self):
+        empty = np.zeros((2, 2),np.float32)
+        usable = np.eye(8, dtype=np.float32)
+        tofu = np.array([[1,1,1],[1,0,1],[1,1,1]],np.float32)
+        self.addCleanup(tr._template.cache_clear)
+        with patch.object(tr,"_placeholder",return_value=tofu), patch.object(tr,"_mask") as draw:
+            draw.side_effect = [tofu,usable]
+            tr._template.cache_clear()
+            np.testing.assert_allclose(tr._template("simhei.ttf","字"),tr._feature(usable))
+            self.assertEqual(draw.call_args.args[0],"Dengb.ttf")
+            for fallback in (tofu,empty,OSError("font missing")):
+                draw.side_effect = [tofu,fallback]
+                tr._template.cache_clear()
+                self.assertFalse(tr._template("simhei.ttf","字").any())
+
+    def test_blank_requires_both_views_and_never_prefills_or_joins(self):
+        mask = np.zeros((36,72),np.float32)
+        mask[6:28,5:10] = mask[4:9,43:64] = 1
+        mask[17:23,10:26] = mask[10:31,55:63] = 1
+        letters = [cell("白"),cell("鱼")]
+        scores = np.zeros((0xa000-0x4e00,400),np.float32)
+        packed = tr.te.unpack(tr.te._pack_glyph(mask,2.1))
+        for c,part in zip("白鱼",np.array_split(packed,2,axis=1)):
+            scores[ord(c)-0x4e00]=tr.te._vector(part)
+        hint = tr._blank_hint(mask,2.1,letters,scores)
+        self.assertTrue(hint["仅供对照"])
+        self.assertEqual(hint["读数"],"白鱼")
+        row = page("未命名001",None)
+        row["字形复读"] = dict(hint,初读=row["名称"])
+        tr.prefill([row])
+        self.assertEqual(row["名称"],"未命名001")
+        for bad in [cell("白",votes=2),cell("白",margin=.018),cell("鱼")]:
+            self.assertIsNone(tr._blank_hint(mask,2.1,[bad,letters[1]],scores))
+        scores[ord("百")-0x4e00]=scores[ord("白")-0x4e00]
+        self.assertIsNone(tr._blank_hint(mask,2.1,letters,scores))

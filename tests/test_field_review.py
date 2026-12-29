@@ -352,6 +352,8 @@ class ReviewTests(unittest.TestCase):
         self.write()
         evidence = self.post("field",field="名称")
         self.assertEqual(evidence["second"], row["字形复读"])
+        self.assertEqual([c["position"] for c in evidence["letter_images"]], [2])
+        self.assertTrue(evidence["letter_images"][0]["image"])
         self.assertEqual(evidence["boxes"], [[12,20,100,41]])
         self.assertEqual(evidence["source"], "原始")
         self.assertIn("身份冲突",self.cards[0]["risks"])

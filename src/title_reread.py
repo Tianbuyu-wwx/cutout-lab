@@ -42,7 +42,22 @@ def _feature(mask):
 
 @lru_cache(maxsize=3072)
 def _template(font, char):
-    return _feature(_mask(font, 54, char))
+    # A missing glyph can render as a perfectly sharp rectangle. Compare
+    # against each face's own placeholder before normalizing away its size.
+    for face in ((font, "Dengb.ttf") if font == "simhei.ttf" else (font,)):
+        try:
+            mask = _mask(face, 54, char)
+            if mask.any() and not np.array_equal(mask, _placeholder(face)):
+                return _feature(mask)
+        except OSError:
+            if face == font:
+                raise
+    return np.zeros((36, 36), np.float32)
+
+
+@lru_cache(maxsize=8)
+def _placeholder(font):
+    return _mask(font, 54, chr(0x10ffff))
 
 
 def _rank(mask, scores):
@@ -58,8 +73,9 @@ def _rank(mask, scores):
     results = blocks.max(0).reshape(len(FONTS), len(chars), 4, 4).mean((2, 3))
     mean = results.mean(0)
     first, second = np.argsort(-mean)[:2]
+    supported = (results.argmax(1) == first) & (results[:, first] > 0)
     return dict(char=chars[first], score=float(mean[first]), margin=float(mean[first]-mean[second]),
-                votes=int((results.argmax(1) == first).sum()))
+                votes=int(supported.sum()))
 
 
 def _split(mask, n):
@@ -146,6 +162,23 @@ def _region(im, page):
     return mask, mask.shape[1]/mask.shape[0], [x+x0, y+y0, x+x1, y+y1]
 
 
+def _blank_hint(mask, ratio, cells, alphabet):
+    """Only for manual inspection. Require the compact and full-size readings to agree."""
+    if len(cells) != 2 or any(c["votes"] != 3 or c["score"] < .84 or c["margin"] < .02 for c in cells):
+        return None
+    compact = te.unpack(te._pack_glyph(mask, ratio))
+    scores = np.stack([te._vector(part) for part in np.array_split(compact, 2, axis=1)]) @ alphabet.T
+    top = np.partition(scores, -2, axis=1)[:, -2:]
+    if np.min(top[:, 1]) < .86 or np.min(top[:, 1]-top[:, 0]) < .03:
+        return None
+    word = "".join(c["char"] for c in cells)
+    if word != "".join(chr(0x4e00+int(i)) for i in scores.argmax(axis=1)):
+        return None
+    changes = [dict(position=i+1, old="", char=c["char"], score=round(c["score"], 4),
+                    margin=round(c["margin"], 4), votes=c["votes"]) for i,c in enumerate(cells)]
+    return dict(读数=word, 字位=changes, 仅供对照=True)
+
+
 def _read(im, page):
     prior = page["名称"]
     if prior == "未命名" + page["编号"]:
@@ -171,6 +204,8 @@ def _read(im, page):
     scores = vectors @ alphabet.T
     cells = [_rank(p, s) for p, s in zip(parts, scores)]
     result = _select(prior, cells, scores)
+    if not result and not prior:
+        result = _blank_hint(mask, ratio, cells, alphabet)
     if result:
         result.update(初读=page["名称"], box=box)
     return result
@@ -205,7 +240,7 @@ def prefill(groups, other_names=()):
             targets[target] += 1
         if row.get("名称") in reserved or any(p.get("首次获得文案") for p in pages):
             continue
-        if any(not r or r["初读"] != row.get("名称") for r in readings):
+        if any(not r or r.get("仅供对照") or r["初读"] != row.get("名称") for r in readings):
             continue
         words = {r["读数"] for r in readings}
         if len(words) != 1:
