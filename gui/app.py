@@ -1809,6 +1809,63 @@ def api_input_remove(image_id):
         return jsonify({"total": len(IMAGES)})
 
 
+@app.post("/api/studio/profile")
+def studio_profile():
+    import studio
+    if not request.content_length or request.content_length>65536:
+        return jsonify(error="工作流内容过长"),413
+    try:
+        return jsonify(studio.profiles(ROOT,request.get_json(silent=True)))
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)),409
+    except (ValueError,KeyError,TypeError,RecursionError,OSError):
+        return jsonify(error="请检查工作流名称、选区、设置和游戏空间"),400
+
+
+@app.post("/api/studio/read")
+def studio_read():
+    from gui import field_api
+    import studio
+    if not request.content_length or request.content_length>24*1024*1024:
+        return jsonify(error="请缩小文字选区"),413
+    try:
+        with PROCESS_LOCK:
+            if inference_busy():
+                return jsonify(error="正在处理，请稍后再试"),409
+            with field_api.OCR_LOCK:
+                return jsonify(studio.read_text(request.files))
+    except (ValueError,TypeError,SyntaxError,OSError,RuntimeError,MemoryError,Image.DecompressionBombError):
+        return jsonify(error="未读出文字，请手动填写或重新框选"),400
+
+
+@app.post("/api/studio/import")
+def studio_import():
+    import studio
+    if not request.content_length or request.content_length>studio.LIMIT:
+        return jsonify(error="单批上限 64 MiB，请分批加入"),413
+    try:
+        meta=json.loads(request.form["selection"])
+        files=request.files.getlist("subjects")
+        if not _plain(UPLOADS):
+            raise ValueError("无效的导入目录")
+        with PROCESS_LOCK, INPUT_LOCK:
+            if inference_busy():
+                return jsonify(error="正在处理，请稍后再试"),409
+            with studio.stage(meta,files,UPLOADS) as paths:
+                cfg=load_cfg()
+                images,folders,excluded,info=collect_inputs(
+                    paths,existing=IMAGES,folders=cfg.get("input_folders",[]),
+                    excluded=cfg.get("input_excluded",[]))
+                if info["added"]!=len(paths) or info["errors"]:
+                    raise ValueError("不能完整导入")
+                commit_inputs(images,folders,excluded)
+        return jsonify(**info,total=len(images))
+    except FileExistsError:
+        return jsonify(error="这批已加入，请核对待处理列表"),409
+    except (KeyError,TypeError,ValueError,OSError,RecursionError,SyntaxError,Image.DecompressionBombError):
+        return jsonify(error="导入失败，请检查图片和选区、文字长度及可用空间"),400
+
+
 @app.post("/api/grid/import")
 def grid_import():
     if not request.content_length or request.content_length > grid_tiles.MAX_BODY:

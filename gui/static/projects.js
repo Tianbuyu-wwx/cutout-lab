@@ -6,7 +6,7 @@
   document.body.append(dlg);
   const el=(tag,text='',cls='')=>{const n=document.createElement(tag);n.textContent=text;n.className=cls;return n};
   const line=()=>el('div','','libRow'),note=s=>el('p',s,'libNote');
-  let mapView={};
+  let mapView={},destination='';
   let active='',current,header,main,status,picked='',batch='',busy=false,readonly=false,filter='',term='';
   const png=(key,title)=>{
     const img=el('img','','projectThumb');img.alt=title;img.loading='lazy';
@@ -62,14 +62,21 @@
     const {projects}=await api('list');
     const form=line(),name=input(form,'新项目名称');
     button(form,'新建项目',async()=>{
-      active=(await api('create',{name:name.value})).project;
+      active=(await api('create',{name:name.value})).project;destination='';
       await load();
     },'projectCreate','primary');
     main.append(el('h3','本机项目'),form,note('项目库是独立的长期存档。归档、核准和补齐都只改项目副本，不会确认工作区或向素材库写入。'));
     for(const p of projects){
       const box=line();box.classList.add('projectCard');
       box.append(el('b',p.name),note(p.id.slice(0,8)+' · '+(p.at||'不可用')));
-      if(!p.damaged)button(box,'打开',async()=>{active=p.id;await load()},'','projectOpen');
+      if(!p.damaged)button(box,'打开',async()=>{
+        active=p.id;await load();
+        const target=destination;destination='';
+        if(target==='version'||target==='gaps'){
+          const btn=dlg.querySelector(target==='version'?'#projectVersions':'#projectCoverage');
+          setTimeout(()=>{if(dlg.open&&btn?.isConnected)btn.click()},0);
+        }
+      },'','projectOpen');
       button(box,'查看备份',async()=>{active=p.id;await backups()});
       main.append(box);
     }
@@ -293,7 +300,10 @@
     query.oninput=b.onchange=f.onchange=draw;draw();
   }
   dlg.oncancel=e=>{if(busy)e.preventDefault()};
-  function open(){if(!dlg.open){setup();dlg.showModal();run(home)}}
+  function open(target){if(!dlg.open){
+    destination=['version','gaps'].includes(target)?target:'';
+    setup();dlg.showModal();run(home);
+  }}
   document.getElementById('projectBtn')?.addEventListener('click',open);
   window.openProjectArchive=open;
 })();

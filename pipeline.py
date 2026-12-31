@@ -32,6 +32,7 @@ SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
 import grid_tiles
+import studio
 from classify import LABELS, classify  # noqa: E402
 import dataset as dataset_mod  # noqa: E402
 from cutout import (ASSISTED_MODE, DEFAULT_OUTPUT_SIZE, MODES, OUTPUT_SIZES, TEMPLATES, Models,
@@ -99,7 +100,7 @@ def parse_capture(img: Image.Image) -> dict:
 
 
 def resolve_layout(img, layout="auto"):
-    if grid_tiles.is_tile(img):
+    if grid_tiles.is_tile(img) or studio.is_subject(img):
         return "S", 1.0, []
     key, conf, features, _ = classify(img)
     return ("D", 1.0, features) if layout == "museum" else (key, conf, features)
@@ -172,7 +173,9 @@ def recognize_image(path, item):
         elif key == "D":
             fields = ocr_museum.parse(image)
         elif key == "S":
-            fields = ({"name": path.stem, "grid": grid_tiles.is_tile(image)}, {}, None)
+            item=studio.subject(path,digest) if studio.is_subject(image) else {
+                "name":path.stem,"grid":grid_tiles.is_tile(image)}
+            fields = (item, {}, None)
         else:
             fields = read_detail(image, key)
         return key, started, (image, conf, features, fields, digest), None
@@ -774,10 +777,10 @@ def main():
                 continue
 
             desc, cat, desc_box = fields
-            icon, metrics = make_icon(img, cls_key, desc.get("name"), p, prepared_icon)
+            icon, metrics = make_icon(img, cls_key, p.stem if desc.get("subject") else desc.get("name"), p, prepared_icon)
             dcol = metrics.get("disc_hex")
             rec = {"id": rid, "名称": desc.get("name", ""), "副标题": desc.get("subtitle", ""),
-                   "名称来源": ("格图位置" if desc.get("grid") else "文件名") if cls_key=="S" else "OCR",
+                   "名称来源": ("模板裁图" if desc.get("subject") else "格图位置" if desc.get("grid") else "文件名") if cls_key=="S" else "OCR",
                    "原始标题": "" if cls_key=="S" else desc.get("name", ""),
                    "描述": desc.get("desc", ""), "效果": desc.get("effect", ""),
                    "获得途径": desc.get("sources", []), "圆盘色": dcol or "",

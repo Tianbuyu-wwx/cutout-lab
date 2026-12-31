@@ -13,6 +13,11 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.17.0 工作流与截图模板
+
+- `node --test tests/recipes.test.cjs` 验证不同分辨率、宽高比和锚点偏移。用 `test_recipe_studio.py` 验证只读预览、字段白名单、空间和版本冲突、图文分离、重复请求及入队失败回滚。
+- 在装有 Playwright 的环境中执行 `tests/verify_recipes_ui.py --app <便携版的app目录>`。用两种分辨率和另一个宽高比的画面，核对 OCR 输出、手动校准、修改后取消勾选、导入撤销及六个入口。合成截图不计作第三方游戏适配率。
+
 ## v1.15.0 图鉴完整度与跨批补齐
 
 - `node --test tests/catalog-map.test.cjs` 检查编号范围、同号异物和未覆盖类别。用 `test_projects.py` 验证项目隔离、同一身份跨批字段补齐、冲突及人工留空保护。游戏空间隔离另见版本包与工作包测试。

@@ -29,6 +29,7 @@ src/capture_scope.py src/config_io.py src/originals.py
 src/version_store.py gui/static/versions.js gui/static/versions.css
 gui/asset_api.py src/asset_tools.py gui/static/assets.js gui/static/assets.css
 src/library.py src/library_import.py src/image_features.py src/library_match.py src/delivery.py
+src/studio.py gui/static/recipes.js gui/static/recipes.css
 src/local_preferences.py gui/static/local-preferences.js gui/static/local-preferences.css
 src/title_evidence.py src/title_reread.py src/library_verify.py src/edu_review.py
 gui/static/copy-flow.js gui/static/copy-flow.css

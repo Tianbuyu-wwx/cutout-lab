@@ -127,7 +127,8 @@
       if(dialog===delivery){exportView();return}
       body.append(note('正在读取本机素材库…'));
       await load();
-      if(mode==='add'||mode==='match')await lookup(mode);
+      if(mode==='import')imports();
+      else if(mode==='add'||mode==='match')await lookup(mode);
       else catalog();
     });
   }
