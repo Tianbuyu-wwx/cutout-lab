@@ -13,6 +13,14 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v2.0.1 素材库复核
+
+`test_library_recheck.py` 检查字表缺字、彩色和高对比度读数冲突、全图变更、同编号同尺寸、短名称、近色轮廓、多页冲突、纯色换色和低置信度。配合 `test_library_workflow.py` 检查真实检索接口、缓存清理和未写入状态。运行 `python -m unittest discover -s tests -p "test_library*.py"`。
+
+实包复测使用隔离副本。锁定同一组原图、库和查询身份，分别比较首次检索、再次检索和清除缓存后的结果，检查旧版正确项是否逐个保留。分开报告同源图标和另一批历史图标。另将整种参考移出、改为相近名字、共用图标、同时向预填和参考写入同一错名，或在界面错改，所有误推均须单列。测试后核对原始数据、确认和图库无意外写入。
+
+独立盲测另行冻结物品和来源。v2.0 路线要求库内外各至少 100 个身份，库内正确推荐率至少 90%，任何错误推荐或原正确项退回均不通过。使用 `python tools/check_recognition.py 清单.json 预测.json --v2`，工具会拒绝非盲测或重复摘要，输出门槛和结果。省略 `--v2` 沿用历史试点的 70%。工具无法识别伪造来源和重编码样本，仍需人工核准。
+
 ## v2.0.0 工作台与批次恢复
 
 - `test_workspace.py` 覆盖队列顺序、暂停与重新启动、错误重试、输入变化、结果校验、切批恢复、保存失败、草稿冲突和过期撤销。运行 `node --test tests/workspace.test.cjs tests/review-guide.test.cjs` 检查工作台摘要、剩余时间、混合设置、名称来源分组与恢复。

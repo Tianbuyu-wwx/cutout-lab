@@ -61,6 +61,37 @@ class QualityGate(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 check.evaluate(m,p)
 
+    def test_v2_blind_is_stricter_than_legacy_pilot(self):
+        m, p = fixture()
+        for i in range(70, 89):
+            p["results"][i].update(status="candidate", winner=f"i{i}")
+        self.assertTrue(check.evaluate(m, p)["passed"])
+        self.assertFalse(check.evaluate(m, p, v2=True)["passed"])
+        p["results"][89].update(status="candidate", winner="i89")
+        self.assertTrue(check.evaluate(m, p, v2=True)["passed"])
+        p["results"][100].update(status="candidate", winner="i89")
+        self.assertFalse(check.evaluate(m, p, v2=True)["passed"])
+        with TemporaryDirectory() as directory:
+            args = ["--v2"]
+            for name, data in (("m", m), ("p", p)):
+                f = Path(directory) / name
+                f.write_text(json.dumps(data), "utf8")
+                args.append(str(f))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(check.main(args), 1)
+            self.assertEqual(json.loads(output.getvalue())["required_percent"], 90)
+
+    def test_v2_rejects_relabelled_query_and_nonblind_panels(self):
+        m, p = fixture()
+        m["cases"][1]["query"] = p["results"][1]["query"] = "image0"
+        p["manifest"] = check.fingerprint(m)
+        with self.assertRaisesRegex(ValueError, "摘要重复"):
+            check.evaluate(m, p, v2=True)
+        m["mode"] = "stress"
+        p["manifest"] = check.fingerprint(m)
+        with self.assertRaisesRegex(ValueError, "blind"):
+            check.evaluate(m, p, v2=True)
+
     def test_source_and_item_leaks(self):
         for change in (dict(item="dev"),dict(item="i0"),dict(sources=["used"]),dict(sources=[]),
                        dict(sources=["screen1"]),dict(sources=["ref0"]),dict(group="known")):

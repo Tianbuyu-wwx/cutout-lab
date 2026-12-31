@@ -9,6 +9,7 @@ import numpy as np
 import image_features
 import library_match as lm
 import title_evidence
+import library_recheck
 
 NUMBER_FLAG = "同编号名称冲突"
 TEXT_FLAG = "科普接缝待核"
@@ -205,8 +206,135 @@ class Verifier:
             return (_block(original_result, "个人纪录不参与推荐")
                     if original_result["status"] == "candidate" else original_result)
         if lm.has_reread(row):
-            return (_block(original_result, "字形复读仅供校对，请按原图确认身份")
-                    if original_result["status"] == "candidate" else original_result)
+            if original_result["status"] == "candidate":
+                return _block(original_result, "字形复读仅供校对，请按原图确认身份")
+            checked = original_result
+        else:
+            checked = self._standard(row, ft, original_result, edited)
+        if (checked["status"] not in ("unknown", "insufficient")
+                or original_result["status"] not in ("unknown", "insufficient", "candidate")
+                or row.get("版式") != MUSEUM or edited
+                or row.get("名称来源") not in ("OCR", "OCR 字形复读", "OCR 字库补全")
+                or row.get("身份字段已修订") or row.get("处理错误") or row.get("name_suspect")
+                or row.get("字段冲突") or row.get("version") or row.get("版本") or row.get("变体")
+                or not row.get("原图摘要") or ft["issues"] or len(checked["candidates"]) < 2):
+            return checked
+        return self._recheck(row, ft, checked) or checked
+
+    def _recheck(self, row, ft, result):
+        # Ambiguous, conflicting or poor images never enter this path. A weak
+        # histogram may only be replaced by a separate full-index spatial ranking.
+        flags = set(row.get("疑点") or [])
+        # For a two-character heading the generic detector can discard the
+        # single remaining glyph. Both a raw and a packed read must now agree.
+        short = (flags == {"身份待确认"} and row.get("名称来源") == "OCR 字形复读"
+                 and not row.get("原始标题") and row.get("标签页") == "基础信息"
+                 and not row.get("证据页") and row.get("名称复核依据") == "双字标题核对"
+                 and row.get("预填前名称") == "未命名" + str(row.get("编号", "")))
+        if not short and flags - {NUMBER_FLAG, TEXT_FLAG, "科普重复页待核"}:
+            return None
+        name = row.get("名称")
+        owners = self.index.name_owners.get(lm._text(name), set())
+        if len(owners) != 1:
+            return None
+        key = next(iter(owners))
+        item = self.by_item[key]
+        if (item["name"] != name or item.get("version") or lm._conflicts(row, item)
+                or not all(row.get(k) for k in ("编号", "尺寸", "类别"))):
+            return None
+        alternate = result["status"] == "unknown"
+        top = result["candidates"][0]
+        if not alternate and (top["item_id"] != key or result["ratio"] is None
+                              or result["ratio"] >= lm.MAX_RATIO or top["distance"] > lm.MAX_DISTANCE):
+            return None
+        if (alternate and self.index.digest_owners.get(ft["digest"])) or self._shared(ft, result):
+            return None
+        full = (row["编号"] == item.get("number") and row["类别"] == item.get("category")
+                and _same_range(row["尺寸"], item.get("size")))
+        if short and (not full or len(name) != 2 or alternate or not _strong_shape(ft, self.index, key)
+                      or len(self.number_groups[(row["类别"], row["编号"])]) != 1):
+            return None
+        if not full and (not alternate or row["名称来源"] != "OCR" or lm.has_reread(row)):
+            return None
+        spatial = library_recheck.spatial(ft, self.index, alternate=alternate)
+        if not spatial or spatial[0]["item_id"] != key:
+            return None
+        _, candidates, ratio = spatial
+        # Different species sometimes share both the number and the size.
+        same_fields = any(
+            other["item_id"] != key and other.get("number") == row["编号"]
+            and other.get("category") == row["类别"] and _same_range(other.get("size"), row["尺寸"])
+            for other in self.index.rows)
+        require_latin = same_fields or (NUMBER_FLAG in flags and not self._different_ranges(row))
+        if require_latin:
+            latin = item.get("latin")
+            if (not full or not latin or latin != row.get("学名") or row.get("学名初读")
+                    or {r["item_id"] for r in self.index.rows if lm._text(r.get("latin")) == lm._text(latin)} != {key}):
+                return None
+        pages = row.get("证据页") or [row]
+        if not isinstance(pages, list) or any(not isinstance(p, dict) for p in pages):
+            return None
+        main = [p for p in pages if p.get("id") == row.get("id")]
+        if len(main) != 1 or any(row.get(k) != main[0].get(k) for k in (
+                "源文件", "图标", "原图摘要", "原始标题", "源文件路径")):
+            return None
+        seen = set()
+        readings = set()
+        latin_ok = False
+        for page in pages:
+            if (page.get("身份字段已修订") or page.get("处理错误") or page.get("name_suspect")
+                    or page.get("字段冲突") or page.get("首次获得文案")
+                    or (page is not row and page.get("疑点"))
+                    or page.get("标签页") not in ("基础信息", "万象科普")
+                    or page.get("名称来源") not in ("OCR", "OCR 字形复读", "OCR 字库补全")
+                    or any(page.get(k) != row.get(k) for k in ("版式", "编号", "类别", "尺寸", "游戏",
+                                                               "version", "版本", "变体"))):
+                return None
+            h = self.originals.inspect(page)
+            if (not h or not _complete(page, h) or h.get("sha") in seen
+                    or not h.get("sha") or h["sha"] != page.get("原图摘要")
+                    or self.titles.conflicting_source(h, key) or self.titles.identify(h) not in (None, key)
+                    or (page.get("学名") and item.get("latin") and lm._conflicts(page, item))
+                    or not title_evidence.usable(h["glyph"], name) or title_evidence.contradicts(h, name)):
+                return None
+            template = item.get("title_sample")
+            if template and (template["sha"] == h["sha"] or not title_evidence.same_print(h["glyph"], template)):
+                return None
+            seen.add(h["sha"])
+            read_latin = require_latin and page["标签页"] == "万象科普"
+            text = library_recheck.original(self.originals, page, h, read_latin)
+            if not text or text.name != name:
+                return None
+            if short and (len(text.visible) != 1 or title_evidence.read_characters(h) != name):
+                return None
+            if read_latin:
+                if text.latin != latin or page.get("学名") != latin:
+                    return None
+                latin_ok = True
+            if (h["title"] != page.get("原始标题") or (h["title"] and h["title"] != text.visible)
+                    or page.get("名称") not in (name, text.visible)
+                    or (text.visible != name and lm._text(text.visible) in self.index.name_owners)):
+                return None
+            if text.visible != name and not full:
+                return None
+            readings.add(text.visible)
+        if len(readings) != 1 or (require_latin and not latin_ok):
+            return None
+        visible = readings.pop()
+        proof = ["原图逐字核对为「" + name + "」", "按轮廓和局部纹理排序"]
+        if full:
+            proof.append("编号、类别和尺寸")
+        if latin_ok:
+            proof.append("科普页学名")
+        if visible != name:
+            proof.append("OCR 字表缺一字，常规识别只读到「" + visible + "」")
+        if flags:
+            proof.append("仍有疑点")
+        return dict(status="candidate", reason="、".join(proof) + "。请核对原图后再决定",
+                    issues=sorted(flags), proof=" / ".join(proof), reread=name,
+                    candidates=candidates, ratio=ratio, spatial_check=True)
+
+    def _standard(self, row, ft, original_result, edited=False):
         if row.get("版式")!=MUSEUM or not self.index.rows:
             return original_result
         result=original_result

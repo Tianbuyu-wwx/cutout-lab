@@ -23,6 +23,7 @@ import image_features
 import library
 import library_import
 import library_match
+import library_recheck
 import library_verify
 import title_evidence
 import proofdata
@@ -932,6 +933,7 @@ def register(app, exclusive, invalidate):
         with LOCK:
             _FEATURES.clear()
             title_evidence.clear_cache()
+            library_recheck.clear_cache()
             return jsonify(ok=True)
 
     @app.post("/api/library/decision")

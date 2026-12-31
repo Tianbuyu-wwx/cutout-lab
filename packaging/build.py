@@ -32,7 +32,7 @@ src/library.py src/library_import.py src/image_features.py src/library_match.py 
 gui/change_history.py src/task_queue.py gui/static/workspace.css gui/static/workspace.js
 src/studio.py gui/static/recipes.js gui/static/recipes.css
 src/local_preferences.py gui/static/local-preferences.js gui/static/local-preferences.css
-src/title_evidence.py src/title_reread.py src/library_verify.py src/edu_review.py
+src/title_evidence.py src/title_reread.py src/library_recheck.py src/library_verify.py src/edu_review.py
 gui/static/copy-flow.js gui/static/copy-flow.css
 src/collaboration.py gui/collaboration_api.py gui/static/collaboration.js gui/static/collaboration.css
 gui/static/review.js gui/static/review-guide.js gui/static/studio.js gui/static/studio.css gui/static/cutout.ico

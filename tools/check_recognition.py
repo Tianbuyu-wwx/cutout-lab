@@ -104,7 +104,7 @@ def _results(cases, predictions, digest):
     return outcomes
 
 
-def evaluate(manifest, current, baseline=None):
+def evaluate(manifest, current, baseline=None, *, v2=False):
     cases = unique(manifest["cases"])
     mode = manifest["mode"]
     if mode not in ("regression", "blind", "stress"):
@@ -114,8 +114,12 @@ def evaluate(manifest, current, baseline=None):
             raise ValueError("未知身份分组")
         for field in ("query", "item", "category"):
             label(row[field])
+    if v2 and mode != "blind":
+        raise ValueError("v2.0 独立验收只接收 blind 清单")
     if mode == "blind":
         verify_blind(manifest, cases)
+        if v2 and len({row["query"] for row in cases.values()}) != len(cases):
+            raise ValueError("盲测查询内容摘要重复")
     if mode == "regression" and baseline is None:
         raise ValueError("回归需要冻结的基线预测")
     digest = fingerprint(manifest)
@@ -155,8 +159,11 @@ def evaluate(manifest, current, baseline=None):
         for group in ("known", "outside"):
             if data.get(group, {}).get("total", 0) < 100:
                 report["failures"].append(f"{group} 物品不足100件")
-        if data.get("known", {}).get("correct_rate", 0) < .70:
-            report["failures"].append("库内正确推荐率低于70%")
+        threshold = 90 if v2 else 70
+        report["required_percent"] = threshold
+        known = data.get("known", {})
+        if not known or known["correct"] * 100 < threshold * known["total"]:
+            report["failures"].append(f"库内正确推荐率低于{threshold}%")
     report["passed"] = not report["failures"]
     return report
 
@@ -166,13 +173,15 @@ def main(argv=None):
     cli.add_argument("manifest", type=Path)
     cli.add_argument("current", type=Path)
     cli.add_argument("--baseline", type=Path)
+    cli.add_argument("--v2", action="store_true", help="按 v2.0 要求检查独立盲测，库内至少 90%%")
     args = cli.parse_args(argv)
 
     def read(path):
         return json.loads(path.read_text("utf-8-sig"))
 
     try:
-        report = evaluate(read(args.manifest), read(args.current), read(args.baseline) if args.baseline else None)
+        report = evaluate(read(args.manifest), read(args.current), read(args.baseline) if args.baseline else None,
+                          v2=args.v2)
     except (ValueError, TypeError, KeyError, OSError) as exc:
         cli.error(str(exc))
     print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -82,6 +82,28 @@ class LibraryFlow(unittest.TestCase):
             ("new", dict(name="鱼乙", png=buf.getvalue()))], store.snapshot()["revision"])["results"][0]
 
 
+    def test_recheck_only_suggests_and_obeys_cache_clear_(self):
+        import library_recheck
+        import title_evidence
+        row = dict(self.rows[0], 名称="草鱼", 名称来源="OCR 字形复读", 原始标题="草",
+                   尺寸="2-4", 标签页="基础信息", 疑点=[], 原图摘要="f"*64, 学名="")
+        dataset.save([row], [], backup_first=False, import_id=uuid4().hex)
+        self.setup_gallery()
+        before = self.snapshot()
+        agent = title_evidence.Originals
+        h = dict(title="草", number="001", size="2-4", category="鱼", sha="f"*64, glyph={})
+        with patch.object(agent, "inspect", return_value=h), patch.object(title_evidence, "usable", return_value=True), \
+                patch.object(title_evidence, "contradicts", return_value=False), \
+                patch.object(library_recheck, "original", return_value=library_recheck.Reading("草鱼", "草")):
+            q = self.post("library/search", ids=["a"])["results"][0]
+            self.assertEqual(q["status"], "candidate")
+            self.assertTrue(q["spatial_check"])
+            self.assertFalse(proofdata.load_corr())
+            self.assertEqual(self.snapshot(), before)
+            with patch.object(library_recheck, "clear_cache") as clear:
+                self.post("library/clear-cache")
+                clear.assert_called_once()
+
     def test_busy_query_does_not_start_concurrent_work_or_change_selection(self):
         before=self.snapshot()
         with app.ON_DEMAND:
