@@ -13,6 +13,7 @@ from PIL import Image
 import dataset
 import field_evidence
 import mask_edit
+import icon_repair
 import proofdata
 import originals
 from gui import field_api, review_api
@@ -51,6 +52,62 @@ def aligned(raw,rec,size):
         if original.width*original.height>32*1024*1024:
             raise ValueError("原图过大")
         return mask_edit.project(original.convert("RGB"),rec.get("cutout",{}),size)
+
+
+def companion_icons(raw,rec):
+    """Only verified pages already attached to this entry, with matching labels."""
+    identity=tuple(rec.get(key) for key in ("名称","编号","类别"))
+    if not all(isinstance(x,str) and x.strip() for x in identity) or not rec.get("原图摘要"):
+        return []
+    def same_scope(page):
+        for key,alias in (("游戏","game"),("版本","version"),("变体","variant")):
+            a,b=((r.get(key) or "",r.get(alias) or "") for r in (rec,page))
+            if (any(x and y and x!=y for x,y in (a,b)) or (a[0] or a[1])!=(b[0] or b[1])):
+                return False
+        return True
+    seen={rec["原图摘要"]}
+    views=[]
+    for page in (rec.get("证据页") or [])[:16]:
+        if not isinstance(page,dict) or tuple(page.get(k) for k in ("名称","编号","类别"))!=identity:
+            continue
+        if not same_scope(page):
+            continue
+        digest=page.get("原图摘要")
+        name=page.get("图标")
+        if not isinstance(digest,str) or not digest or digest in seen or not dataset.is_icon_name(name):
+            continue
+        path=dataset.DATA/name
+        if path.is_symlink() or path.name==rec.get("图标"):
+            continue
+        try:
+            if hashlib.sha256(field_evidence.read_bytes(page,raw["details"])).hexdigest()!=digest:
+                continue
+            with Image.open(path) as image:
+                if image.format!="PNG" or max(image.size)>1024:
+                    continue
+                views.append(image.convert("RGBA"))
+                seen.add(digest)
+        except (OSError,ValueError,TypeError,Image.DecompressionBombError):
+            continue
+        if len(views)==4:
+            break
+    return views
+
+
+def proposal(raw,rec,icon,code):
+    meta=rec.get("cutout") or {}
+    if code=="multi":
+        source=aligned(raw,rec,icon.size)
+        outcome=icon_repair.consensus(icon,companion_icons(raw,rec),source,
+                                      (meta.get("geometry") or {}).get("placed"))
+        if not outcome:
+            raise ValueError("可用帧不足、姿态差异过大或没有一致的局部修复证据。已保留单帧。")
+        image,count,box,pixels=outcome
+        return image,dict(why=f"{count+1} 帧局部对照",box=box,pixels=pixels)
+    notes,choices=icon_repair.inspect(icon,meta)
+    if not isinstance(code,str) or code not in choices:
+        raise ValueError("当前图标没有这一项返修建议")
+    return choices[code],next(row for row in notes if row.get("proposal")==code)
 
 
 def publish(raw,rec,icon,data,undo=False):
@@ -104,9 +161,23 @@ def register(app,compute,tpl,exclusive,invalidate):
                         layer=png_data(aligned(raw,rec,icon.size))
                     except (OSError,ValueError,TypeError,KeyError):
                         layer=None
+                    notes,_=icon_repair.inspect(icon,meta)
                     return jsonify(icon=png_data(icon),source=layer,risks=mask_edit.risks(icon),
+                                   diagnostics=notes,multi=bool(layer and max(icon.size)<=1024 and len(rec.get("证据页") or [])>=3),
                                    trace=meta.get("trace"),coverage=meta.get("contrast_coverage"),
                                    undo=bool(rec.get("mask_edit")))
+                if op=="plan":
+                    code=data.get("code")
+                    result,info=proposal(raw,rec,icon,code)
+                    field_api.active(data)
+                    last.clear()
+                    last.update(id=data["id"],rev=data["rev"],batch=data["batch"],token=uuid4().hex,
+                                plan=result,code=code)
+                    changes=np.any(np.asarray(result)!=np.asarray(icon),axis=2)
+                    first=int(np.argmax(changes))
+                    y,x=divmod(first,icon.width)
+                    return jsonify(icon=png_data(result),info=info,token=last["token"],
+                                   changed=int(changes.sum()),focus=[x,y])
                 if op=="undo":
                     publish(raw,rec,None,data,True)
                     last.clear()
@@ -117,8 +188,20 @@ def register(app,compute,tpl,exclusive,invalidate):
                     strokes=data.get("strokes",[])
                     if not isinstance(strokes,list) or not all(isinstance(s,dict) for s in strokes):
                         raise ValueError("笔迹无效")
+                    base=icon
+                    if any(s.get("mode")=="repair" for s in strokes):
+                        if (len(strokes)>100 or strokes[0].get("mode")!="repair" or "plan" not in last or
+                                (last["token"],last["id"],last["batch"],last["rev"],last["code"])!=(
+                                    data.get("token"),data["id"],data["batch"],data["rev"],strokes[0].get("code"))):
+                            raise RuntimeError("返修预览已失效，请重新生成")
+                        base=last["plan"]
+                        if op=="apply":
+                            fresh,_=proposal(raw,rec,icon,last["code"])
+                            if fresh.tobytes()!=base.tobytes():
+                                raise RuntimeError("来源或候选已变化，请重新生成")
+                        strokes=strokes[1:]
                     if any(s.get("mode")=="replace" for s in strokes):
-                        if not last or (last["token"],last["id"],last["batch"],last["rev"])!=(
+                        if "mask" not in last or (last["token"],last["id"],last["batch"],last["rev"])!=(
                                data.get("token"),data["id"],data["batch"],data["rev"]):
                             raise RuntimeError("候选蒙版已失效，请重新获取")
                         candidate=last["mask"]
@@ -129,7 +212,7 @@ def register(app,compute,tpl,exclusive,invalidate):
                         except (OSError,ValueError):
                             if any(s.get("mode")!="soften" for s in strokes):
                                 raise ValueError("无法核验原图，不能恢复或替换蒙版")
-                    result=mask_edit.render(icon,strokes,source=source,candidate=candidate,
+                    result=mask_edit.render(base,strokes,source=source,candidate=candidate,
                                             footprint=meta.get("geometry",{}).get("placed"))
                     changed=int(np.count_nonzero(np.any(np.asarray(result)!=np.asarray(icon),axis=2)))
                     if op=="preview":
@@ -164,6 +247,7 @@ def register(app,compute,tpl,exclusive,invalidate):
                 plane=Image.new("L",source_size)
                 plane.paste(Image.fromarray(np.rint(alpha*255).astype("uint8")),(l,t))
                 projected=mask_edit.project(plane,meta,icon.size)
+                last.clear()
                 last.update(id=data["id"],rev=data["rev"],batch=data["batch"],token=uuid4().hex,mask=projected)
                 return jsonify(mask=png_data(projected),token=last["token"],ms=other.get("total_ms"))
         except RuntimeError as exc:

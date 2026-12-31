@@ -25,3 +25,15 @@
 .maskCompare img{width:100%;max-height:140px;object-fit:contain;margin-top:8px}
 @media(max-width:1080px){.imageFoot #imageMeta{display:none}}
 @media(max-width:820px){.maskEditor section{grid-template-columns:1fr 245px}}
+
+.maskRepairs{font-size:13px}
+.maskRepairs summary{color:var(--ac);font-weight:600;cursor:pointer}
+.repairList{display:grid;gap:8px;margin:8px 0;color:var(--mut)}
+.repairList small{display:block;font-size:12px;line-height:1.5;margin-top:3px}
+.repairList button{width:100%;text-align:left}
+.maskStage.paired{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.maskStage.paired::after{content:"左侧为原图标　右侧为预览";position:absolute;bottom:8px;padding:5px 9px;border-radius:5px;background:#13181dda;color:white;font-size:12px;pointer-events:none}
+.maskStage.paired img,.maskStage.paired canvas{width:100%;height:auto}
+.repairZoom:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}
+.repairZoom figure{min-width:0;margin:0;text-align:center;color:var(--mut);font-size:12px}
+.repairZoom canvas{width:100%;cursor:default;border-radius:5px;image-rendering:pixelated;background:repeating-conic-gradient(#adb5bd 0 25%,#dde4ed 0 50%) 0 0/16px 16px}

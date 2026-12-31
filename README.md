@@ -9,6 +9,8 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
+**[v1.13.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.13.0)** 校对页的[蒙版笔](docs/使用手册.md#图标检查与返修)能标出图标疑点，预览返修方案。放大第一处变化、并排看完整图标，确定后保存为新版本。
+
 **[v1.12.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.12.0)** [录屏选帧](docs/使用手册.md#录屏分组与进度)可按相邻标题归组，优先回看遮挡和疑似缺页。画面不理想可以换帧。停止后可续扫，关闭前可保存选帧进度。
 
 **[v1.11.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.11.0)** 处理完一批截图，打开[审核中心](docs/使用手册.md#审核中心)。可以直接核名、查看科普末行或并排检查图标和蒙版。引导审核按条目去重，之后能继续上次的位置。

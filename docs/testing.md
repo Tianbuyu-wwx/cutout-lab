@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.13.0 图标检查与返修
+
+- `test_icon_repair` 以合成真值检查白色、蓝色固有纹理、细肢、空洞及零散小块。使用三帧互补缺陷与已对齐单帧对照，检查辅助视图重复、位移过大、原图不支持和选区外变化。
+- `test_mask_edit` 验证建议只读、候选过期、来源变化、同图异号与撤销。`tests/verify_icon_repairs.py` 用临时数据在 Edge 中预览及保存，再回到上一版。
+- 真实数据分别统计诊断提示数、方案数和人工认定的损伤。已知位置的人工挖孔只验证缺口恢复，不代表免修率。
+
 ## v1.12.0 录屏分组和恢复
 
 - `node --test tests/recording.test.cjs` 覆盖标题和编号差异、滚动页、重复访问、通知、文字清晰度、短停复核中断以及进度文件的字段和边界。

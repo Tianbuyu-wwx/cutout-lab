@@ -135,6 +135,73 @@ class MaskApiTests(unittest.TestCase):
         self.assertEqual(self.cards(),start)
         self.assertEqual((self.data/"icon.png").read_bytes(),self.previous)
 
+    def test_suggested_fleck_is_a_preview_and_revision_checked_undo(self):
+        image=Image.new("RGBA",(64,64))
+        image.paste((200,80,35,255),(12,12,52,52))
+        image.putpixel((2,3),(255,255,255,255))
+        image.save(self.data/"icon.png")
+        self.key=self.keys()
+        before=self.cards()
+        notes=self.post("open")["diagnostics"]
+        self.assertTrue(any(row.get("proposal")=="dust" for row in notes))
+        self.post("plan",400,code="unknown")
+        result=self.post("plan",code="dust")
+        strokes=[dict(mode="repair",code="dust")]
+        self.assertEqual(result["changed"],1)
+        self.assertEqual(self.post("preview",token=result["token"],strokes=strokes)["changed"],1)
+        self.assertEqual(self.cards(),before)
+        self.post("apply",409,token="invalid",strokes=strokes)
+        self.post("apply",409,token=result["token"],strokes=[dict(mode="repair",code="blue")])
+        fresh=self.post("plan",code="dust")
+        self.post("apply",409,token=result["token"],strokes=strokes)
+        self.post("apply",token=fresh["token"],strokes=strokes)
+        self.assertEqual(self.cards()[1],before[1])
+        self.key=self.keys()
+        self.post("undo")
+        self.assertEqual(self.cards(),before)
+
+    def test_consensus_checks_page_identity_source_and_saved_version(self):
+        raw=dataset.load()
+        row=raw["details"][0]
+        row.update(编号="021",类别="物品")
+        frames=[]
+        for n,shift in enumerate([0,-1,2]):
+            img=Image.new("RGBA",(64,64))
+            img.paste((185,85,40,255),(8+shift,8,56+shift,56))
+            source=self.data.parent/f"raw-{n}.png"
+            img.convert("RGB").save(source)
+            name=f"item-{n}.png"
+            if not n:
+                img.paste((0,0,0,0),(24,24,27,27))
+            img.save(self.data/name)
+            frames.append(dict(row,图标=name,源文件=source.name,源文件路径=str(source),
+                               原图摘要=hashlib.sha256(source.read_bytes()).hexdigest()))
+        row.update(frames[0])
+        row["证据页"]=frames
+        dataset.save(raw["details"],[],import_id=raw["meta"]["import_id"])
+        self.key=self.keys()
+        self.assertTrue(self.post("open")["multi"])
+        plan=self.post("plan",code="multi")
+        self.assertEqual(plan["changed"],9)
+        start=self.cards()
+        Path(frames[1]["源文件路径"]).write_bytes(b"changed")
+        self.post("apply",400,token=plan["token"],strokes=[dict(mode="repair",code="multi")])
+        self.assertEqual(start,self.cards())
+        self.post("plan",400,code="multi")
+        # A matching icon of a different number is not evidence, even with
+        # a verified source and a near-identical outline.
+        Image.open(self.data/frames[1]["图标"]).convert("RGB").save(frames[1]["源文件路径"])
+        for extra in (dict(游戏="另一游戏"),dict(version="另版"),dict(变体="小")):
+            frames[1].update(extra)
+            dataset.save(raw["details"],[],import_id=raw["meta"]["import_id"])
+            self.key=self.keys()
+            self.post("plan",400,code="multi")
+            del frames[1][next(iter(extra))]
+        frames[1]["编号"]="023"
+        dataset.save(raw["details"],[],import_id=raw["meta"]["import_id"])
+        self.key=self.keys()
+        self.post("plan",400,code="multi")
+
     def test_failed_publish_old_index_and_png_survive(self):
         index=(self.data/"_raw.json").read_bytes()
         with patch.object(dataset,"save",side_effect=OSError("disk full")):

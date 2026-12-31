@@ -8,8 +8,19 @@ async function openMaskEditor(record,call,refresh,message){
   modal.innerHTML=`
     <header><strong>蒙版笔</strong><span class="maskName"></span><button id="maskCancel">关闭</button></header>
     <section>
-      <div class="maskStage"><canvas aria-label="直接修改透明度"></canvas></div>
+      <div class="maskStage"><img class="repairBefore" hidden alt="返修前"><canvas aria-label="直接修改透明度"></canvas></div>
       <aside>
+        <details class="maskRepairs" open>
+          <summary>图标检查与返修</summary>
+          <div class="repairList"></div>
+          <div class="repairZoom" hidden>
+            <figure><canvas width="120" height="104"></canvas><figcaption>返修前 · 局部</figcaption></figure>
+            <figure><canvas width="120" height="104"></canvas><figcaption>候选 · 局部</figcaption></figure>
+          </div>
+          <button id="repairPair" hidden>并排对照</button>
+        </details>
+        <div class="maskBar"><button id="maskUndo">撤销一笔</button><button id="maskRedo">重做</button><button id="maskBase">底色</button></div>
+        <button id="maskRevert" hidden>撤销上次蒙版保存</button>
         <div class="maskModes">
           <button data-tool="erase">擦除</button><button data-tool="add">恢复</button>
           <button data-tool="soften">柔化</button><button data-tool="color">去杂色</button>
@@ -19,7 +30,6 @@ async function openMaskEditor(record,call,refresh,message){
           <label>硬度 <input id="brushHardness" type="range" min="0" max="100" value="80"><output></output></label>
           <label>强度 <input id="brushStrength" type="range" min="1" max="100" value="100"><output></output></label>
         </div>
-        <div class="maskBar"><button id="maskUndo">撤销一笔</button><button id="maskRedo">重做</button><button id="maskBase">底色</button></div>
         <div class="maskBar"><button id="maskShow">原图</button><button id="maskAlpha">透明度</button><button id="maskCompare">修改前</button></div>
         <p class="maskTip"></p>
         <details class="maskCompare"><summary>从其他模型局部替换</summary>
@@ -29,7 +39,6 @@ async function openMaskEditor(record,call,refresh,message){
           <img hidden alt="候选蒙版">
         </details>
         <details class="maskTrace"><summary>裁框和边缘记录</summary><p></p></details>
-        <button id="maskRevert" hidden>撤销上次蒙版保存</button>
       </aside>
     </section>
     <footer><span id="maskReport" role="status"></span><button id="maskSave" class="primary" disabled>保存为新版本</button></footer>`;
@@ -39,7 +48,7 @@ async function openMaskEditor(record,call,refresh,message){
   };
   get('.maskName').textContent=record.name;
   const before=await image(data.icon),original=data.source&&await image(data.source);
-  const canvas=get('canvas'),cx=canvas.getContext('2d',{willReadFrequently:true});
+  const canvas=get('.maskStage canvas'),cx=canvas.getContext('2d',{willReadFrequently:true});
   canvas.width=before.width;canvas.height=before.height;
   const knobs=get('.maskOptions');
   for(const slider of knobs.querySelectorAll('input')){
@@ -49,6 +58,53 @@ async function openMaskEditor(record,call,refresh,message){
   const report=t=>get('#maskReport').textContent=t;
   const notes={add:'恢复原图颜色和不透明度，范围限定在已对齐的主体裁框内。',erase:'拖动画笔擦去多余背景，松开后预览。',soften:'只柔化涂过的边缘，保留原有半透明区域。',color:'仅修整稳定背景旁的边缘颜色，不改变透明度。',replace:'拖动选择矩形，松开后预览局部替换。'};
   const strokes=[],redo=[];
+  const plans=get('.repairList'),pair=get('#repairPair'),stage=get('.maskStage');
+  get('.repairBefore').src=before.src;
+  let highlight=null;
+  const zoom=get('.repairZoom');
+  function detail(edited,[x,y]){
+    for(const [i,canvas] of [...zoom.querySelectorAll('canvas')].entries()){
+      const context=canvas.getContext('2d');
+      context.clearRect(0,0,canvas.width,canvas.height);
+      context.imageSmoothingEnabled=false;
+      const W=30,H=26;
+      context.drawImage(i?edited:before,Math.floor(x-W/2),Math.floor(y-H/2),W,H,0,0,canvas.width,canvas.height);
+    }
+  }
+  const diagnostics=data.diagnostics.slice();
+  if(data.multi)diagnostics.push({why:'多帧局部修复 · 试验',advice:'限已有来源页。只在位置与原图颜色吻合时尝试修补。',proposal:'multi'});
+  for(const note of diagnostics){
+    const block=document.createElement('div');
+    const action=document.createElement('button'),hint=document.createElement('small');
+    action.textContent=note.proposal?'预览 · '+note.why:'定位 · '+note.why;
+    hint.textContent=note.advice;
+    if(note.proposal)action.dataset.plan=note.proposal;
+    action.onclick=()=>run(async()=>{
+      if(!note.proposal){
+        highlight=note.box;marked=true;display='result';report(note.advice);
+        return;
+      }
+      if(strokes.length)return;
+      report('正在比较像素…');
+      const result=await post('plan',{code:note.proposal});
+      const edited=await image(result.icon);
+      token=result.token;now=edited;changed=result.changed;
+      detail(edited,result.focus);
+      strokes.push({mode:'repair',code:note.proposal});redo.length=0;
+      mode='erase';display='result';marked=false;highlight=null;
+      get('.maskCompare img').hidden=true;
+      report(result.info.why+' · '+changed+' 个像素变化。可撤销，保存前请核对。');
+    });
+    block.append(action,hint);plans.append(block);
+  }
+  if(!diagnostics.length)plans.textContent='未发现明显异常，请核对细节。';
+  function sideBySide(value){
+    stage.classList.toggle('paired',value);
+    pair.setAttribute('aria-pressed',String(value));
+    get('.repairBefore').hidden=!value;
+    pair.textContent=value?'返回单图':'并排对照';
+  }
+  pair.onclick=()=>{display='result';marked=false;sideBySide(!stage.classList.contains('paired'));draw()};
   let mode='erase',display='result',now=before,stroke,token,busy=false,changed=0,base=0,marked=true;
   const trace=data.trace;
   const join=a=>a?.join('、')||'无';
@@ -69,7 +125,7 @@ async function openMaskEditor(record,call,refresh,message){
     }
     if(marked&&display==='result'&&!stroke){
       cx.strokeStyle='#f07a1b';cx.lineWidth=2;
-      for(const {box:[l,t,r,b]} of data.risks)cx.strokeRect(l-2,t-2,r-l+4,b-t+4);
+      for(const {box:[l,t,r,b]} of highlight?[{box:highlight}]:data.risks)cx.strokeRect(l-2,t-2,r-l+4,b-t+4);
     }
     if(stroke){
       cx.strokeStyle=mode==='erase'?'#e0524990':'#00ae9690';cx.lineJoin=cx.lineCap='round';
@@ -91,8 +147,13 @@ async function openMaskEditor(record,call,refresh,message){
     get('#maskRedo').disabled=!redo.length;
     get('#maskSave').disabled=!changed;
     get('#maskShow').disabled=!original;
-    get('#maskReplace').disabled=!token;
-    get('#maskPredict').disabled=!original||[...strokes,...redo].some(s=>s.mode==='replace');
+    for(const b of plans.querySelectorAll('[data-plan]'))b.disabled=!!strokes.length;
+    pair.hidden=!changed;
+    zoom.hidden=strokes.length!==1||strokes[0].mode!=='repair';
+    if(!changed)sideBySide(false);
+    const repairing=[...strokes,...redo].some(s=>s.mode==='repair');
+    get('#maskReplace').disabled=!token||repairing;
+    get('#maskPredict').disabled=!original||repairing||[...strokes,...redo].some(s=>s.mode==='replace');
     for(const b of modal.querySelectorAll('[data-tool]')){
       b.setAttribute('aria-pressed',String(mode===b.dataset.tool));
       b.disabled=!original&&['add','color'].includes(b.dataset.tool);
