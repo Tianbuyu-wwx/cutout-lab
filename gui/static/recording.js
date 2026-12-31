@@ -86,8 +86,10 @@
       $(id).disabled=lock||!seekable;
     $('recKeep').disabled=lock;
     $('recLoad').disabled=lock||!seekable;
-    $('recSave').hidden=!items.length||!seekable;
-    $('recSave').disabled=lock||!items.some(x=>inRange(x.ms));
+    const paused=canSaveScan();
+    $('recSave').hidden=(!items.length&&!paused)||!seekable;
+    $('recSave').disabled=lock||(!paused&&!items.some(x=>inRange(x.ms)));
+    $('recSave').textContent=paused?'保存暂停进度':'保存选帧进度';
     $('recIssue').disabled=lock;
     $('recScan').textContent=scanJob?.key===scanKey()?
       (scanJob.offset===scanJob.total?'继续核对画面':'继续分析（'+Math.floor(scanJob.offset/scanJob.total*100)+'%）'):
@@ -125,10 +127,12 @@
       box.type='checkbox';box.disabled=!!item.warning||!inRange(item.ms);box.checked=item.selected;box.id='recPick'+item.ms;
       label.htmlFor=box.id;
       info.textContent=!inRange(item.ms)?'范围外':item.warning?'疑似通知 · 暂停后手选':item.excluded?'已排除 · 可重选':item.manual?'手动保留':
-        item.brief?'科普 · 短停待核':(item.sample.page||'稳定')+' '+((item.to-item.from)/1000).toFixed(2)+' 秒';
+        item.brief?(item.sample.page||'图鉴')+' · 短停待核':(item.sample.page||'稳定')+' '+((item.to-item.from)/1000).toFixed(2)+' 秒';
       button.setAttribute('aria-label','回看 '+when.textContent);
       button.disabled=!seekable;
-      img.src=item.thumb;img.alt='';button.append(img);label.append(when,info);
+      if(item.warning)button.textContent='回看';
+      else {img.src=item.thumb;img.alt='';button.append(img);}
+      label.append(when,info);
       box.onchange=()=>{
         item.selected=box.checked;
         if(grouped){
@@ -265,6 +269,11 @@
     check(signal);
     return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',list)));
   }
+  const canSaveScan=()=>scanJob?.offset>0&&scanJob.key===scanKey();
+  const hash=async bytes=>hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)));
+  // Detect accidental changes to timing, choices or the pause cursor. The file
+  // is not a trusted source. Check the original recording and decode it again.
+  const seal=({seal,...data})=>hash(new TextEncoder().encode(JSON.stringify(data)));
   $('recSave').onclick=()=>run(async signal=>{
     const file=picker.files[0];
     const kept=items.filter(x=>inRange(x.ms));
@@ -273,7 +282,7 @@
     for(const x of kept){
       const frame={ms:x.ms,from:x.from??x.ms,to:x.to??x.ms,manual:!!x.manual,
         selected:!!x.selected,excluded:!!x.excluded,warning:!!x.warning,brief:!!x.brief};
-      if(x.alternative!==undefined&&inRange(x.alternative)&&!excludedTimes.has(x.alternative)){
+      if(grouped&&!x.warning&&x.alternative!==undefined&&inRange(x.alternative)&&!excludedTimes.has(x.alternative)){
         frame.alternative=x.alternative;frame.swapped=!!x.swapped;
       }
       if(x.manual){
@@ -288,13 +297,22 @@
       state.frames.push(frame);
     }
     state.source=await fingerprint(file,signal);check(signal);
+    if(canSaveScan()){
+      state.version=2;
+      state.scan=await S.checkpoint(scanJob,bytes=>{check(signal);return hash(bytes);});
+      state.seal=await seal(state);
+      check(signal);
+    }
     S.validateState(state,duration,file.size);
+    const blob=new Blob([JSON.stringify(state)],{type:'application/json'});
+    if(blob.size>256*1024)throw Error('进度过大，请缩小范围后再保存。');
     const link=document.createElement('a');
-    link.href=URL.createObjectURL(new Blob([JSON.stringify(state)],{type:'application/json'}));
+    link.href=URL.createObjectURL(blob);
     link.download='CutoutLab-选帧进度.json';
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-    notice('已请求保存 '+kept.length+' 张候选的时间点与选择。请保留原录屏和进度文件。');
+    notice(state.scan?'已请求保存暂停位置和现有选择。请确认进度文件下载完成，保留原录屏。':
+      '已请求保存 '+kept.length+' 张候选的时间点与选择。请保留原录屏和进度文件。');
   });
   $('recLoad').onclick=()=>{if(!blocked())$('recFile').click();};
   $('recFile').onchange=()=>{
@@ -309,6 +327,12 @@
       catch{throw Error('无法读取选帧进度，请检查文件。');}
       check(signal);
       S.validateState(state,duration,file.size);
+      if(state.scan){
+        if(!window.crypto?.subtle||state.seal!==await seal(state))throw Error('暂停进度内容已变化，未恢复。');
+        if(state.scan.museum&&Math.abs(video.videoWidth/video.videoHeight-16/9)>.02)
+          throw Error('图鉴分析需要 16∶9 录屏，未恢复。');
+      }
+      check(signal);
       const signature=await fingerprint(file,signal);check(signal);
       if(state.source!==signature)throw Error('录屏内容已变，未恢复。请打开保存进度时的原录屏。');
       const restored=[];
@@ -326,18 +350,30 @@
         check(signal);
         bytes+=manual?.size||0;
         if(bytes>maxBytes)throw Error('手选帧超过容量限制，未恢复。');
-        restored.push({ms,sample,digest,thumb:preview(),manual,warning,from:frame.from,to:frame.to,
+        restored.push({ms,sample,digest,thumb:warning?null:preview(),manual,warning,from:frame.from,to:frame.to,
           alternative:frame.alternative,swapped:frame.swapped,
           excluded:frame.excluded,brief:frame.brief,selected:!warning&&!frame.excluded&&frame.selected});
       }
+      let pending=null;
+      if(state.scan){
+        let count=0;
+        const total=state.scan.pages.length+(state.scan.active?.refs.length||0);
+        pending=await S.reopen(state,async ms=>{
+          showPhase('核对暂停画面 '+S.clock(ms),++count,total);
+          await seek(ms,signal);check(signal);
+          return read(ms);
+        },hash,entry=>verifyPage(entry,signal));
+      }
       check(signal);
-      grouped=museum.checked=state.grouped;mode();
+      grouped=state.grouped;museum.checked=state.scan?.museum??grouped;mode();
       from.value=String(state.start/1000);to.value=String(state.end/1000);
-      scanJob=null;items=restored;skipped=state.skipped;nextIssue=nextGap=0;
+      scanJob=pending?{...pending,key:scanKey()}:null;
+      items=restored;skipped=state.skipped;nextIssue=nextGap=0;
       excludedTimes.clear();
       for(const x of items)if(x.excluded)excludedTimes.add(x.ms);
       render();list.scrollTop=0;
-      notice('已恢复 '+items.length+' 张候选。请核对隐私和已加入的图片，避免重复导入。');
+      notice(pending?'已恢复暂停位置。点「'+$('recScan').textContent+'」接着查找，尚未加入图片。':
+        '已恢复 '+items.length+' 张候选。请核对隐私和已加入的图片，避免重复导入。');
     });
   };
   const scanKey=()=>[session,duration,from.valueAsNumber,to.valueAsNumber,museum.checked].join('|');
@@ -354,10 +390,19 @@
     try{
       await collect(job,layout,times,start,end,signal);
     }catch(error){
-      if(error.name!=='AbortError'&&scanJob===job)scanJob=null;
+      if(scanJob===job&&job.offset>0){
+        if(error.name==='AbortError')
+          throw Error('已停止。可继续分析或保存暂停进度，下次打开原录屏接着查找。');
+        throw Error(error.message+' 暂停位置已保留，可重试或保存进度。');
+      }
+      if(scanJob===job)scanJob=null;
       throw error;
     }
   });
+  async function verifyPage(entry,signal){
+    const digest=await capture(null);check(signal);
+    return {...entry,ms:entry.sample.ms,digest,thumb:entry.warning?null:preview(),selected:false};
+  }
   async function collect(job,layout,times,start,end,signal){
     const {groups}=job;
     let begin=performance.now();
@@ -392,8 +437,7 @@
       await seek(ms,signal);check(signal);
       const actual=read(ms);
       if(!S.same(entry.sample,actual))throw Error('时间定位不稳定，请暂停后手动保留画面。');
-      const digest=await capture(null);check(signal);
-      const verified={...entry,ms,digest,thumb:preview(),selected:false};
+      const verified=await verifyPage(entry,signal);
       job.verified.set(ms,verified);
       fresh.push(verified);
     }

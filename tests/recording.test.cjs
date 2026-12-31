@@ -109,7 +109,7 @@ test('long museum scans keep half-open bounds, hold continuity, and a hard cap',
 test('brief education holds need a matching midpoint and both readable endpoints',async()=>{
   const pair=[{tab:'edu'},{tab:'edu'}];
   const h=scanMuseum([...pair,{}, {}, ...pair]);
-  assert.deepEqual(h.brief,[[0,250,false],[1000,1250,false]]);
+  assert.deepEqual(h.brief,[[0,250,false,false],[500,750,false,true],[1000,1250,false,false]]);
   await h.checkBrief(async ms=>museum(ms,{tab:'edu',shift:ms===125?1:0}));
   assert.deepEqual(h.pages.map(p=>[p.sample.ms,p.brief]),[[1125,true]]);
   assert.deepEqual(h.skipped,[0,250,500,750]);
@@ -260,4 +260,106 @@ test('progress is bounded and refuses unordered, invalid, obstructed or out of r
   for(const o of [{warning:true},{excluded:true},{selected:'true'},{ms:2000},{digest:'x'},{ms:200},
                    {alternative:750,swapped:false},{alternative:1200,swapped:4},{swapped:true}])
     assert.throws(()=>check({frames:[{...frame,...o}]}));
+});
+
+test('a short basic page requires agreement of title, tab, body and midpoint, notifications stay blocked',async()=>{
+  const brief=()=>scanMuseum([{},{}]);
+  const ok=brief();
+  await ok.checkBrief(async ms=>museum(ms,{move:ms%19}));
+  assert.deepEqual(ok.pages.map(p=>[p.sample.page,p.sample.ms,p.warning]),[['基础',125,false]]);
+  assert.deepEqual(ok.skipped,[]);
+  for(const change of [{title:7},{tab:'edu'},{shift:2},{tab:'locked'}]){
+    const h=brief();
+    await h.checkBrief(async ms=>museum(ms,ms===125?change:{}));
+    assert.deepEqual(h.pages,[]);assert.deepEqual(h.skipped,[0,250]);
+  }
+  const blocked=brief();
+  await blocked.checkBrief(async ms=>{
+    const x=museum(ms);
+    if(ms===125)cover(x);
+    return x;
+  });
+  assert.equal(blocked.pages[0].warning,true);
+  const full=scanMuseum([...Array.from({length:132},(_,i)=>({title:Math.floor(i/2)%2*6})),{tab:'edu'},{tab:'edu'}]);
+  assert.equal(full.brief.length,65);
+  assert.equal(full.brief.at(-1)[3],false);
+});
+
+function cover(x){
+  for(let y=24;y<37;y++)for(let i=178;i<188;i++)x.rgba.fill(0,(y*s.width+i)*4,(y*s.width+i)*4+3);
+  return x;
+}
+const digest=async bytes=>require('node:crypto').createHash('sha256').update(bytes).digest('hex');
+function snapshot(scan,end){
+  return {version:2,duration:end,start:0,end,size:40,source:'1'.repeat(64),seal:'2'.repeat(64),
+    frames:[],skipped:[],grouped:false,scan:JSON.parse(JSON.stringify(scan))};
+}
+test('reopen at every stop, including transitions, ongoing holds, cooldown and short-page checks',async()=>{
+  const length=28,end=length*s.step;
+  for(const grouped of [false,true]){
+    const ticks=s.times(0,end,end,grouped);
+    const read=ms=>{
+      const i=Math.floor(ms/s.step);
+      if(!grouped)return frame(ms,i===8?{blank:true}:{title:Math.floor(i/5)*5,noise:1});
+      const tab=i<2||i>=12&&i<15?'edu':i===6?'records':'basic';
+      const x=museum(ms,{move:i%4*6,title:i<12?0:i<17?7:13,tab});
+      return i===3||i===15?cover(x):x;
+    };
+    const complete=async h=>{
+      for(const ms of ticks)if(ms>h.last)h.add(read(ms));
+      h.finish();
+      await h.checkBrief(read);
+      return JSON.parse(JSON.stringify(await s.checkpoint({groups:h,offset:length},digest)));
+    };
+    const baseline=await complete(new s.Holds(grouped));
+    const h=new s.Holds(grouped);
+    for(const [i,ms] of ticks.entries()){
+      h.add(read(ms));
+      const st=snapshot(await s.checkpoint({groups:h,offset:i+1},digest),end);
+      s.validateState(st,end,40);
+      assert.doesNotMatch(JSON.stringify(st),/rgba|blob:|data:image|thumbnail|科普|基础/);
+      let reads=0;
+      const obj=await s.reopen(st,m=>{reads++;return read(m)},digest);
+      assert.equal(obj.offset,i+1);assert.equal(obj.total,length);
+      assert.ok(reads<=h.pages.length+5);
+      assert.deepEqual(await complete(obj.groups),baseline);
+    }
+    for(const ready of [false,true]){
+      h.finish();
+      if(ready)await h.checkBrief(read);
+      const st=snapshot(await s.checkpoint({groups:h,offset:length},digest),end);
+      const obj=await s.reopen(st,read,digest);
+      assert.deepEqual(await complete(obj.groups),baseline);
+    }
+  }
+});
+test('reject corrupted or out of range scan progress before decoding or queueing',async()=>{
+  const h=new s.Holds(true);
+  for(let i=0;i<9;i++)h.add(museum(125+250*i,{title:i<5?0:6}));
+  const st=snapshot(await s.checkpoint({groups:h,offset:9},digest),3000);
+  for(const edit of [x=>x.offset=0,x=>x.offset=20,x=>x.skipped=[125],x=>x.pages[0].to=3125,
+    x=>x.pages[0].ms++,x=>x.pages[0].hash='bad',x=>x.active.refs.pop(),x=>x.active.best=0,
+    x=>x.blockedUntil=0,x=>x.truncated='false',x=>x.brief=[[125,375,false,false]]]){
+    const trial=JSON.parse(JSON.stringify(st));edit(trial.scan);
+    assert.throws(()=>s.validateState(trial,3000,40));
+    let reads=0;
+    await assert.rejects(s.reopen(trial,()=>{reads++},digest));
+    assert.equal(reads,0);
+  }
+  assert.throws(()=>s.validateState({...st,version:1},3000,40));
+  await assert.rejects(s.reopen(st,m=>museum(m,{move:4}),digest),/画面已变化/);
+  const before=JSON.stringify(st);
+  await assert.rejects(s.reopen(st,m=>{if(m>=1375)throw Error('cancel');return museum(m)},digest),/cancel/);
+  assert.equal(JSON.stringify(st),before);
+});
+test('long stationary page needs only retained points after reopening',async()=>{
+  const h=new s.Holds(true);
+  for(let i=0;i<120;i++)h.add(museum(125+i*250));
+  const st=snapshot(await s.checkpoint({groups:h,offset:120},digest),31000);
+  let reads=0;
+  const job=await s.reopen(st,m=>{reads++;return museum(m)},digest);
+  assert.ok(reads<=5);assert.equal(job.groups.active.count,120);
+  assert.equal(job.groups.last,29875);
+  job.groups.add(museum(30125));job.groups.finish();
+  assert.equal(job.groups.pages.length,1);
 });

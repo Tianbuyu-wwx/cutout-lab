@@ -63,3 +63,6 @@
 #recordingDialog .recItem:has(.recAlt) .recThumb{min-width:0;width:100%}
 .recAlt{grid-column:3}
 .recItem.recTarget{outline:2px solid var(--ac);outline-offset:-2px}
+
+#recordingDialog .recThumb:not(:has(img)){padding:10px 0;font-weight:600;color:var(--warn);background:var(--warnbg)}
+#recordingDialog .recThumb:not(:has(img)):hover{text-decoration:underline}

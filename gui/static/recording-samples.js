@@ -182,11 +182,13 @@ const RecordingSamples=(()=>{
     }
     async checkBrief(read){
       const accepted=new Set(),proposals=[];
-      for(const [from,to,recent] of this.brief){
+      // Existing education stops retain priority if the list is almost full.
+      const priority=[...this.brief].sort((a,b)=>Number(a[3])-Number(b[3]));
+      for(const [from,to,recent,basic] of priority){
         if(this.pages.length+proposals.length>=this.cap){this.truncated=true;break;}
         const sample=await read(Math.floor((from+to)/2));
-        if(museumPage(sample)!=='科普')continue;
-        sample.page='科普';
+        sample.page=museumPage(sample);
+        if(sample.page!==(basic?'基础':'科普'))continue;
         const left=await read(from),right=await read(to);
         left.page=museumPage(left);right.page=museumPage(right);
         if(!samePage(left,right)||!samePage(left,sample)||!samePage(right,sample))continue;
@@ -207,8 +209,12 @@ const RecordingSamples=(()=>{
         // Only keep timestamps. A skipped run may contain rapid flips as well as scrolling.
         // A short stop after scrolling can contain the only readable last line.
         // Remember times only. Never nominate a page based on two frames alone.
-        if(this.museum&&a.count===2&&a.first.page==='科普'&&this.brief.length<64)
-          this.brief.push([a.first.ms,a.last.ms,a.first.obstructed||a.last.obstructed]);
+        if(this.museum&&a.count===2){
+          const basic=a.first.page==='基础';
+          // Reserve the original education budget even in a fast run of basic tabs.
+          if(this.brief.filter(pair=>pair[3]===basic).length<64)
+            this.brief.push([a.first.ms,a.last.ms,a.first.obstructed||a.last.obstructed,basic]);
+        }
         this.skipped.push(a.first.ms);
         if(a.count>1)this.skipped.push(a.last.ms);
         return;
@@ -219,6 +225,120 @@ const RecordingSamples=(()=>{
       this.pages.push({sample,from:a.first.ms,to:a.last.ms,warning:a.risk>0,
         alternative:other?.sample.ms,improved:sample!==a.best});
     }
+  }
+  // A pause records no video pixels. Only the retained samples need decoding
+  // again (at most one per finished hold and five for the current hold).
+  async function checkpoint(job,digest){
+    const h=job.groups;
+    const pages=[];
+    for(const p of h.pages){
+      pages.push({from:p.from,to:p.to,ms:p.sample.ms,warning:p.warning,alternative:p.alternative,
+        brief:!!p.brief,improved:!!p.improved,hash:await digest(p.sample.rgba)});
+    }
+    let active=null;
+    const a=h.active;
+    if(a){
+      const points=[...new Set([a.first,a.last,a.best,a.sharp?.sample,a.second?.sample].filter(Boolean))];
+      const refs=[];
+      for(const x of points.sort((x,y)=>x.ms-y.ms))
+        refs.push({ms:x.ms,obstructed:!!x.obstructed,hash:await digest(x.rgba)});
+      active={refs,best:a.best?.ms,sharp:a.sharp?.sample.ms,second:a.second?.sample.ms,
+        risk:a.risk,previousBlocked:!!a.previousBlocked};
+    }
+    return {museum:h.museum,offset:job.offset,truncated:h.truncated,blockedUntil:h.blockedUntil,
+      skipped:[...h.skipped],brief:h.brief.map(b=>[...b]),pages,active};
+  }
+  function checkScan(state){
+    const need=ok=>{if(!ok)throw Error('暂停位置无效，请核对选区和进度文件。');};
+    const s=state.scan;
+    const bool=x=>typeof x==='boolean';
+    const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+    need(s&&bool(s.museum)&&bool(s.truncated)&&hash(state.seal));
+    const ticks=times(state.start,state.end,state.duration,s.museum);
+    need(Number.isInteger(s.offset)&&s.offset>=1&&s.offset<=ticks.length);
+    const last=ticks[s.offset-1],first=ticks[0];
+    const tick=n=>Number.isInteger(n)&&n>=first&&n<=last&&(n-first)%step===0;
+    need(s.blockedUntil===-1||(s.museum&&tick(s.blockedUntil-750)));
+    const cap=s.museum?museumItems:maxItems;
+    need(Array.isArray(s.pages)&&s.pages.length<=cap&&Array.isArray(s.skipped)&&s.skipped.length<=s.offset);
+    let end=-1;
+    const used=new Set();
+    for(const p of s.pages){
+      need(p&&tick(p.from)&&tick(p.to)&&end<p.from&&p.from<p.ms&&p.ms<p.to&&hash(p.hash)&&
+        bool(p.warning)&&bool(p.brief)&&bool(p.improved));
+      if(p.brief)need(s.museum&&p.to-p.from===step&&p.ms===p.from+step/2&&p.alternative===undefined);
+      else need(tick(p.ms));
+      if(p.alternative!==undefined)need(s.museum&&!p.warning&&tick(p.alternative)&&
+        p.alternative>p.from&&p.alternative<p.to&&p.alternative!==p.ms);
+      for(let ms=p.from;ms<=p.to;ms+=step)used.add(ms);
+      end=p.to;
+    }
+    let prev=-1;
+    for(const ms of s.skipped){
+      need(tick(ms)&&ms>prev&&!used.has(ms));
+      prev=ms;
+    }
+    need(Array.isArray(s.brief)&&s.brief.length<=(s.museum?128:0));
+    const skipped=new Set(s.skipped);
+    let edge=-1;
+    for(const pair of s.brief){
+      need(Array.isArray(pair)&&pair.length===4&&pair[0]>edge&&pair[1]===pair[0]+step&&
+        skipped.has(pair[0])&&skipped.has(pair[1])&&bool(pair[2])&&bool(pair[3]));
+      edge=pair[1];
+    }
+    const a=s.active;
+    if(a!==null){
+      need(a&&Array.isArray(a.refs)&&a.refs.length>=1&&a.refs.length<=5&&bool(a.previousBlocked));
+      const refs=new Set();
+      let pos=Math.max(prev,end);
+      for(const r of a.refs){
+        need(r&&tick(r.ms)&&r.ms>pos&&hash(r.hash)&&bool(r.obstructed));
+        pos=r.ms;refs.add(pos);
+      }
+      need(pos===last);
+      const start=a.refs[0].ms;
+      const interior=ms=>refs.has(ms)&&ms>start&&ms<last;
+      if(last-start>=2*step)need(interior(a.best)&&[0,1,2].includes(a.risk));
+      else need(a.best===undefined&&a.risk===undefined);
+      if(a.sharp!==undefined)need(s.museum&&interior(a.sharp)&&a.risk===0);
+      if(a.second!==undefined)need(a.sharp!==undefined&&interior(a.second)&&a.sharp!==a.second);
+    }
+    return ticks;
+  }
+  async function reopen(state,read,digest,verify){
+    const ticks=checkScan(state),s=state.scan;
+    const h=new Holds(s.museum);
+    h.truncated=s.truncated;h.blockedUntil=s.blockedUntil;h.last=ticks[s.offset-1];
+    h.skipped=s.skipped.slice();h.brief=s.brief.map(pair=>pair.slice());
+    async function sample(ref){
+      const x=await read(ref.ms);
+      if(x.ms!==ref.ms||await digest(x.rgba)!==ref.hash)
+        throw Error(clock(ref.ms)+' 暂停画面已变化，未恢复。');
+      if(h.museum){
+        x.page=museumPage(x);
+        x.obstructed=!!ref.obstructed||obstructed(x);
+      }
+      if(h.museum?!x.page:!x.usable)throw Error('无法核实暂停时的画面，未恢复。');
+      return x;
+    }
+    const verified=new Map();
+    for(const p of s.pages){
+      const x=await sample(p);
+      const entry={sample:x,from:p.from,to:p.to,warning:p.warning||!!x.obstructed,
+        alternative:p.alternative,brief:p.brief,improved:p.improved};
+      h.pages.push(entry);
+      if(verify)verified.set(x.ms,await verify(entry));
+    }
+    const a=s.active;
+    if(a){
+      const refs=new Map();
+      for(const r of a.refs)refs.set(r.ms,await sample(r));
+      const first=refs.get(a.refs[0].ms),last=refs.get(h.last);
+      const ranked=ms=>ms===undefined?undefined:{sample:refs.get(ms),score:textFocus(refs.get(ms))};
+      h.active={first,last,count:(h.last-first.ms)/step+1,best:refs.get(a.best)||null,risk:a.risk,
+        sharp:ranked(a.sharp),second:ranked(a.second),previousBlocked:a.previousBlocked};
+    }
+    return {groups:h,offset:s.offset,total:ticks.length,verified};
   }
   function gaps(stamps){
     const blocks=[];
@@ -233,11 +353,13 @@ const RecordingSamples=(()=>{
     const invalid=()=>{throw Error('选帧进度无效或录屏不匹配，未恢复。');};
     const bool=x=>typeof x==='boolean';
     const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-    if(!data||data.version!==1||data.duration!==duration||data.size!==size||!bool(data.grouped)||
+    if(!data||![1,2].includes(data.version)||data.duration!==duration||data.size!==size||!bool(data.grouped)||
        !digest(data.source)||!Number.isSafeInteger(data.start)||!Number.isSafeInteger(data.end)||
        data.start<0||data.start>=data.end||data.end>duration||!Array.isArray(data.frames)||
-       !data.frames.length||data.frames.length>museumItems||
+       (!data.frames.length&&data.version===1)||data.frames.length>museumItems||
        !Array.isArray(data.skipped)||data.skipped.length>museumLimit/step)invalid();
+    if(data.version===2)checkScan(data);
+    else if(data.scan!==undefined||data.seal!==undefined)invalid();
     const inside=ms=>Number.isSafeInteger(ms)&&data.start<=ms&&ms<data.end;
     let last=-1;
     for(const ms of data.skipped){
@@ -280,6 +402,6 @@ const RecordingSamples=(()=>{
     if(files.length)yield files;
   }
   return {width,height,step,limit,maxItems,museumLimit,museumItems,museumPage,samePage,sameHeading,groupPages,textFocus,obstructed,clock,times,describe,same,gaps,Holds,
-    groupSize,maxBytes,batches,validateState};
+    groupSize,maxBytes,batches,validateState,checkpoint,reopen};
 })();
 if(typeof module!=='undefined')module.exports=RecordingSamples;

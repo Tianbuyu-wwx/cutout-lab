@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v2.0.2 录屏续扫与短停复查
+
+- `node --test tests/recording.test.cjs` 逐点中断普通模式与万象馆模式，对照连续扫描的时间、清晰帧、备选、遮挡、短停、漏选和分组依据。覆盖长停、损坏进度、换图、越界和复查中断。
+- `python tests/verify_recording_ui.py --app <解压后的app目录> --mp4` 使用本机 Edge、Playwright、Pillow 和 ffmpeg，验证保存未完成的分析、重开拒绝损坏文件、按原选区继续、遮挡禁选和分批中断。省略 `--mp4` 可测 WebM。
+- 整段实测要核对恢复前后的录屏、时间点、分组、勾选、已加入的图片和未导入的风险项。首次扫描与人工补选分开报告。将旧素材截短到两个采样点只作压力测试，不能用于证明独立快翻录屏的召回率。
+
 ## v2.0.1 素材库复核
 
 `test_library_recheck.py` 检查字表缺字、彩色和高对比度读数冲突、全图变更、同编号同尺寸、短名称、近色轮廓、多页冲突、纯色换色和低置信度。配合 `test_library_workflow.py` 检查真实检索接口、缓存清理和未写入状态。运行 `python -m unittest discover -s tests -p "test_library*.py"`。

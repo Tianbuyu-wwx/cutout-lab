@@ -324,6 +324,44 @@ def exercise_museum(browser, url, root, mp4, screens):
     page.locator("#recFrom").fill("0")
     page.locator("#recFrom").blur()
     expect(page.locator("#recScan")).to_contain_text("继续分析")
+    # Save an incomplete analysis even before the first candidate list is shown.
+    import json
+    paused=root/"pause.json"
+    q=page.locator
+    expect(q("#recSave")).to_be_enabled()
+    expect(q("#recSave")).to_have_text("保存暂停进度")
+    with page.expect_download() as transfer:
+        q("#recSave").click()
+    transfer.value.save_as(paused)
+    state=json.loads(paused.read_bytes())
+    assert state["version"]==2 and state["frames"]==[] and state["scan"]["active"]
+    assert state["scan"]["offset"]==11
+    assert all(k not in paused.read_text("utf8") for k in ("mock","rgba","blob:","image/","thumb","file:"))
+    initial=page.request.get(url+"/api/images").json()
+    q("#recClose").click()
+    page.reload()
+    with page.expect_file_chooser() as picker:
+        q("#recordingOpen").click()
+    picker.value.set_files(clip_path)
+    expect(q("#recLoad")).to_be_enabled()
+    altered=root/"edited.json"
+    state["scan"]["offset"]=100000
+    altered.write_text(json.dumps(state),"utf8")
+    q("#recFile").set_input_files(altered)
+    expect(q("#recStatus")).to_contain_text("暂停位置无效")
+    state=json.loads(paused.read_bytes())
+    state["scan"]["pages"][0]["improved"]=not state["scan"]["pages"][0]["improved"]
+    altered.write_text(json.dumps(state),"utf8")
+    q("#recFile").set_input_files(altered)
+    expect(q("#recStatus")).to_contain_text("暂停进度内容已变化")
+    expect(q("#recScan")).not_to_contain_text("继续分析")
+    q("#recFile").set_input_files(paused)
+    expect(q("#recStatus")).to_contain_text("已恢复暂停位置")
+    expect(mode).to_be_checked()
+    expect(q("#recScan")).to_contain_text("继续分析")
+    expect(q(".recItem")).to_have_count(0)
+    assert page.request.get(url+"/api/images").json()==initial
+    print("PASS saved an interrupted scan, refused edit and reopened without queuing",flush=True)
     page.evaluate("""()=>{
         const v=document.getElementById('recVideo');
         v.addEventListener('seeked',()=>window.resumedAt=v.currentTime,{once:true});
@@ -337,6 +375,8 @@ def exercise_museum(browser, url, root, mp4, screens):
     warned=items.filter(has_text="疑似通知")
     expect(warned).to_have_count(1)
     expect(warned.locator("input")).to_be_disabled()
+    expect(warned.locator("img")).to_have_count(0)
+    expect(warned.locator(".recThumb")).to_have_text("回看")
     expect(page.locator("#recAdd")).to_be_disabled()
     def queue():return page.request.get(url+"/api/images").json()
     before=len(queue())
@@ -496,6 +536,29 @@ def exercise_museum(browser, url, root, mp4, screens):
         assert len(attempts)==1 and len(queue())==total
         expect(page.locator("#count")).to_have_text(f"共 {total} 张",timeout=3000)
         page.unroute("**/api/upload",interrupt)
+    # A fully synthetic short-stop panel. Both tabs last two samples each.
+    # Reject a rapid tab change, and an unreadable stop.
+    short=root/("short.mp4" if mp4 else "short.webm")
+    seq=list(sequence())
+    frames=seq[:2]+seq[4:6]+[seq[12],seq[16]]+seq[32:34]+seq[76:78]
+    subprocess.run(["ffmpeg","-v","error","-nostdin","-f","rawvideo","-pix_fmt","rgb24",
+                    "-s","576x324","-r","4","-i","pipe:0","-an","-c:v",*encoder,
+                    "-pix_fmt","yuv420p","-threads","2","-crf","18",str(short)],
+                   input=b"".join(frames),check=True,timeout=70)
+    initial=queue()
+    with page.expect_file_chooser() as prompt:
+        page.locator("#recordingOpen").click()
+    prompt.value.set_files(short)
+    mode.check()
+    q("#recScan").click()
+    expect(q("#recBusy")).to_be_hidden(timeout=15000)
+    expect(items).to_have_count(3)
+    expect(items.nth(0)).to_contain_text("基础 · 短停待核")
+    expect(items.nth(1)).to_contain_text("科普 · 短停待核")
+    expect(items.nth(2).locator("input")).to_be_disabled()
+    expect(q("#recAdd")).to_be_disabled()
+    assert queue()==initial
+    print("PASS rapid basic and education holds, tab transition, empty and obstructed frames",flush=True)
     assert not errors and not external,(errors,external)
     page.close()
     print("PASS museum moving subjects, 19 proposals, explicit exclusion and notification withheld, "
