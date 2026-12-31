@@ -6,6 +6,7 @@
   document.body.append(dlg);
   const el=(tag,text='',cls='')=>{const n=document.createElement(tag);n.textContent=text;n.className=cls;return n};
   const line=()=>el('div','','libRow'),note=s=>el('p',s,'libNote');
+  let mapView={};
   let active='',current,header,main,status,picked='',batch='',busy=false,readonly=false,filter='',term='';
   const png=(key,title)=>{
     const img=el('img','','projectThumb');img.alt=title;img.loading='lazy';
@@ -55,6 +56,7 @@
   }
   const close=()=>button(header,'关闭',()=>dlg.close(),'projectClose');
   async function home(){
+    mapView={};
     active='';current=null;picked=batch=term=filter='';readonly=false;
     setup();close();
     const {projects}=await api('list');
@@ -171,6 +173,21 @@
       const choices=Object.entries(current.body.records).filter(([k,o])=>o.entity&&o.category===r.category&&k!==picked);
       const choice=select(other,'历史物品',[['','选择已核身份'],...choices.map(([k,o])=>[k,caption(o)+' · '+o.entity.slice(0,8)])]);
       const comparison=el('div','','projectCompare');
+      if(r.fills?.length||r.disputed?.length){
+        control.open=true;
+        if(r.disputed?.length)control.append(note('不同来源记录不一致，暂不补齐 · '+r.disputed.join('、')));
+        for(const match of r.fills||[]){
+          const source=current.body.records[match.other];
+          const row=line();
+          row.append(note(current.body.batches[source.batch].name+' · '+match.fields.join('、')));
+          button(row,'核对可补项',async()=>{
+            choice.value=match.other;
+            await compare(comparison,match.other);
+            comparison.scrollIntoView({block:'nearest'});
+          },'','projectQuickFill');
+          control.append(row);
+        }
+      }
       if(r.supplements?.length){
         const candidates=el('div');
         candidates.append(note(r.supplements.length===1?'补拍来源待核，请对照两端':'多条可能的补拍归属，逐条核对'));
@@ -230,6 +247,9 @@
       button(header,'归档当前批次',archive,'projectArchive','primary');
       button(header,'撤销',()=>change('undo'),'projectUndo');
       button(header,'校验',async()=>{const r=await api('check');say('项目结构和 '+r.assets+' 个资产校验通过。')},'projectCheck');
+      button(header,'图鉴完整度',()=>CatalogMap.show({current,load,header,main,button,el,line,select,input,note,png,mapView,close,
+        open:async id=>{batch=term=filter='';picked=id;await load()}
+      }),'projectCoverage');
       button(header,'版本对照',()=>versionPanel({current,setup,load,header,main,api,say,button,el,line,select,input,note,png,close,run}),'projectVersions');
       button(header,'备份',async()=>{const r=await api('backup');say('已校验本地备份　out/projects/backups/'+r.backup+'.sqlite3')},'projectBackup');
       button(header,'恢复副本',backups,'projectBackups');

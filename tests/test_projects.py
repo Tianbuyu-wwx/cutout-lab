@@ -105,6 +105,30 @@ class ProjectTests(unittest.TestCase):
             else:
                 self.assertNotIn("supplements",current)
 
+    def test_incremental_rejects_cross_version_manual_blank_and_ambiguous_values(self):
+        def item(batch,text,**extra):
+            row=dict(batch=batch,fields={"地区":text},category="鱼",entity="one",variant="",version="1",
+                     verified=True,conflicts=[],manual=[],edu="待核")
+            row.update(extra)
+            return row
+        for altered in [dict(category="昆虫"),dict(entity="two"),dict(version="2"),dict(variant="蓝"),
+                        dict(conflicts=["地区"]),dict(verified=False)]:
+            rows={"a":item("a",""),"b":item("b","山",**altered)}
+            ps.incremental(rows)
+            self.assertNotIn("fills",rows["a"])
+        for blank in [item("a","",manual=["地区"]),item("b","")]:
+            ps.incremental({"a":blank,"b":item("b","山")})
+            self.assertNotIn("fills",blank)
+        for text in ("海","山"):
+            rows={"a":item("a",""),"b":item("b","山"),"c":item("c",text)}
+            ps.incremental(rows)
+            self.assertFalse(rows["a"]["fields"]["地区"])
+            if text=="海":
+                self.assertEqual(rows["a"]["disputed"],["地区"])
+                self.assertNotIn("fills",rows["a"])
+            else:
+                self.assertEqual(rows["a"]["fills"],[dict(other="b",fields=["地区"])])
+
     def test_duplicate_detection_and_race(self):
         key=self.archive()
         info=self.post("inspect")
@@ -184,6 +208,7 @@ class ProjectTests(unittest.TestCase):
 
     def test_opt_in_fill_edit_explicit_blank_history(self):
         first,other=self.pair()
+        self.assertEqual(self.record(other)["fills"],[dict(other=first,fields=["简介"])])
         self.change("fill",other,other=first,fields=["简介"])
         self.assertEqual(self.record(other)["fields"]["简介"],"简介")
         self.assertEqual(self.record(other)["fields"]["名称"],"近名")
@@ -191,6 +216,7 @@ class ProjectTests(unittest.TestCase):
         self.change("edit",other,field="简介",value="")
         self.change("verify",other)
         self.post("fill",400,record=other,other=first,fields=["简介"],preview=False)
+        self.assertNotIn("fills",self.record(other))
         history=self.post("history",record=other)["history"]
         self.assertEqual([h["after"] for h in history],["简介",""])
         self.assertEqual(history[0]["source"],first)

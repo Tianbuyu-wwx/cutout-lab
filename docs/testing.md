@@ -13,6 +13,11 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.15.0 图鉴完整度与跨批补齐
+
+- `node --test tests/catalog-map.test.cjs` 检查编号范围、同号异物和未覆盖类别。用 `test_projects.py` 验证项目隔离、同一身份跨批字段补齐、冲突及人工留空保护。游戏空间隔离另见版本包与工作包测试。
+- 在装有 Playwright 的环境中执行 `tests/verify_catalog_ui.py --app <便携版的app目录>`，用两个批次核对缺号、筛选恢复、补齐预览和取消、字段履历及项目撤销。两次打开项目都要检查工作区资料没有变化。
+
 ## v1.14.0 名称复核与本机偏好
 
 - `test_title_reread` 和 `test_field_review` 验证跨页读数、不同来源、同号异物、词条保留、游戏与版本隔离。按页、合并条目和物种分别统计。用整种留出、共图、近名和故意错改的批次复核推荐，拒识项仍计入已收录分母。同源复测单列。

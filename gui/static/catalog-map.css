@@ -1,0 +1,8 @@
+.catalogGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:10px;margin-top:12px}
+.projectBox .catalogCard{display:block;text-align:left;white-space:normal;padding:12px;min-width:0;overflow-wrap:anywhere}
+.catalogCard .projectThumb{display:block;object-fit:contain;width:72px;height:72px;margin:0 auto 8px}
+.catalogCard b{display:block}
+.catalogCard span{display:inline-block;padding:3px 6px;background:var(--bg);color:var(--warn);font-size:12px;border-radius:6px;margin:2px 4px 0 0}
+.catalogCard span.done{color:var(--ac);background:var(--tint)}
+.catalogSummary{padding:12px;background:var(--tint);margin:10px 0;border-radius:8px}
+.catalogMissing details{overflow-wrap:anywhere}

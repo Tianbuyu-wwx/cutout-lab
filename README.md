@@ -9,6 +9,8 @@
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
 
+**[v1.15.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.15.0)** 项目库的[图鉴完整度](docs/使用手册.md#图鉴完整度)可按编号、地区和版本查缺项。点卡片查看跨批补齐来源，确认前可逐项对照，保存后能撤销。
+
 **[v1.14.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.14.0)** 可在名称来源里查看预填依据。[本机偏好](docs/使用手册.md#本机偏好)可记住模型、笔刷和导出规格，分游戏管理，支持回退。
 
 **[v1.13.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.13.0)** 校对页的[蒙版笔](docs/使用手册.md#图标检查与返修)能标出图标疑点，预览返修方案。放大第一处变化、并排看完整图标，确定后保存为新版本。

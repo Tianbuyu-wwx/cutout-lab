@@ -23,6 +23,7 @@ gui/index.html gui/proof.html gui/static/gpu-budget.css gui/static/gpu-budget.js
 gui/library_api.py gui/library_impact.py gui/static/library.css gui/static/library.js
 gui/field_api.py src/field_evidence.py src/info_row.py gui/static/field.js gui/static/field.css gui/static/review-timing.js gui/static/edu-pages.js
 src/icon_repair.py gui/mask_api.py src/mask_edit.py gui/static/mask.js gui/static/mask.css
+gui/static/catalog-map.js gui/static/catalog-map.css
 gui/project_api.py src/project_store.py gui/static/projects.js gui/static/projects.css
 src/capture_scope.py src/config_io.py src/originals.py
 src/version_store.py gui/static/versions.js gui/static/versions.css

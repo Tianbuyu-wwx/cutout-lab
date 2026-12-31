@@ -177,6 +177,44 @@ def supplements(records):
                 r.setdefault("supplements",[]).append(dict(other=rid,fields=extra))
 
 
+def incremental(records):
+    """Read-only hints for cross-batch holes with one unambiguous source value."""
+    groups={}
+    for key,r in records.items():
+        if r["verified"] and r["entity"] and r["version"]:
+            groups.setdefault((r["category"],r["entity"],r["variant"],r["version"]),[]).append((key,r))
+    for siblings in groups.values():
+        if len(siblings)<2:
+            continue
+        # Each value keeps representatives from at most two different batches.
+        # Either one suffices to offer a comparison with a different batch.
+        values={}
+        for key,r in siblings:
+            for field,text in r["fields"].items():
+                if field=="类别" or not text:
+                    continue
+                sources=values.setdefault(field,{}).setdefault(text,{})
+                if not r["conflicts"] and len(sources)<2:
+                    sources.setdefault(r["batch"],key)
+        for _,r in siblings:
+            if r["conflicts"]:
+                continue
+            offers={}
+            for field,choices in values.items():
+                if (r["fields"].get(field) or field in r["manual"]
+                        or field in ("学名","科普") and r["edu"]=="无入口"):
+                    continue
+                if len(choices)>1:
+                    r.setdefault("disputed",[]).append(field)
+                    continue
+                sources=next(iter(choices.values()))
+                other=next((key for batch,key in sources.items() if batch!=r["batch"]),None)
+                if other:
+                    offers.setdefault(other,[]).append(field)
+            if offers:
+                r["fills"]=[dict(other=k,fields=v) for k,v in offers.items()]
+
+
 class Store:
     def __init__(self,root):
         self.root=Path(root)
@@ -239,6 +277,7 @@ class Store:
             data=_read(db,rev)
             data["events"]=audit(db)
             supplements(data["body"]["records"])
+            incremental(data["body"]["records"])
             for r in data["body"]["records"].values():
                 r["progress"]=completeness(r)
                 r.pop("history",None)
