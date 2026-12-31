@@ -13,7 +13,7 @@ class PrivatePreferences(unittest.TestCase):
     def setUp(self):
         home=TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        self.root=Path(home.name)
+        self.root=Path(home.name).resolve()
         self.values=dict(batch=dict(model="single_ben2",size=512),
                          mask=dict(base=1,radius=12,hardness=70,strength=90),
                          export=dict(sizes=[256,512],percent=84,categories=True,named=False))
