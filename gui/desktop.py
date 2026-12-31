@@ -234,6 +234,7 @@ def main():
         webview.start(private_mode=False, storage_path=str(store), icon=str(icon))
     finally:
         if owns_server:
+            A.TASKS.pause()
             A.cancel_batch()
             A.cancel_refuse()
             A.processes.shutdown_processes()

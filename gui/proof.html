@@ -189,10 +189,13 @@
 <link rel="icon" href="/static/cutout.ico">
 <script defer src="/static/studio.js"></script>
 <script defer src="/static/library.js"></script>
+<link rel="stylesheet" href="/static/workspace.css">
+<script defer src="/static/workspace.js"></script>
 </head>
 <body class="proof">
 <header class="appbar">
   <div class="brand"><img src="/static/cutout.ico" alt="">Cutout Lab</div>
+  <button id="hubOpen" aria-haspopup="dialog">工作台</button>
   <h1>成品校对</h1>
   <div class="reviewMeter"><progress id="reviewMeter" value="0" max="1" aria-label="整批确认进度"></progress><span id="reviewProgress" aria-live="polite"></span></div>
   <div class="tools">

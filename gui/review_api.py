@@ -8,6 +8,7 @@ import dataset
 import proofdata
 import review
 
+from gui import change_history
 LOCK = threading.RLock()
 
 
@@ -183,7 +184,7 @@ def register(app, send_original, invalidate):
                 if "标签" in fields:
                     fields["标签"] = [t.strip() for t in fields["标签"].split("、") if t.strip()]
                 edits.setdefault(rid, {}).update(fields)
-                proofdata.save_corr(edits)
+                change_history.save(edits,"修改字段")
                 invalidate()
                 row = next(r for r in current_rows() if proofdata.record_id(r) == rid)
             from gui.library_api import add_bindings
@@ -245,7 +246,7 @@ def register(app, send_original, invalidate):
             elif set(selection).intersection(corr.get("__bulk",{}).get("versions",{})):
                 corr.pop("__bulk",None)
             versions.update(selection)
-            proofdata.save_corr(corr)
+            change_history.save(corr,"批量确认" if bulk else "确认条目")
             return jsonify(accepted=len(selection),**({"undo":undo} if bulk else {}))
 
     @app.post("/api/review/undo-bulk")
@@ -320,7 +321,7 @@ def register(app, send_original, invalidate):
             edits.get("__review",{}).pop(rid,None)
             if rid in edits.get("__bulk",{}).get("versions",{}):
                 edits.pop("__bulk")
-            proofdata.save_corr(edits)
+            change_history.save(edits,"撤回确认")
             return jsonify(ok=True)
 
     @app.post("/api/review/split")

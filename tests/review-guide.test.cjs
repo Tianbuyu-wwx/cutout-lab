@@ -37,3 +37,14 @@ test('resume requires a currently applicable group and ignores invalid keys',()=
   assert.equal(plan([card({guide_group:'constructor'})]).resume,undefined);
   assert.equal(plan([]).rows.priority.length,0);
 });
+
+test('source review includes assisted names once, without auto-confirming or changing quick names',()=>{
+  const item=card({flags:['标题字形复读待确认','标题经过补字'],guide_group:'evidence'});
+  const grid=card({flags:['格图名称待核']});
+  const tpl=card({flags:['模板名称待核']});
+  const view=plan([item,grid,tpl,{...tpl,status:'已确认'},{...grid,held:true},{...item,has_draft:true}]);
+  assert.deepEqual(view.rows.evidence,[item,grid,tpl]);
+  assert.equal(view.rows.names.length,0);
+  assert.equal(view.resume,item);
+  assert.equal(item.status,'待校对');
+});

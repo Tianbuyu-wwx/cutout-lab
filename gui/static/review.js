@@ -156,7 +156,7 @@
     const info=ReviewGuide.meta[reason]||ReviewGuide.meta[guide.group];
     $('guideStep').textContent=info.label+' · '+(visible.indexOf(current)+1)+' / '+visible.length;
     $('guideHint').textContent=info.hint;
-    const key=['article','tail'].includes(reason)?'科普':current.conflicts[0]||current.row_warnings?.[0]||
+    const key=reason==='evidence'?'名称':['article','tail'].includes(reason)?'科普':current.conflicts[0]||current.row_warnings?.[0]||
       (['names','identity'].includes(reason)?'名称':'');
     const action=$('guideAction');
     action.onkeydown=e=>{if(e.repeat&&['Enter',' '].includes(e.key))e.preventDefault()};
@@ -972,6 +972,16 @@
   });
   window.addEventListener('beforeunload',e=>{
     if(dirty()||window.saveQueue.size||[...window.unsavedReview].some(x=>x.isConnected)){e.preventDefault();e.returnValue=''}
+  });
+  window.reviewWorkspace={
+    dirty:()=>busy||dirty()||window.saveQueue.size>0||[...window.unsavedReview].some(x=>x.isConnected),
+    current:()=>current,items:()=>items.slice(),page:()=>page,iconURL,rawURL,title,
+    evidence:()=>perform(()=>afterSave(()=>startGuide('evidence'))),
+    compare:()=>[current,...visible.filter(x=>x!==current)].filter(Boolean),
+    save:()=>perform(()=>afterSave(()=>message('修改已保存，确认状态请另行核对。'))),
+  };
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden&&current&&dirty()&&!busy)tools.flush(current).catch(e=>message('草稿写入失败 · '+e.message,true));
   });
   window.reviewStudio={outputSize:id=>items.find(r=>r.id===id)?.size,assisted:id=>items.find(r=>r.id===id)?.assisted,refresh:()=>perform(refresh)};
   async function init(){

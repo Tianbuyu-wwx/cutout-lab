@@ -21,7 +21,7 @@ from gui.review_api import LOCK, current_rows
 OCR_LOCK = threading.Lock()
 MAX_PAGE_BYTES = 12 * 1024 * 1024
 GUIDE_GROUPS = frozenset(("priority", "draft", "legacy", "identity", "article", "tail", "photo",
-                          "missing", "fields", "sample", "held", "remaining"))
+                          "missing", "evidence", "fields", "sample", "held", "remaining"))
 
 
 def assembly_context(row, pages):
@@ -388,7 +388,8 @@ def register(app, invalidate):
             rid = data["id"]
             created = rid not in edits
             edits.setdefault(rid, {})["名称"] = value.strip()
-            proofdata.save_corr(edits)
+            from gui import change_history
+            change_history.save(edits,"快速核名")
             last_name = None
             invalidate()
             updated = title_card(dict(row, 名称=value.strip()), edits)

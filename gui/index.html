@@ -140,11 +140,14 @@
 <link rel="icon" href="/static/cutout.ico">
 <script defer src="/static/studio.js"></script>
 <script defer src="/static/library.js"></script>
+<link rel="stylesheet" href="/static/workspace.css">
+<script defer src="/static/workspace.js"></script>
 </head>
 <body class="home">
 <header class="appbar">
   <div class="brand"><img src="/static/cutout.ico" alt="">Cutout Lab</div>
-  <nav aria-label="工作流程"><b id="stepInput">导入</b><b id="stepRun">处理</b><b>校对</b><b>导出</b></nav>
+  <button id="hubOpen" aria-haspopup="dialog">工作台</button>
+  <nav aria-label="工作流程"><button id="stepInput" data-open="capture">采集</button><button id="stepRun" data-open="tasks">处理队列</button><button data-open="review">审核</button><button data-open="delivery">交付</button></nav>
   <div class="tools">
     <button id="toproof" class="hidden" data-ico="edit">继续校对</button>
     <button id="libraryBtn" data-ico="grid">素材库</button>
@@ -326,6 +329,7 @@
       <button type="button" id="batchPrefs">本机偏好 · 模型与尺寸</button>
       <div class="hint" id="layoutHint"></div>
       <button class="primary" id="run" data-ico="run">开始处理 <span id="count"></span></button>
+      <button id="addTask">加入后台队列</button>
       <div class="bar hidden" id="barWrap"><i id="bar"></i></div>
       <div class="hint hidden" id="runInfo" style="margin-top:6px"></div>
       <div class="row hidden" id="runBtns">
@@ -682,7 +686,7 @@ $('runMode').onchange = () => {
 let timer = null, launching = false;
 function lockInputs(busy){
   document.body.classList.toggle('pending',busy);
-  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #recipeOpen, #tilesOpen, #recordingOpen, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #run')) node.disabled=busy;
+  for(const node of document.querySelectorAll('.source button, .process > label select, #resumeJob, #reuseSubject, #deferPages, #recipeOpen, #tilesOpen, #recordingOpen, #importBundleBtn, #toproof, #calib, #settingsBtn, #toastImport, #addTask, #run')) node.disabled=busy;
   if(!busy) $('mode').disabled=$('runMode').value!=='auto';
   syncFastCpu(busy);
   $('fastOcr').disabled=busy || $('runMode').value!=='auto';
@@ -694,6 +698,23 @@ $('batchPrefs').onclick=()=>LocalPreferences.open('batch',batchSettings,p=>{
   $('mode').value=p.model;$('size').value=String(p.size);
   for(const el of [$('mode'),$('size')])el.dispatchEvent(new Event('change',{bubbles:true}));
 });
+function selectedBatch(){
+  return {resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,
+    fast_ocr:$('fastOcr').checked,dual_ocr:$('dualOcr').checked,fast_cpu:$('fastCpu').checked,
+    ids:INPUT_IDS.slice(),mode:$('runMode').value,model:$('mode').value,size:Number($('size').value)};
+}
+window.batchWorkspace={
+  selection:()=>loadingInputs||launching||timer?null:selectedBatch(),
+  reconnect:async()=>{
+    if(timer||launching)return;
+    const job=await (await fetch('/api/job')).json();
+    if(!job.running||timer||launching)return;
+    lockInputs(true);
+    $('barWrap').classList.remove('hidden');
+    timer=setInterval(pollJob,1000);
+    await pollJob();
+  }
+};
 $('run').onclick = async () => {
   if(loadingInputs) return;
   if(!INPUT_IDS.length){ $('stat').textContent='请先选择或拖入图片'; return; }
@@ -707,7 +728,7 @@ $('run').onclick = async () => {
   $('stat').textContent = '启动中…';
   try {
   const r = await (await fetch('/api/runall',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({resume:$('resumeJob').checked,reuse_subject:$('reuseSubject').checked,defer_pages:$('deferPages').checked,fast_ocr:$('fastOcr').checked,dual_ocr:$('dualOcr').checked,fast_cpu:$('fastCpu').checked,ids:INPUT_IDS, mode:$('runMode').value, model:$('mode').value, size:Number($('size').value)})})).json();
+    body:JSON.stringify(selectedBatch())})).json();
   if(r.error){
     $('stat').textContent = r.error;
     $('log').textContent = r.error;
@@ -781,7 +802,7 @@ async function pollJobOnce(){
     $('stat').textContent = j.code === 0 ? '处理完成，即将进入校对' : '处理未完成，请检查失败原因';
     if(j.code === 0){
       await showProofEntry();
-      setTimeout(()=>location.href='/proof', 900);
+      setTimeout(()=>{if(!timer&&!launching&&!document.querySelector('dialog[open],.modal.on'))location.href='/proof'}, 900);
     }else{
       const reason=(j.tail||'').trim().split('\n').pop();
       $('log').classList.remove('hidden');

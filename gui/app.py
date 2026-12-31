@@ -431,7 +431,7 @@ def save_proof_field():
         corr.setdefault(rid, {})[field] = value
     else:
         return jsonify({"error": "参数不对"}), 400
-    proofdata.save_corr(corr)
+    change_history.save(corr,"逐行校对")
     _proof_cache["rows"] = None
     return jsonify({"ok": True, "saved": f"{rid}.{field}"})
 
@@ -525,6 +525,8 @@ def api_proof_locate():
     return jsonify(matched=len(matched))
 
 
+from gui import change_history
+change_history.register(app,review_api.LOCK,lambda: _proof_cache.update(rows=None))
 review_api.register(app, lambda path: send_original(path), lambda: _proof_cache.update(rows=None))
 
 
@@ -763,8 +765,106 @@ PROCESS_LOCK = threading.Lock()
 ON_DEMAND = threading.Lock()
 
 
+def batch_arguments(source_args,d,cfg,mode,model,layout,size):
+    args = [*source_args, "--mode", mode, "--layout", layout, "--model", model, "--size", str(size)]
+    if d.get("resume"):
+        args.append("--resume")
+    if d.get("reuse_subject") is True:
+        args.append("--reuse-subject")
+    if d.get("defer_pages") is True:
+        args.append("--defer-pages")
+    if d.get("fast_ocr") is True and mode == "auto" and model != ASSISTED_MODE:
+        args.append("--fast-ocr")
+        if (d.get("dual_ocr") is True and model == "single_ben2"
+                and not d.get("reuse_subject") and not d.get("defer_pages")):
+            args.append("--dual-ocr")
+    if d.get("fast_cpu") is True and mode == "auto" and model == "single_ben2":
+        args.append("--fast-cpu")
+    if not cfg.get("parallel3", True):
+        args.append("--no-resident-gpu")
+    return args
+
+
+def scheduled_settings(data, cfg):
+    mode = data.get("mode","auto")
+    model = data.get("model","single_ben2")
+    if mode == "assisted":
+        mode, model = "auto", ASSISTED_MODE
+    layout = data.get("layout") or ("museum" if cfg.get("museum_default",False) else "auto")
+    if mode not in ("auto","manual") or model not in MODES or layout not in ("auto","museum"):
+        raise ValueError("请检查模式、模型和版式")
+    settings = dict(mode=mode,model=model,layout=layout,size=parse_output_size(data),parallel3=cfg.get("parallel3",True))
+    for name in ("reuse_subject","defer_pages","fast_ocr","dual_ocr","fast_cpu"):
+        settings[name] = data.get(name) is True
+    return settings
+
+
+def execute_queued(folder,stream,settings):
+    checked = scheduled_settings(settings,settings)
+    args = batch_arguments(["--input-list",str(folder/"inputs.json"),"--output",str(folder)],
+                           dict(checked,resume=True),checked,checked["mode"],checked["model"],
+                           checked["layout"],checked["size"])
+    assisted = checked["model"] == ASSISTED_MODE
+    return processes.launch(PYTHON,CODE/"pipeline.py",*args,stdout=stream,stderr=subprocess.STDOUT,
+                            cwd=str(CODE),creationflags=LOW_PRIORITY if assisted else 0,
+                            cpu_percent=processes.GAME_CPU_PERCENT if assisted else None)
+
+
+from task_queue import TaskQueue
+TASKS = TaskQueue(ROOT/"out"/"batch_queue",execute_queued)
+
+
+def batch_revision():
+    import proofdata, dataset
+    token = hashlib.sha256()
+    for f in (dataset.DATA/"_raw.json",proofdata.correction_path(),dataset.DATA/"_review-private.json"):
+        if f.is_file():
+            st=f.stat()
+            token.update(f"{f.name}:{st.st_mtime_ns}:{st.st_size}".encode())
+    return token.hexdigest()
+
+
+@app.route("/api/tasks",methods=["POST","GET"])
+def tasks_api():
+    try:
+        if request.method=="POST":
+            d=request.get_json(silent=True)
+            if not isinstance(d,dict):
+                raise ValueError("请检查任务")
+            op=d.get("op")
+            selection=settings=None
+            if op=="pause":
+                TASKS.pause()
+            else:
+                if op=="add":
+                    ids=d.get("ids")
+                    if not isinstance(ids,list) or not ids or not all(isinstance(i,str) for i in ids):
+                        raise ValueError("请先选择要处理的图片")
+                    with INPUT_LOCK:
+                        if any(i not in BY_ID for i in ids):
+                            raise RuntimeError("请重新查看待处理列表")
+                        selection=[BY_ID[i] for i in dict.fromkeys(ids)]
+                    settings=scheduled_settings(d,load_cfg())
+                with PROCESS_LOCK:
+                    if inference_busy():
+                        raise RuntimeError("有任务正在处理，请稍后重试")
+                    with review_api.LOCK:
+                        if op=="open" and d.get("revision")!=batch_revision():
+                            raise RuntimeError("当前成果已变化，请重新核对后切换")
+                        TASKS.change(op,d.get("version"),key=d.get("key"),selection=selection,settings=settings)
+                        if op=="open":
+                            _proof_cache.update(rows=None)
+        snapshot=TASKS.snapshot()
+        return jsonify(**snapshot,revision="" if snapshot["busy"] else batch_revision())
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)),409
+    except (ValueError,TypeError,OSError,KeyError,AttributeError,IndexError) as exc:
+        message=str(exc) if type(exc) is ValueError else "请检查任务清单、磁盘空间和原图位置"
+        return jsonify(error=message),400
+
+
 def inference_busy():
-    return ON_DEMAND.locked() or REFUSE["running"] or (JOB["proc"] and JOB["proc"].poll() is None)
+    return TASKS.busy or ON_DEMAND.locked() or REFUSE["running"] or (JOB["proc"] and JOB["proc"].poll() is None)
 
 
 def exclusive_inference(view):
@@ -852,22 +952,7 @@ def api_runall():
                 return jsonify({"error": "还没有选定文件夹"}), 400
             source_args = [folder]
             source = folder
-        args = [*source_args, "--mode", mode, "--layout", layout, "--model", model, "--size", str(size)]
-        if d.get("resume"):
-            args.append("--resume")
-        if d.get("reuse_subject") is True:
-            args.append("--reuse-subject")
-        if d.get("defer_pages") is True:
-            args.append("--defer-pages")
-        if d.get("fast_ocr") is True and mode == "auto" and model != ASSISTED_MODE:
-            args.append("--fast-ocr")
-            if (d.get("dual_ocr") is True and model == "single_ben2"
-                    and not d.get("reuse_subject") and not d.get("defer_pages")):
-                args.append("--dual-ocr")
-        if d.get("fast_cpu") is True and mode == "auto" and model == "single_ben2":
-            args.append("--fast-cpu")
-        if not cfg.get("parallel3", True):
-            args.append("--no-resident-gpu")
+        args = batch_arguments(source_args,d,cfg,mode,model,layout,size)
         with log.open("w", encoding="utf-8", errors="ignore") as stream:
             JOB["proc"] = processes.launch(PYTHON, CODE / "pipeline.py", *args, stdout=stream,
                                            stderr=subprocess.STDOUT, cwd=str(CODE),

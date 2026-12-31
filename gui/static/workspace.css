@@ -1,0 +1,57 @@
+/* Shared home and review navigation */
+html body .appbar #hubOpen{background:var(--tint);color:var(--ac);border:1px solid var(--leaf);font-weight:600;white-space:nowrap;padding:7px 12px}
+html .appbar nav button{height:100%;border:0;border-radius:0;background:transparent;color:var(--mut);font-size:14px;padding-inline:5px}
+html .appbar nav button:hover{color:var(--ac);background:var(--ghost)}
+.home .appbar nav{gap:clamp(8px,1.5vw,25px)}
+html body #hub{box-sizing:border-box;position:fixed;inset:0;width:min(940px,96vw);height:min(660px,94vh);margin:auto;padding:0;border:1px solid var(--bd);border-radius:20px;color:var(--fg);background:var(--panel);box-shadow:0 30px 90px #061b2838;overflow:hidden;font-size:14px}
+#hub::backdrop{background:rgb(10 28 42 / 42%)}
+#hub[open]{display:grid;grid-template:64px minmax(0,1fr) auto / 156px minmax(0,1fr)}
+#hub .hubHead{grid-column:1/-1;padding:0 22px;border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:14px}
+#hub .hubHead h2{margin:0;font-size:19px;color:var(--fg);line-height:1.25}
+#hub .hubHead span{color:var(--mut);font-size:12px}
+#hubClose{margin-left:auto}
+#hub nav{display:flex;flex-direction:column;gap:5px;padding:18px 12px;background:var(--ghost);border-right:1px solid var(--bd);overflow:auto}
+#hub nav button{display:block;width:100%;box-sizing:border-box;min-height:40px;text-align:left;padding-inline:16px;border:1px solid transparent;background:transparent;color:var(--mut)}
+#hub nav button:hover{border-color:var(--bd)}
+#hub nav button[aria-current=true]{background:var(--tint);color:var(--ac);font-weight:600}
+#hub .hubBody{overflow:auto;min-width:0;padding:24px 26px;overflow-wrap:anywhere}
+#hub h3{margin:18px 0 2px;font-size:20px;line-height:1.4}
+#hub h3:first-child{margin-top:0}
+#hub .hubNote{font-size:13px;line-height:1.6;margin:4px 0;color:var(--mut);overflow-wrap:anywhere;white-space:normal}
+#hub .hubLead,#hub .hubEntry,#hub .hubLine{display:flex;align-items:center;gap:10px;justify-content:space-between}
+#hub .hubEntry{padding:14px 0;border-bottom:1px solid var(--bd)}
+#hub .hubEntry>div{min-width:0}
+#hub .hubLine{justify-content:flex-start;flex-wrap:wrap;margin:16px 0}
+#hub .hubEntry .hubLine{margin:0;justify-content:flex-end}
+#hub .hubLead{padding:20px;background:var(--tint);border-radius:14px;margin:20px 0;color:var(--ac)}
+#hub .hubLead b{font-size:17px}
+#hub .hubStats,#hub .hubSteps,#hub .hubPictures{display:grid;gap:12px;margin:20px 0}
+#hub .hubStats{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#hub .hubStats div{padding:7px 14px;border-left:2px solid var(--bd)}
+#hub .hubStats strong{display:block;font-size:25px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;margin-bottom:6px}
+#hub .hubStats span,#hub .hubSteps span{color:var(--mut);font-size:13px}
+#hub .hubSteps{grid-template-columns:repeat(auto-fit,minmax(min(182px,100%),1fr))}
+#hub .hubSteps button{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;white-space:normal;text-align:left;padding:16px;min-height:95px;height:auto;gap:8px;background:var(--ghost);border:1px solid var(--bd);border-radius:12px}
+#hub .hubSteps button:hover{border-color:var(--ac);color:var(--ac)}
+#hub .hubPictures{grid-template-columns:repeat(2,minmax(0,1fr))}
+#hub .hubPane{min-width:0}
+#hub .hubPane select{display:block;width:100%;margin:0 0 8px;max-width:100%;box-sizing:border-box}
+#hub .hubViewport{height:min(32vh,275px);background:var(--square);overflow:auto;border-radius:10px}
+#hub .hubViewport img{display:block;width:100%;height:100%;object-fit:contain;max-width:none;max-height:none}
+#hub .hubAlert{grid-column:1/-1;background:var(--tint);color:var(--ac);padding:13px 20px;margin:0}
+#hub .hubAlert.problem{background:var(--warnbg);color:var(--warn)}
+#hub progress{margin:8px 0;width:min(260px,100%);accent-color:var(--ac)}
+#addTask{width:100%;margin-top:8px}
+@media(max-width:1180px){.home .appbar nav{display:none}.home .appbar .tools{margin-left:auto}.proof .appbar h1{display:none}}
+@media(max-width:1040px){.proof .appbar .brand{font-size:0;gap:0}.proof .appbar{gap:8px}.proof .appbar .tools button{padding-inline:6px}}
+@media(max-width:910px){.proof .appbar .brand,.proof .appbar .reviewMeter progress{display:none}.home .appbar,.proof .appbar{padding-inline:10px;gap:8px;overflow-x:auto}.appbar .tools{gap:3px}}
+@media(max-width:730px){
+ #hub[open]{grid-template:52px auto minmax(0,1fr) auto / minmax(0,1fr)}
+ #hub nav{flex-direction:row;overflow-x:auto;padding:6px;gap:3px}
+ #hub nav button{width:auto;min-height:34px;flex-shrink:0;padding-inline:10px}
+ #hub .hubBody{padding:12px}
+ #hub .hubStats{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #hub .hubLead,#hub .hubEntry{flex-wrap:wrap}
+}
+#hub .hubViewport.zoomed{cursor:grab;touch-action:none}
+#hub .hubViewport.zoomed:active{cursor:grabbing}

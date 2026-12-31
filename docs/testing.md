@@ -13,6 +13,12 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v2.0.0 工作台与批次恢复
+
+- `test_workspace.py` 覆盖队列顺序、暂停与重新启动、错误重试、输入变化、结果校验、切批恢复、保存失败、草稿冲突和过期撤销。运行 `node --test tests/workspace.test.cjs tests/review-guide.test.cjs` 检查工作台摘要、剩余时间、混合设置、名称来源分组与恢复。
+- 另在装有 Playwright 和 Pillow 的环境执行 `tests/verify_workspace_ui.py --app <便携版的app目录>`。使用临时工作区、随包解释器、真实模型和生成的两张截图，验证可视框选、排队、暂停、刷新继续、载入、按组核名、草稿与确认撤销、并排放大、交付 ZIP 和摘要。可用 `--screens` 指定截图目录。
+- 自动化不能代替同人计时。对照任务应交替使用不同版本与同等难度的不同图片，分别记录点击、返工、等待和人工时间。录屏回归、合成样例和独立盲测分别报告。
+
 ## v1.17.0 工作流与截图模板
 
 - `node --test tests/recipes.test.cjs` 验证不同分辨率、宽高比和锚点偏移。用 `test_recipe_studio.py` 验证只读预览、字段白名单、空间和版本冲突、图文分离、重复请求及入队失败回滚。

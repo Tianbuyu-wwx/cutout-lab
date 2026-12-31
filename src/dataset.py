@@ -83,6 +83,13 @@ def backup() -> str:
                 pass
             if corr.is_file():
                 bundle.write(corr, "corrections.json")
+    if isinstance(index,dict) and (DATA.parent/"batch_queue"/"tasks.json").is_file():
+        from task_queue import remember_review
+        try:
+            remember_review(index)
+        except (OSError,KeyError,ValueError,TypeError,AttributeError):
+            # A missing optional queue snapshot must not prevent a normal backup.
+            pass
     olds = []
     for p in HIST.glob("_raw_*"):
         if p == dst or not re.fullmatch(r"_raw_[0-9]{8}_[0-9]{6}(?:_[a-fA-F0-9]{8})?\.(?:json|zip)", p.name):

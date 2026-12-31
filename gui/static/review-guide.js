@@ -5,6 +5,7 @@ const ReviewGuide=(()=>{
     ['draft','恢复草稿','对比草稿、现值和原文，保留未完成的手改'],
     ['legacy','旧版疑似误填','先检查个人纪录和旧批次的字段来源'],
     ['names','集中核名','对照标题原图，逐条选择或改字'],
+    ['evidence','核对名称来源','字形复读、补字、模板或格图名称需要对照原图，不能单凭预填认定身份'],
     ['identity','核实身份','检查近名、错配、版本或字段冲突'],
     ['tail','核对科普末行','查看末行原文，判断是否需要补拍'],
     ['article','检查科普接缝','逐页核对重复、错位和缺段'],
@@ -24,6 +25,7 @@ const ReviewGuide=(()=>{
     if(r.status==='已确认')return [];
     const list=[];
     if(r.title_issue&&!r.binding&&r.status==='待校对')list.push('names');
+    if(r.flags.some(s=>['标题字形复读待确认','标题经过补字','模板名称待核','格图名称待核'].includes(s)))list.push('evidence');
     if(r.conflicts.length||r.binding?.stale||r.risks.includes('身份冲突'))list.push('identity');
     if(r.flags.some(s=>s.includes('科普末行')))list.push('tail');
     if(r.seams?.length&&!r.body_reviewed||r.flags.some(s=>s.includes('科普接缝')))list.push('article');

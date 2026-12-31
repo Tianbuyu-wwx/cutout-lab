@@ -26,6 +26,6 @@ jobs:
       - name: Check desktop launcher build
         run: python -B -X utf8 packaging/build.py
       - name: Check guided review, recording frames, grid selection and copy order
-        run: node --test tests/recipes.test.cjs tests/catalog-map.test.cjs tests/review-guide.test.cjs tests/recording.test.cjs tests/grid-geometry.test.cjs tests/copy-flow.test.cjs
+        run: node --test tests/workspace.test.cjs tests/recipes.test.cjs tests/catalog-map.test.cjs tests/review-guide.test.cjs tests/recording.test.cjs tests/grid-geometry.test.cjs tests/copy-flow.test.cjs
       - name: Verify sources and EXE without private fixtures
         run: python -B -X utf8 -m unittest discover -s tests -v

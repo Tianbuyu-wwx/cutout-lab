@@ -68,6 +68,9 @@ def serve(location, root):
     app.SAVED=out/"gui"
     app.UPLOADS=out/"uploads"
     app.INBOX=root/"inbox"
+    # All local deliveries in these fixtures must stay inside the temporary profile.
+    from gui import library_api
+    library_api.downloads=lambda:out
     dataset.DATA=proofdata.DATA=out/"wiki_data"
     dataset.HIST=dataset.DATA/"_history"
     proofdata.CORR=dataset.DATA/"corrections.json"

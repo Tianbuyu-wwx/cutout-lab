@@ -1,6 +1,6 @@
 # Cutout Lab
 
-**把《星布谷地》的图鉴截图整理成透明图标和可核对的 Wiki 资料。**
+**从截图或录屏整理图鉴，核对文字、制作透明图标，导出本机成果包。**
 
 [![Windows regression](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml/badge.svg)](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml)
 ![Windows x64](https://img.shields.io/badge/Windows-x64-1769aa)
@@ -8,6 +8,12 @@
 ![Public source](https://img.shields.io/badge/rights-all%20rights%20reserved-525960)
 
 批量拖入截图后，Cutout Lab 在本机识别版式、抠出主体、读取图鉴文字。你可以逐条确认，随时复制已核对的内容，最后导出带透明 PNG 和结构化数据的成果包。软件不会自动向 Wiki 提交内容。
+
+**[v2.0.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v2.0.0)** 导入和校对页都可以按 **Ctrl + K** 打开[工作台](docs/使用手册.md#工作台)。从上次的草稿继续，按批排队，对照原图和成品，核对确认数量和交付记录。
+
+- 单批直接拖图开始。多批可逐批点「加入后台队列」，最后点「开始队列」。结果分开保存，载入前不会替换当前校对内容。
+- 需要核对的复读、补字和模板名称可集中查看。身份匹配仍需独立证据。并排放大支持同步拖动。
+- 可从操作历史撤销最近的校对或确认。保留重要原图，移除队列项前导出工作包。
 
 **[v1.17.0](https://github.com/Tianbuyu-wwx/cutout-lab/releases/tag/v1.17.0)** 首页新增[工作流与模板](docs/使用手册.md#工作流与模板)。选一张截图画框，换图检查位置，按需读取文字，确认后批量准备主体。不同游戏可分别保存常用设置。
 
