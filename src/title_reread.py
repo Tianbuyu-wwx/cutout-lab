@@ -163,7 +163,7 @@ def _region(im, page):
 
 
 def _blank_hint(mask, ratio, cells, alphabet):
-    """Only for manual inspection. Require the compact and full-size readings to agree."""
+    """Require the compact and full-size readings to agree. One hint alone stays a suggestion."""
     if len(cells) != 2 or any(c["votes"] != 3 or c["score"] < .84 or c["margin"] < .02 for c in cells):
         return None
     compact = te.unpack(te._pack_glyph(mask, ratio))
@@ -255,3 +255,93 @@ def prefill(groups, other_names=()):
     for row, word in eligible:
         if targets[word] == 1 and word not in occupied:
             row.update(名称=word, 名称来源=METHOD)
+    _review_prefill(groups, reserved)
+
+
+def _review_prefill(groups, reserved):
+    """A second pass for review text only. Keep original pages, IDs and warnings.
+
+    Grouping and capture matching are already final. Re-read text remains
+    ineligible for identity matching, including after a manual correction.
+    """
+    from collections import defaultdict
+    occupied=set(reserved)|{r.get("名称") for r in groups}
+    proposed=defaultdict(list)
+    by_number=defaultdict(list)
+    for row in groups:
+        by_number[row.get("编号")].append(row)
+        for page in row.get("证据页") or [row]:
+            hint=page.get("字形复读")
+            if isinstance(hint,dict) and isinstance(hint.get("读数"),str):
+                proposed[hint["读数"]].append(row)
+
+    def trusted(page):
+        return (page.get("版式")=="万象馆图鉴" and page.get("名称来源")=="OCR"
+                and not any(page.get(key) for key in ("首次获得文案","处理错误","身份字段已修订"))
+                and bool(re.fullmatch(r"[0-9a-f]{64}",page.get("原图摘要") or "")))
+
+    def blank(hint,word):
+        cells=hint.get("字位") or []
+        return (len(word)==2 and len(cells)==2 and
+                all(isinstance(c,dict) and c.get("char")==word[i] and c.get("position")==i+1
+                    and c.get("old")=="" and c.get("votes")==3 and c.get("score",0)>=.84
+                    and c.get("margin",0)>=.02 for i,c in enumerate(cells)))
+
+    def propose(rows,target):
+        head=rows[0]
+        name,number=head.get("名称"),head.get("编号")
+        category,size=head.get("类别"),head.get("尺寸")
+        if (not name or name in reserved or target in occupied or not category or not size
+                or not re.fullmatch(r"[一-鿿]{2,9}",target) or not re.fullmatch("[0-9]{3}",number or "")):
+            return
+        pages=[p for r in rows for p in (r.get("证据页") or [r])]
+        if len(pages)>8 or len({p.get("原图摘要") for p in pages})!=len(pages):
+            return
+        for key,other in (("游戏","game"),("版本","version"),("变体","variant")):
+            values=[(p.get(key) or "",p.get(other) or "") for p in rows+pages]
+            if any(a and b and a!=b for a,b in values) or len({a or b for a,b in values})!=1:
+                return
+        for p in rows+pages:
+            if not trusted(p) or (p.get("名称"),p.get("编号"),p.get("类别"),p.get("尺寸"))!=(name,number,category,size):
+                return
+        hints=[p.get("字形复读") for p in pages]
+        if any(not isinstance(h,dict) or h.get("初读")!=name or h.get("读数")!=target for h in hints):
+            return
+        if any(p.get("标签页") not in ("基础信息","万象科普") for p in pages):
+            return
+        ids={id(r) for r in rows}
+        others=[r for r in by_number[number] if id(r) not in ids]
+        # A repeated number alone supplies no evidence. A competing row with
+        # the same size or incomplete distinguishing information blocks prefill.
+        if any(not x.get("尺寸") or x.get("尺寸")==size or x.get("名称")==name
+               or x.get("类别")!=category for x in others):
+            return
+        tabs={p["标签页"] for p in pages}
+        latin={p.get("学名") for p in pages if p.get("学名")}
+        flags={f for r in rows+pages for f in r.get("疑点",[])}
+        if name=="未命名"+number:
+            if flags-{"身份待确认","仅识别到活动标签，请对照原图核实名称"} or not all(blank(h,target) for h in hints):
+                return
+            if len(rows)==len(pages)==1 and not others and not hints[0].get("仅供对照"):
+                return "双字标题核对"
+            if (len(rows)==len(pages)>=3 and len(tabs)==2 and len(latin)==1
+                    and sum(bool(p.get("学名")) for p in pages)>=2):
+                return "多页标题一致"
+            return
+        if (len(rows)==1 and len(tabs)==2 and len(latin)==1 and others
+                and flags=={"同编号名称冲突"} and len(target)==len(name)+1 and target.startswith(name)
+                and all(len(h.get("字位",[]))==1 and not h.get("仅供对照") and
+                        h["字位"][0].get("char")==target[-1] and h["字位"][0].get("old")==""
+                        and h["字位"][0].get("position")==len(target)
+                        for h in hints)):
+            return "基础和科普页末字一致"
+
+    pending=[]
+    for target,items in proposed.items():
+        rows=list({id(row):row for row in items}.values())
+        evidence=propose(rows,target)
+        if evidence:
+            pending.append((rows,target,evidence))
+    for rows,target,evidence in pending:
+        for row in rows:
+            row.update(预填前名称=row["名称"],名称=target,名称来源=METHOD,名称复核依据=evidence)

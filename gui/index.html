@@ -118,6 +118,8 @@
 <link rel="stylesheet" href="/static/gpu-budget.css">
 <script src="/static/gpu-budget.js" defer></script>
 <link rel="stylesheet" href="/static/studio.css">
+<link rel="stylesheet" href="/static/local-preferences.css">
+<script defer src="/static/local-preferences.js"></script>
 <link rel="stylesheet" href="/static/recording.css">
 <script src="/static/recording-samples.js" defer></script>
 <script src="/static/recording.js" defer></script>
@@ -316,6 +318,7 @@
         <span id="gpuBudgetStatus">正在读取显存…</span>
         <ul class="gpu-budget-methods" aria-label="各抠图方法的显存需求"></ul>
       </details>
+      <button type="button" id="batchPrefs">本机偏好 · 模型与尺寸</button>
       <div class="hint" id="layoutHint"></div>
       <button class="primary" id="run" data-ico="run">开始处理 <span id="count"></span></button>
       <div class="bar hidden" id="barWrap"><i id="bar"></i></div>
@@ -680,6 +683,12 @@ function lockInputs(busy){
   $('fastOcr').disabled=busy || $('runMode').value!=='auto';
   $('ocrEstimate').hidden=busy || !$('fastOcr').checked;
 }
+function batchSettings(){return {model:$('mode').value,size:Number($('size').value)}}
+$('batchPrefs').onclick=()=>LocalPreferences.open('batch',batchSettings,p=>{
+  if(timer||launching||$('mode').disabled)throw Error('请在空闲时选择自动抠图与识别。');
+  $('mode').value=p.model;$('size').value=String(p.size);
+  for(const el of [$('mode'),$('size')])el.dispatchEvent(new Event('change',{bubbles:true}));
+});
 $('run').onclick = async () => {
   if(loadingInputs) return;
   if(!INPUT_IDS.length){ $('stat').textContent='请先选择或拖入图片'; return; }
@@ -700,6 +709,7 @@ $('run').onclick = async () => {
     inputWarnings([r.error]);
     return;
   }
+  if($('runMode').value==='auto')LocalPreferences.observe('batch',batchSettings());
   $('stat').textContent = '已启动，等待第一张…';
   $('runBtns').classList.remove('hidden');
   for (const id of ['cancelRun','rpStop']) {

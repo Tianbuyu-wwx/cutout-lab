@@ -498,6 +498,9 @@ def register(app, invalidate):
             terms=[t for t in state().get("terms",[]) if t["scope"]==key and t["from"]==source]
             result=dict(page=index, options=options, source=source, terms=terms,
                         title_method=page.get("名称来源","") if field=="名称" else "",scope=key)
+            if (field=="名称" and row.get("名称来源")=="OCR 字形复读"
+                    and row.get("名称复核依据") in ("双字标题核对","多页标题一致","基础和科普页末字一致")):
+                result["review_basis"]=row["名称复核依据"]
             if field=="科普":
                 result["assembly"]=assembly_context(row,pages)
                 for i in tails:

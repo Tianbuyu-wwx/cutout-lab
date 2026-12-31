@@ -1,0 +1,9 @@
+dialog.localPrefs{width:min(520px,92vw);padding:20px;max-height:85vh;border:1px solid var(--bd);border-radius:16px;color:var(--fg);background:var(--panel)}
+dialog.localPrefs::backdrop{background:#10212d80}
+dialog.localPrefs section{display:block;padding:0;margin:0}
+dialog.localPrefs header{display:flex;align-items:center;justify-content:space-between;font-size:17px;font-weight:600}
+dialog.localPrefs p{font-size:13px;line-height:1.65;margin:6px 0;color:var(--mut)}
+dialog.localPrefs section>div{background:var(--bg);margin:12px 0;padding:12px;border-radius:10px}
+dialog.localPrefs button{margin:3px 6px 0 0;padding:6px 10px;font-size:13px}
+dialog.localPrefs section>div button:first-of-type{color:var(--ac)}
+dialog.localPrefs [role=status]{color:var(--warn)}

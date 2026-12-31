@@ -671,6 +671,21 @@ class ReviewTests(unittest.TestCase):
         with patch("edu_review.compare_scroll",side_effect=stale):
             self.post("edu-compare",409)
 
+    def test_review_basis_is_scoped_to_name_and_preserves_the_raw_title(self):
+        row=self.rows[0]
+        row.update(名称来源="OCR 字形复读",名称复核依据="多页标题一致",原始标题="旧读")
+        self.write()
+        before=(self.data/"_raw.json").read_bytes()
+        result=self.post("field",field="名称")
+        self.assertEqual(result["review_basis"],"多页标题一致")
+        self.assertEqual(result["source"],"旧读")
+        self.assertNotIn("review_basis",self.post("field",field="学名"))
+        self.assertEqual(before,(self.data/"_raw.json").read_bytes())
+        self.assertFalse(proofdata.load_corr())
+        row["名称复核依据"]="未知依据"
+        self.write()
+        self.assertNotIn("review_basis",self.post("field",field="名称"))
+
     def test_overlap_is_read_only_field_scoped_and_preserves_original_after_source_loss(self):
         row = self.rows[0]
         row["科普复核"] = dict(初读="原始\n原始正文", 读数="原始正文", 路径="private")

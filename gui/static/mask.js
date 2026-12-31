@@ -25,6 +25,7 @@ async function openMaskEditor(record,call,refresh,message){
           <button data-tool="erase">擦除</button><button data-tool="add">恢复</button>
           <button data-tool="soften">柔化</button><button data-tool="color">去杂色</button>
         </div>
+        <button id="brushPreferences">本机偏好 · 底色与笔刷</button>
         <div class="maskOptions">
           <label>半径 <input id="brushRadius" type="range" min="1" max="100" value="12"><output></output></label>
           <label>硬度 <input id="brushHardness" type="range" min="0" max="100" value="80"><output></output></label>
@@ -218,9 +219,20 @@ async function openMaskEditor(record,call,refresh,message){
     const img=get('.maskCompare img');img.src='data:image/png;base64,'+res.mask;img.hidden=false;
     choose('replace');report('已生成候选 · '+res.ms+' ms · 在左侧框选要采用的区域');
   });
+  function brushSettings(){
+    return {base,radius:+get('#brushRadius').value,hardness:+get('#brushHardness').value,strength:+get('#brushStrength').value};
+  }
+  get('#brushPreferences').onclick=()=>LocalPreferences.open('mask',brushSettings,p=>{
+    stage.dataset.base=base=p.base;
+    for(const [key,value] of [['brushRadius',p.radius],['brushHardness',p.hardness],['brushStrength',p.strength]]){
+      const input=get('#'+key);input.value=value;input.oninput();
+    }
+  });
   async function commit(op){
     if(op==='undo'&&!confirm('恢复上一次保存前的图标？本次未保存笔迹会丢弃。'))return;
-    await post(op,{strokes,token});modal.close();
+    await post(op,{strokes,token});
+    if(op==='apply'&&strokes.some(s=>!['repair','replace'].includes(s.mode)))LocalPreferences.observe('mask',brushSettings());
+    modal.close();
     await refresh();message(op==='undo'?'已恢复上一次保存前的图标。':'已保存蒙版修改，请复核当前条目。');
   }
   get('#maskSave').onclick=()=>run(()=>commit('apply'));

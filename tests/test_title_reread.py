@@ -141,3 +141,67 @@ class RereadTests(unittest.TestCase):
             self.assertIsNone(tr._blank_hint(mask,2.1,[bad,letters[1]],scores))
         scores[ord("百")-0x4e00]=scores[ord("白")-0x4e00]
         self.assertIsNone(tr._blank_hint(mask,2.1,letters,scores))
+
+
+class ReviewTextTests(unittest.TestCase):
+    def blank(self,index=0,only=True):
+        p=page("未命名001","白鱼")
+        p.update(原始标题="",疑点=["身份待确认"],原图摘要=str(index)*64,
+                 标签页="基础信息" if index==0 else "万象科普",学名="" if index==0 else "A b")
+        p["字形复读"].update(仅供对照=only,
+                            字位=[dict(cell(ch),position=i+1,old="")for i,ch in enumerate("白鱼")])
+        return p
+
+    def test_strong_blank_remains_a_reread_without_publishing_identity(self):
+        import library_match
+        rows=[self.blank(only=False)]
+        tr.prefill(rows)
+        self.assertEqual(rows[0]["名称"],"白鱼")
+        self.assertEqual(rows[0]["预填前名称"],"未命名001")
+        self.assertEqual(rows[0]["原始标题"],"")
+        self.assertIn("身份待确认",rows[0]["疑点"])
+        self.assertTrue(library_match.has_reread(rows[0]))
+        tr.prefill(rows)
+        self.assertEqual(rows[0]["预填前名称"],"未命名001")
+
+    def test_repeated_digests_or_one_tab_cannot_turn_a_hint_into_a_name(self):
+        for bad in [dict(原图摘要="0"*64),dict(学名="A c"),dict(尺寸="2-3"),
+                    dict(疑点=["版本冲突"]),dict(身份字段已修订=True),dict(首次获得文案="有文案")]:
+            group=[self.blank(i) for i in range(3)]
+            group[-1].update(bad)
+            tr.prefill(group)
+            self.assertEqual([r["名称"] for r in group],["未命名001"]*3)
+        for reserved in [[],["白鱼"]]:
+            group=[self.blank(i) for i in range(3)]
+            tr.prefill(group,reserved)
+            self.assertEqual(len(group),3)
+            self.assertEqual({r["名称"] for r in group},{"未命名001" if reserved else "白鱼"})
+        group=[self.blank(i+1) for i in range(3)]
+        tr.prefill(group)
+        self.assertEqual({r["名称"]for r in group},{"未命名001"})
+
+    def test_never_combine_title_evidence_across_games_versions_or_variants(self):
+        for fields in [dict(游戏="另一个游戏"),dict(version="新"),dict(变体="大"),
+                       dict(游戏="甲",game="乙"),dict(类别="昆虫"),dict(编号="011")]:
+            group=[self.blank(i) for i in range(3)]
+            group[-1].update(fields)
+            tr.prefill(group)
+            self.assertFalse(any(r.get("名称复核依据") for r in group))
+
+    def test_same_number_different_item_requires_two_distinct_tabs_and_distinct_sizes(self):
+        def fixture(size):
+            first=page("白小","白小鱼")
+            first.update(标签页="基础信息")
+            first["字形复读"]["字位"]=[dict(cell("鱼"),position=3,old="")]
+            second=dict(first,标签页="万象科普",原图摘要="1"*64,学名="A b")
+            return [dict(first,证据页=[first,second],疑点=["同编号名称冲突"]),dict(page("黄花",None),尺寸=size)]
+        for size,expected in (("3-4","白小鱼"),("1-2","白小"),("","白小")):
+            rows=fixture(size)
+            tr.prefill(rows)
+            self.assertEqual(rows[0]["名称"],expected)
+            self.assertTrue(all(p["名称"]=="白小" for p in rows[0]["证据页"]))
+            self.assertIn("同编号名称冲突",rows[0]["疑点"])
+        rows=fixture("3-4")
+        rows[0]["证据页"][1]["原图摘要"]="0"*64
+        tr.prefill(rows)
+        self.assertEqual(rows[0]["名称"],"白小")

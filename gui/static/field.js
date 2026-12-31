@@ -256,6 +256,9 @@ function ReviewTools({clock,call,identity,message,current,changes,items,refresh,
         action(line,'保留初读',()=>set(data.source)).id='fieldJoined';
         source.append(line);
       }
+      if(key==='名称'&&data.review_basis){
+        source.append(el('p','预填依据　'+data.review_basis+'。请对照原图，名称预填不确认物品身份。'));
+      }
       if(key==='名称'&&data.second){
         const {初读:first,读数:word,字位:edits}=data.second;
         const panel=el('section','','gapHint'),line=el('div','','fieldBtns');

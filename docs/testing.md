@@ -13,6 +13,11 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v1.14.0 名称复核与本机偏好
+
+- `test_title_reread` 和 `test_field_review` 验证跨页读数、不同来源、同号异物、词条保留、游戏与版本隔离。按页、合并条目和物种分别统计。用整种留出、共图、近名和故意错改的批次复核推荐，拒识项仍计入已收录分母。同源复测单列。
+- `test_local_preferences` 覆盖默认关闭、取值范围、版本冲突、停用、清空与不同空间。用安装了 Playwright 的 Python 运行 `tests/verify_preferences_ui.py`，通过 `--app` 指向便携版的 app 目录，在隔离配置中验证三个场景。核对应用后无绘制、确认或导出。
+
 ## v1.13.0 图标检查与返修
 
 - `test_icon_repair` 以合成真值检查白色、蓝色固有纹理、细肢、空洞及零散小块。使用三帧互补缺陷与已对齐单帧对照，检查辅助视图重复、位移过大、原图不支持和选区外变化。

@@ -253,6 +253,22 @@ def cache_inventory():
     return sorted(candidates),skipped
 
 
+@app.post("/api/local-preferences")
+def private_preferences():
+    import local_preferences
+    params=request.get_json(silent=True)
+    if not isinstance(params,dict):
+        return jsonify(error="请检查偏好设置"),400
+    try:
+        data=local_preferences.preferences(ROOT,params.get("scope"),params.get("op","read"),
+                                           settings=params.get("settings"),revision=params.get("revision"))
+        return jsonify(**data,suggestion=local_preferences.suggestion(data))
+    except RuntimeError as exc:
+        return jsonify(error=str(exc)),409
+    except (OSError,ValueError,TypeError) as exc:
+        return jsonify(error=str(exc) if isinstance(exc,ValueError) else "本机偏好不可用"),400
+
+
 @app.post("/api/cache")
 def api_cache():
     data = request.get_json(silent=True) or {}

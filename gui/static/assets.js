@@ -190,6 +190,13 @@ async function openAssets({items,refresh,call}) {
       custom.oninput=()=>{if(custom.value)overrides[r.id]=Number(custom.value);else delete overrides[r.id];count()};
       slot.append(img(r.id),custom);grid.append(slot);
     }
+    const settings=()=>({sizes:sizes.filter(([,c])=>c.checked).map(([s])=>s),percent:Number(pct.value),
+      categories:categories.checked,named:named.checked});
+    button(options,'本机偏好',()=>LocalPreferences.open('export',settings,p=>{
+      for(const [size,checkbox]of sizes)checkbox.checked=p.sizes.includes(size);
+      pct.value=p.percent;categories.checked=p.categories;named.checked=p.named;
+      count();preview.replaceChildren();
+    }));
     options.oninput=count;
     button(options,'预览目录',async()=>{
       const data={rows:spec(ready.filter(r=>selected.has(r.id))),options:{
@@ -211,6 +218,8 @@ async function openAssets({items,refresh,call}) {
       }
       button(preview,'生成多规格包',async()=>{
         const resultFile=await api('export',{...data,fingerprint:result.fingerprint});
+        const {sizes,percent,categories,named}=data.options;
+        LocalPreferences.observe('export',{sizes,percent,categories,named});
         say('已保存 '+resultFile.count+' 张　'+resultFile.path);
       },'assetExport','primary');
     },'assetPreview');
