@@ -178,6 +178,104 @@ def exercise(browser,url,root,screens):
     assert not errors,errors
     print("PASS autosave, field and approval undo, comparison, keyboard, delivery summary and reload",flush=True)
 
+    def post(api,**payload):
+        r=page.request.post(url+"/api/"+api,data=payload)
+        assert r.ok,(api,r.status,r.text()[:200])
+        return r.json()
+
+    def profiles(**kw):
+        return post("studio/profile",**kw)
+
+    def prefs(**kw):
+        return post("local-preferences",scope="batch",**kw)
+
+    first=prefs(op="save",settings=dict(model="single_ben2",size=256),revision=prefs(op="read")["revision"])
+    prefs(op="save",settings=dict(model="single_ben2",size=512),revision=first["revision"])
+    def add(name):
+        return profiles(op="save",revision=profiles(op="list")["revision"],
+            profile=dict(name=name,preset="images",settings=dict(model="single_ben2",size=512),layout=None))
+    add("自用模板")
+    pid=post("projects",action="create",name="工作台演练")["project"]
+    def project(action,**kw):
+        return post("projects",action=action,project=pid,**kw)
+    project("archive",name="素材",version="1",fingerprint=project("inspect")["fingerprint"],
+            rev=project("view")["rev"])
+    before=project("view")
+    rid=next(iter(before["body"]["records"]))
+    project("verify",record=rid,rev=before["rev"],preview=False)
+    expect(q("#edit-名称")).to_be_visible()
+    q("#edit-名称").fill("恢复演练")
+    expect(q("#draft")).to_contain_text("本地草稿")
+    page.keyboard.press("Control+s")
+    expect(q("#saveItem")).to_be_disabled()
+    data=root/"out/wiki_data"
+    raw=lambda:json.loads((data/"_raw.json").read_bytes())["details"]
+    old=raw()
+    rows=page.request.get(url+"/api/review").json()
+    row=next(r for r in rows if r["fields"][0][1]=="恢复演练")
+    rec=next(r for r in old if r.get("id")==row["id"])
+    path=data/rec["图标"]
+    pristine=path.read_bytes()
+    with Image.open(path) as icon:
+        x,y=icon.width//2,icon.height//2
+    post("mask",op="apply",id=row["id"],batch=row["batch"],rev=row["rev"],
+         strokes=[dict(mode="erase",radius=9,path=[[x,y],[x+9,y]])])
+    edited=raw()
+    assert edited!=old
+    page.reload()
+    expect(q("#edit-名称")).to_be_visible()
+    page.keyboard.press("Alt+h")
+    entries=q("#hub .hubEntry")
+    expect(entries).to_have_count(5)
+    assert set(entries.evaluate_all("es=>es.map(e=>e.dataset.source)"))=={"edit","project","preference","workflow","mask"}
+    capture("undo-all")
+    def preview(kind):
+        q('#hub select[aria-label="筛选操作来源"]').select_option(kind)
+        q('#hub [data-source="'+kind+'"] button').click()
+        expect(q("#hubRestoreApply")).to_be_enabled()
+        assert q("#hub .hubBody").evaluate("n=>n.scrollWidth<=n.clientWidth+1")
+    def apply():
+        q("#hubRestoreApply").click()
+        expect(q("#hub .hubAlert")).to_contain_text("已回退")
+        expect(q("#hubRestoreApply")).to_have_count(0)
+    preview("mask")
+    expect(q("#hub .hubHistoryPair img")).to_have_count(2)
+    assert q("#hub .hubHistoryPair img").evaluate_all("xs=>xs.every(x=>x.naturalWidth)&&xs[0].src!==xs[1].src")
+    capture("undo-mask")
+    q("#hub .hubRestore").get_by_text("取消",exact=True).click()
+    assert raw()==edited
+    preview("mask")
+    apply()
+    assert raw()==old and path.read_bytes()==pristine
+    expect(q("#hubUndo")).to_be_visible()
+    page.set_viewport_size(dict(width=1240,height=780))
+    preview("workflow")
+    expect(q("#hub .hubRestore")).to_contain_text("移除「自用模板」")
+    add("另一个窗口")
+    q("#hubRestoreApply").click()
+    expect(q("#hub .hubAlert")).to_contain_text("请刷新历史")
+    assert profiles(op="list")["items"][0]["name"]=="另一个窗口"
+    q("#hubHistoryRefresh").click()
+    expect(q("#hubRestoreApply")).to_have_count(0)
+    preview("workflow")
+    expect(q("#hub .hubRestore")).to_contain_text("另一个窗口")
+    apply()
+    assert profiles(op="list")["items"][0]["name"]=="自用模板"
+    preview("preference")
+    expect(q("#hub .hubRestore")).to_contain_text("256 px")
+    apply()
+    assert prefs(op="read")["history"][-1]["size"]==256
+    preview("project")
+    expect(q("#hub .hubRestore")).to_contain_text("影响 1 条")
+    apply()
+    assert project("view")["body"]["records"]==before["body"]["records"] and raw()==old
+    yes()
+    q("#hub").get_by_text("清空校对历史",exact=True).click()
+    expect(q('#hub [data-source="edit"]')).to_have_count(0)
+    expect(q('#hub [data-source="workflow"]')).to_have_count(1)
+    assert not errors,errors
+    print("PASS cross-tool history, cancel, stale preview rejection, selective rollback and clear",flush=True)
+
 
 def main():
     parser=argparse.ArgumentParser()
@@ -194,9 +292,14 @@ def main():
         for f in ["pipeline.py","models/ben2.onnx","models/u2netp.onnx"]:
             (root/f).parent.mkdir(exist_ok=True)
             shutil.copyfile(app/f,root/f)
+        # A freshly unzipped runtime uses a relative Python home until the
+        # launcher sets it. Queued workers run with this fixture as their cwd.
+        cfg=py.parent.parent/"pyvenv.cfg"
+        if cfg.is_file() and "home = .\\" in cfg.read_text("utf-8-sig"):
+            shutil.copytree(py.parents[2]/"python",root/"runtime/python")
         env=dict(os.environ,CUTOUT_GAME_SPACE="default")
         server=subprocess.Popen([py,"-I","-B","-X","utf8",Path(__file__).with_name("verify_recording_ui.py"),
-                                 "--app",root,"--serve",root],stdout=subprocess.PIPE,env=env)
+                                 "--app",root,"--serve",root],stdout=subprocess.PIPE,env=env,cwd=app)
         try:
             url="http://127.0.0.1:"+str(int(server.stdout.readline()))
             with sync_playwright() as pw:

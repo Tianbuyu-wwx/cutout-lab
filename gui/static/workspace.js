@@ -250,26 +250,108 @@
       };
     }
   }
+  const historyKinds={edit:'校对',mask:'蒙版',project:'项目',workflow:'工作流',preference:'偏好'};
+  function defaultsText(scope,x){
+    if(scope==='batch')return modelName(x)+' · '+x.size+' px';
+    if(scope==='mask')return ['透明格','深色','白色'][x.base]+' · 半径 '+x.radius+' · 硬度 '+x.hardness+'% · 强度 '+x.strength+'%';
+    return x.sizes.join('、')+' px · '+x.percent+'% · '+(x.categories?'分目录':'同目录')+' · '+(x.named?'按名称':'按编号');
+  }
+  async function toolPreview(item,key,trigger){
+    clearForChange();
+    const panel=box('hubRestore'),opts=line();
+    const heading=el('b',historyKinds[item.kind]+' · '+item.label);
+    panel.append(heading);
+    let apply;
+    if(item.kind==='mask'){
+      const {id,batch,rev,guard,token}=item,origin={id,batch,rev,guard,token};
+      const preview=await api('mask',{...origin,op:'history-preview'});
+      const pair=box('hubHistoryPair');
+      for(const [title,src]of [['当前图标',preview.current],['撤销后',preview.previous]]){
+        const f=el('figure'),img=el('img');img.src='data:image/png;base64,'+src;img.alt=title;
+        f.append(img,el('figcaption',title));pair.append(f);
+      }
+      await Promise.all(Array.from(pair.querySelectorAll('img'),img=>img.decode()));
+      panel.append(pair,note('仅回退这张图标最近的蒙版修改。请重新核对确认状态，已导出的文件保持原样。'));
+      apply=()=>api('mask',{...origin,op:'history-undo',receipt:preview.receipt});
+    }else if(item.kind==='project'){
+      const change={action:'undo',project:item.project,rev:item.rev};
+      const result=await api('projects',{...change,preview:true});
+      panel.append(note(result.summary.join(' ')),note('影响 '+result.affected.length+' 条项目记录，当前校对批次保持原样。'));
+      apply=()=>api('projects',{...change,preview:false});
+    }else if(item.kind==='workflow'){
+      for(const c of item.changes)panel.append(note(c.action+'「'+c.name+'」'));
+      panel.append(note('仅回退已保存的常用列表，已导入的素材和排队任务保持原样。'));
+      apply=()=>api('studio/profile',{op:'undo',revision:item.revision});
+    }else if(item.kind==='preference'){
+      panel.append(note('当前　'+defaultsText(item.scope,item.current)),note('回退后　'+defaultsText(item.scope,item.previous)),
+        note('移除最近一版偏好。'+(item.enabled?'保留启用状态。':'仍为停用。')+'现有画面和队列参数保持原样。'));
+      apply=()=>api('local-preferences',{op:'rollback',scope:item.scope,revision:item.revision});
+    }else return;
+    if(key!==token||!trigger.isConnected)return;
+    body.querySelector('.hubRestore')?.remove();
+    const cancel=button(opts,'取消',()=>{panel.remove();trigger.focus()});
+    const submit=button(opts,'确认回退',async()=>{
+      if(key!==token||!panel.isConnected)return;
+      clearForChange();
+      submit.disabled=true;
+      try{await apply()}
+      catch(e){throw Error(e.message+' 请刷新历史后核对结果。')}
+      try{
+        if(item.kind==='mask')await window.reviewStudio?.refresh();
+        await show('history');ping('已回退「'+item.label+'」。请核对当前版本。');
+      }catch{ping('回退已完成，请重新打开工作台查看最新状态。',true)}
+    },'hubRestoreApply',true);
+    panel.append(opts);
+    trigger.closest('.hubEntry').after(panel);
+    cancel.focus({preventScroll:true});panel.scrollIntoView({block:'nearest'});
+  }
   async function history(key){
-    const list=(await api('history')).items;
+    sectionTitle('本机操作历史','按最近变化排列。校对逐步撤销，其他工具可以单独预览并回退最近一版。');
+    const data=await Promise.allSettled([api('history'),api('history/tools')]);
     if(key!==token)return;
-    sectionTitle('本机操作历史','保留最近的字段、核名和确认操作。按时间逆序撤销，草稿冲突或批次变化时会停止。蒙版、项目补齐和工作流在原工具内回退。');
-    if(!list.length){body.append(note('还没有已保存的操作。'));return}
-    for(const item of list){
-      const row=box('hubEntry'),txt=box('');
-      txt.append(el('b',item.label+' · '+item.count+' 条'),note(clock(item.at)+(item.current?'':' · 其他批次')+
-        (item.fields.length?'　'+item.fields.join('、'):'')));
-      row.append(txt);body.append(row);
-      if(item.undo)button(row,'撤销这一步',async()=>{
-        clearForChange();
-        if(!confirm('撤销「'+item.label+'」，恢复此前保存的内容或确认状态？'))return;
-        await api('history',{op:'undo',token:item.token});
-        await window.reviewStudio?.refresh();
-        await show('history');ping('已撤销，请核对恢复后的内容。');
-      },'hubUndo');
+    const list=data[0].value?.items||[],tools=data[1].value;
+    const unavailable=[...tools?.unavailable||[]];
+    if(!tools)unavailable.push('工具历史');
+    if(!data[0].value)unavailable.push('校对历史');
+    if(unavailable.length)body.append(note('暂时无法读取「'+unavailable.join('、')+'」，请核对文件后刷新。'));
+    const all=[...list.map(x=>({...x,kind:'edit'})),...tools?.items||[]].sort((a,b)=>b.at-a.at);
+    const bar=actions(),results=box('hubHistory');
+    const filter=el('select');filter.setAttribute('aria-label','筛选操作来源');
+    for(const [kind,label]of Object.entries({all:'全部来源',...historyKinds})){
+      const count=kind==='all'?all.length:all.filter(x=>x.kind===kind).length;
+      if(count)filter.add(new Option(label+'（'+count+'）',kind));
     }
-    button(actions(),'清空操作历史',async()=>{
-      if(!confirm('清空本机历史记录？已保存内容会保留，此操作无法撤销。'))return;
+    if(all.length)bar.append(filter);
+    button(bar,'刷新历史',()=>show('history'),'hubHistoryRefresh');
+    body.append(results);
+    if(!all.length){results.append(note('暂无可显示的操作。'));return}
+    function draw(){
+      results.replaceChildren();
+      for(const item of all){
+        if(filter.value!=='all'&&filter.value!==item.kind)continue;
+        const row=box('hubEntry'),txt=box('');
+        row.dataset.source=item.kind;
+        const label=item.kind==='edit'?item.label+' · '+item.count+' 条':item.label;
+        const detail=item.kind==='edit'?(item.current?'':' · 批次或内容已变')+
+          (item.fields.length?'　'+item.fields.join('、'):''):
+          item.kind==='project'?' · '+item.action:item.draft?' · 请先处理草稿':'';
+        txt.append(el('span',historyKinds[item.kind],'hubKind'),el('b',label),note(clock(item.at)+detail));
+        row.append(txt);results.append(row);
+        if(item.kind!=='edit'){
+          const b=button(row,'预览回退',()=>toolPreview(item,key,b));
+          b.disabled=!!item.draft;
+        }else if(item.undo)button(row,'撤销这一步',async()=>{
+          clearForChange();
+          if(!confirm('撤销「'+item.label+'」，恢复此前保存的内容或确认状态？'))return;
+          await api('history',{op:'undo',token:item.token});
+          await window.reviewStudio?.refresh();
+          await show('history');ping('已撤销，请核对恢复后的内容。');
+        },'hubUndo');
+      }
+    }
+    filter.onchange=draw;draw();
+    if(list.length)button(actions(),'清空校对历史',async()=>{
+      if(!confirm('清空文字、核名和确认的撤销记录？已保存的内容与其他工具历史会保留。此操作无法撤销。'))return;
       await api('history',{op:'clear',token:list[0].token});await show('history');
     });
   }

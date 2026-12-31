@@ -28,6 +28,11 @@ PRAGMA user_version=1;
 """
 
 
+def can_undo(event):
+    return bool(event["previous"] and not event["action"].startswith(
+        ("归档","从备份","已撤销","冻结","切换版本","应用版本包")))
+
+
 def uid():
     return uuid4().hex
 
@@ -387,7 +392,7 @@ class Store:
             log=[]
             affected=[]
             if action=="undo":
-                if not current["previous"] or current["action"].startswith(("归档","从备份","已撤销","冻结","切换版本","应用版本包")):
+                if not can_undo(current):
                     raise ValueError("当前操作不支持撤销")
                 prev=_read(db,current["previous"])
                 body=prev["body"]

@@ -13,6 +13,11 @@ py -3.12 -m venv .venv
 
 [Windows CI](https://github.com/Tianbuyu-wwx/cutout-lab/actions/workflows/regression.yml) 在推送到 main 和提交拉取请求时先构建启动器，再运行测试。未生成 EXE 时，本地测试会跳过需要启动器的用例。CI 不收集真实图片，也不发布含模型的二进制包。
 
+## v2.0.3 跨工具历史与回退
+
+- `python -m unittest discover -s tests -p test_workspace.py` 覆盖草稿、批次切换、实际内容变化、历史图标被换、过期预览、项目版本与偏好损坏。验证回退蒙版后可继续撤销此前的文字修改。
+- `python tests/verify_workspace_ui.py --app <解压后的app目录>` 用本机 Edge 与隔离数据实测按来源筛选、对照、取消、预览后另一个窗口改动、刷新重试、逐类回退及只清空校对记录。加 `--screens <本机临时目录>` 可检查不同窗口下的实际排版。界面测试使用脚本操作，不得换算成真人节时。
+
 ## v2.0.2 录屏续扫与短停复查
 
 - `node --test tests/recording.test.cjs` 逐点中断普通模式与万象馆模式，对照连续扫描的时间、清晰帧、备选、遮挡、短停、漏选和分组依据。覆盖长停、损坏进度、换图、越界和复查中断。

@@ -55,3 +55,12 @@ html body #hub{box-sizing:border-box;position:fixed;inset:0;width:min(940px,96vw
 }
 #hub .hubViewport.zoomed{cursor:grab;touch-action:none}
 #hub .hubViewport.zoomed:active{cursor:grabbing}
+
+#hub .hubHistory .hubEntry button{flex-shrink:0}
+#hub .hubKind{color:var(--ac);margin-right:10px;font-weight:600;font-size:13px}
+#hub .hubRestore{background:var(--ghost);padding:16px;border:1px solid var(--leaf);border-radius:12px}
+#hub .hubRestore .hubLine{justify-content:flex-end;margin:14px 0 0}
+#hub .hubHistoryPair{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#hub .hubHistoryPair figure{margin:10px 0 0;min-width:0;text-align:center;color:var(--mut)}
+#hub .hubHistoryPair img{display:block;width:100%;height:clamp(120px,24vh,220px);object-fit:contain;
+  background:repeating-conic-gradient(var(--panel) 0 25%,var(--square) 0 50%) 0/20px 20px;border-radius:8px}

@@ -219,3 +219,130 @@ class Workspace(TestCase):
         self.assertFalse(change_history.allowed(event,proofdata.load_corr()))
         dataset.save([dict(id="old",名称="新批次")],[],import_id="b"*32)
         self.assertFalse(change_history.allowed(event,proofdata.load_corr()))
+
+    def history_tools(self):
+        result=self.api.get("/api/history/tools")
+        self.assertEqual(result.status_code,200)
+        return result.get_json()
+
+    def edit_icon(self):
+        Image.new("RGBA",(64,64),"orange").save(dataset.DATA/"icon.png")
+        dataset.save([dict(id="old",名称="原条目",图标="icon.png")],[],import_id="a"*32)
+        change_history.save({"old":{"名称":"先改文字"}},"修改字段")
+        latest=self.api.get("/api/review").get_json()[0]
+        where={k:latest[k] for k in ("id","batch","rev")}
+        stroke=dict(mode="erase",radius=4,path=[[25,25],[30,25]])
+        res=self.api.post("/api/mask",json=dict(op="apply",strokes=[stroke],**where))
+        self.assertEqual(res.status_code,200,res.data[:180])
+        item,=self.history_tools()["items"]
+        self.assertEqual(item["kind"],"mask")
+        self.assertEqual(item["label"],"先改文字")
+        return {k:item[k] for k in ("id","batch","rev","guard","token")}
+
+    def test_mask_history_preview_undo_unlocks_prior_fields(self):
+        data=self.edit_icon()
+        before=dataset.load()
+        edits=proofdata.load_corr()
+        url="/api/history"
+        action,=self.api.get(url).get_json()["items"]
+        self.assertFalse(action["undo"])
+        def post(op,**extra):
+            return self.api.post("/api/mask",json=dict(op=op,**data,**extra))
+        result=post("history-preview").get_json()
+        self.assertNotEqual(result["current"],result["previous"])
+        self.assertEqual(post("history-undo",receipt="stale").status_code,409)
+        self.assertEqual(dataset.load(),before)
+        self.assertEqual(proofdata.load_corr(),edits)
+        self.assertEqual(post("history-undo",receipt=result["receipt"]).status_code,200)
+        self.assertEqual(dataset.load()["details"][0]["图标"],"icon.png")
+        self.assertEqual(self.history_tools()["items"],[])
+        self.assertEqual(post("history-undo",receipt=result["receipt"]).status_code,409)
+        self.assertTrue(self.api.get(url).get_json()["items"][0]["undo"])
+        self.assertEqual(self.api.post(url,json=dict(op="undo",token=action["token"])).status_code,200)
+        self.assertEqual(proofdata.load_corr(),{})
+
+    def test_tool_history_blocks_drafts_changed_files_and_interleaved_writes(self):
+        data=self.edit_icon()
+        preview=self.api.post("/api/mask",json=dict(op="history-preview",**data)).get_json()
+        cmd=dict(op="history-undo",receipt=preview["receipt"],**data)
+        path=dataset.DATA/"_review-private.json"
+        before=dataset.load()
+        task_queue.write(path,dict(batches={"a"*32:{"old":{"draft":{"名称":"在编辑"}}}}))
+        self.assertTrue(self.history_tools()["items"][0]["draft"])
+        self.assertEqual(self.api.post("/api/mask",json=cmd).status_code,409)
+        task_queue.write(path,{})
+        edits=proofdata.load_corr()
+        proofdata.save_corr({**edits,"other":{"名称":"另一个窗口"}})
+        self.assertEqual(self.api.post("/api/mask",json=cmd).status_code,409)
+        proofdata.save_corr(edits)
+        Image.new("RGBA",(64,64),"purple").save(dataset.DATA/"icon.png")
+        self.assertEqual(self.api.post("/api/mask",json=cmd).status_code,409)
+        self.assertEqual(before,dataset.load())
+
+    def test_history_only_ignores_write_time_and_backup_in_same_named_batch(self):
+        change_history.save({"old":{"名称":"修改过"}},"修改字段")
+        event=change_history.load()[-1]
+        def allowed(meta):
+            raw=dataset.load()
+            raw["meta"].update(meta)
+            task_queue.write(dataset.DATA/"_raw.json",raw)
+            return change_history.allowed(event,proofdata.load_corr())
+        self.assertTrue(allowed(dict(built_at="later",backup_of_previous="backup")))
+        self.assertFalse(allowed(dict(import_id="b"*32)))
+        self.assertFalse(allowed(dict(import_id="a"*32,source="another source")))
+        self.assertFalse(change_history.allowed({k:v for k,v in event.items() if k!="content"},proofdata.load_corr()))
+
+    def test_workflow_preference_head_readonly_stale_and_damaged_source_isolation(self):
+        import studio,local_preferences
+        self.assertEqual(self.history_tools(),dict(items=[],unavailable=[]))
+        self.assertFalse((self.root/"out/studio.json").exists())
+        self.assertFalse((self.root/"out/_preferences").exists())
+        profile=dict(name="测试",preset="images",settings=dict(model="single_ben2",size=512),layout=None)
+        def set_default(size,rev):
+            return local_preferences.preferences(self.root,"batch","save",revision=rev,
+                      settings=dict(model="single_ben2",size=size))
+        first=set_default(256,"new")
+        second=set_default(512,first["revision"])
+        data=studio.profiles(self.root,dict(op="save",profile=profile,revision="new"))
+        rows={r["kind"]:r for r in self.history_tools()["items"]}
+        self.assertEqual(rows["preference"]["previous"],first["history"][-1])
+        self.assertEqual(rows["workflow"]["changes"],[dict(name="测试",action="移除")])
+        self.assertNotIn("layout",repr(rows))
+        latest=studio.profiles(self.root,dict(op="remove",name="测试",revision=data["revision"]))
+        self.assertEqual(self.api.post("/api/studio/profile",json=dict(op="undo",revision=rows["workflow"]["revision"])).status_code,409)
+        set_default(1024,second["revision"])
+        self.assertEqual(self.api.post("/api/local-preferences",json=dict(scope="batch",op="rollback",
+                          revision=rows["preference"]["revision"])).status_code,409)
+        (self.root/"out/_preferences/batch.json").write_text("{","utf8")
+        broken=self.history_tools()
+        self.assertEqual(len(broken["unavailable"]),1)
+        self.assertEqual(broken["items"][0]["revision"],latest["revision"])
+        self.assertEqual(broken["items"][0]["changes"],[dict(name="测试",action="恢复")])
+
+    def test_project_preview_reuses_native_guards_and_does_not_edit_working_batch(self):
+        from gui import project_api
+        store=project_api.store()
+        pid=store.create("测试项目")
+        self.assertFalse(self.history_tools()["items"])
+        icon=dataset.DATA/"icon.png"
+        Image.new("RGBA",(128,128),"orange").save(icon)
+        dataset.save([dict(id="old",图标=icon.name,类别="鱼",名称="示例",版式="万象馆图鉴",编号="018",
+                           简介="资料",科普="介绍",源文件="示例.png",cls_conf=1)],[],import_id="a"*32)
+        raw=dataset.load()
+        def execute(action,**fields):
+            r=self.api.post("/api/projects",json=dict(project=pid,action=action,**fields))
+            self.assertEqual(r.status_code,200,r.data[:180])
+            return r.get_json()
+        info=execute("inspect")
+        execute("archive",fingerprint=info["fingerprint"],name="批次",version="1",rev=store.view(pid)["rev"])
+        self.assertFalse(self.history_tools()["items"])
+        event=store.view(pid)
+        record,=event["body"]["records"]
+        rev=execute("verify",record=record,rev=event["rev"],preview=False)["rev"]
+        item,=self.history_tools()["items"]
+        self.assertEqual((item["kind"],item["rev"]),("project",rev))
+        self.assertEqual(execute("undo",rev=rev,preview=True)["affected"],[record])
+        self.assertEqual(store.view(pid)["rev"],rev)
+        execute("undo",rev=rev,preview=False)
+        self.assertEqual(self.history_tools()["items"],[])
+        self.assertEqual(dataset.load(),raw)

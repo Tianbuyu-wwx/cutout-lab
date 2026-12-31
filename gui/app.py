@@ -526,7 +526,7 @@ def api_proof_locate():
 
 
 from gui import change_history
-change_history.register(app,review_api.LOCK,lambda: _proof_cache.update(rows=None))
+change_history.register(app,review_api.LOCK,lambda: _proof_cache.update(rows=None),lambda: ROOT)
 review_api.register(app, lambda path: send_original(path), lambda: _proof_cache.update(rows=None))
 
 

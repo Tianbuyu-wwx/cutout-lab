@@ -110,19 +110,52 @@ def proposal(raw,rec,icon,code):
     return choices[code],next(row for row in notes if row.get("proposal")==code)
 
 
+def previous_record(raw,rec,data):
+    token=rec.get("mask_edit","")
+    if not isinstance(token,str) or not re.fullmatch("[a-f0-9]{32}",token):
+        raise ValueError("没有可撤销的保存")
+    history=dataset.DATA/"_brush"
+    path=history/(token+".json")
+    if history.is_symlink() or path.is_symlink():
+        raise ValueError("请使用独立的蒙版历史文件")
+    old=json.loads(path.read_bytes())
+    previous=old["record"]
+    if (old["id"]!=data["id"] or old["batch"]!=raw["meta"].get("import_id","")
+            or old["saved"]!=rec or not dataset.is_icon_name(previous.get("图标"))
+            or (dataset.DATA/previous["图标"]).is_symlink()
+            or file_hash(dataset.DATA/previous["图标"])!=old["sha"]
+            or file_hash(dataset.DATA/rec["图标"])!=old["current_sha"]):
+        raise RuntimeError("历史版本或文件已变化，无法撤销")
+    return previous
+
+
+def history_preview(raw,rec,icon,data):
+    from gui import change_history
+    scope=field_api.state().get("batches",{}).get(data["batch"],{})
+    if scope.get(data["id"],{}).get("draft"):
+        raise RuntimeError("有未处理的校对草稿，请先核对")
+    if data.get("token")!=rec.get("mask_edit") or data.get("guard")!=change_history.mask_guard():
+        raise RuntimeError("成品或校对记录已变化，请刷新后重新预览")
+    previous=previous_record(raw,rec,data)
+    receipt=change_history.digest([previous,file_hash(dataset.DATA/previous["图标"])])
+    if data["op"]=="history-undo":
+        if receipt!=data.get("receipt"):
+            raise RuntimeError("预览已过期，请重新对照历史图标")
+        return
+    before=icon.copy()
+    before.thumbnail((360,360))
+    with Image.open(dataset.DATA/previous["图标"]) as image:
+        if image.format!="PNG" or max(image.size)>2048:
+            raise ValueError("历史图标格式或尺寸不符")
+        after=image.convert("RGBA")
+    after.thumbnail((360,360))
+    return dict(current=png_data(before),previous=png_data(after),receipt=receipt)
+
+
 def publish(raw,rec,icon,data,undo=False):
     history=dataset.DATA/"_brush"
     if undo:
-        token=rec.get("mask_edit","")
-        if not re.fullmatch("[a-f0-9]{32}",token):
-            raise ValueError("没有可撤销的保存")
-        old=json.loads((history/(token+".json")).read_text("utf-8"))
-        previous=old["record"]
-        if (old["id"]!=data["id"] or old["batch"]!=raw["meta"].get("import_id","")
-                or old["saved"]!=rec or not dataset.is_icon_name(previous.get("图标"))
-                or file_hash(dataset.DATA/previous["图标"])!=old["sha"]
-                or file_hash(dataset.DATA/rec["图标"])!=old["current_sha"]):
-            raise RuntimeError("历史版本或文件已变化，无法撤销")
+        previous=previous_record(raw,rec,data)
         rec.clear()
         rec.update(previous)
     else:
@@ -178,7 +211,11 @@ def register(app,compute,tpl,exclusive,invalidate):
                     y,x=divmod(first,icon.width)
                     return jsonify(icon=png_data(result),info=info,token=last["token"],
                                    changed=int(changes.sum()),focus=[x,y])
-                if op=="undo":
+                if op in ("history-preview","history-undo"):
+                    preview=history_preview(raw,rec,icon,data)
+                    if op=="history-preview":
+                        return jsonify(**preview)
+                if op in ("undo","history-undo"):
                     publish(raw,rec,None,data,True)
                     last.clear()
                     invalidate()

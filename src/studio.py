@@ -83,6 +83,18 @@ def profiles(root,payload):
                 if (not isinstance(items,list) or len(items)>40 or
                         len({profile(p)["name"]for p in items})!=len(items)):
                     raise ValueError("请检查工作流记录")
+        if op=="history":
+            current={p["name"]:p for p in db["items"]}
+            previous={p["name"]:p for p in db["previous"] or []}
+            changes=[]
+            if db["previous"] is not None:
+                for name in sorted(set(current)|set(previous)):
+                    if current.get(name)!=previous.get(name):
+                        kind="恢复" if name not in current else "移除" if name not in previous else "还原设置"
+                        changes.append(dict(name=name,action=kind))
+                if not changes and db["previous"]!=db["items"]:
+                    changes.append(dict(name="常用列表",action="还原排序"))
+            return dict(changes=changes,revision=db["revision"])
         if op=="preview":
             return dict(preview=profile(payload.get("profile")))
         if op!="list":
